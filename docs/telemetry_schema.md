@@ -83,10 +83,13 @@ See `MetricsSnapshot` and `KpiSnapshot` in the HTTP models for the complete fiel
 list. In particular, presentation FPS is `metrics.kpi.present_fps`, not a flat
 `metrics.fps_present` field.
 
-The host appends accepted samples, with its `run_id`, to
-`$XDG_DATA_HOME/wbeam/telemetry/run_<run_id>.jsonl` (default
-`~/.local/share/wbeam/telemetry/`). Run counters are per daemon core and restart
-with the process; they are not globally unique. Existing files are appended.
+The host writes accepted samples, with its `run_id`, to a new file per run:
+`$XDG_DATA_HOME/wbeam/telemetry/run_<YYYYMMDD>T<HHMMSS>Z_<run_id>.jsonl` (default
+`~/.local/share/wbeam/telemetry/`). The time is the UTC start of the run; an `_n`
+suffix is added if the name exists. Files are created with mode `0600`. When a new
+file is opened, files older than 7 days are removed. The daemon's daily log keeps
+7 files. Run counters are per daemon core and restart with the process; they are
+not globally unique.
 
 ## Interpreting Measurements
 

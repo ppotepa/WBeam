@@ -16,6 +16,13 @@ The video behavior is implemented in
 The two listeners have independent bind settings. Check actual sockets with
 `ss -ltnp`, including each per-device port.
 
+### Requests from web pages
+
+The control API refuses requests that look like they come from a web page: a
+request with an `Origin` header, a cross-site `Sec-Fetch-Site`, or a `Host` that
+is neither an IP address nor `localhost` gets `403`. Programs on the same computer
+can still call the API, because they send none of these headers.
+
 ### Explicit trusted-network access
 
 The API includes unauthenticated session operations such as `/v1/start`,
