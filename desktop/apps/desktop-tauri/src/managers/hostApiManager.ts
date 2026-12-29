@@ -11,13 +11,14 @@ import type {
   VirtualDoctor,
 } from "../types";
 
-type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
+type ApiOperation = "device" | "service" | "driver" | "list" | "profiles" | "touch";
 
 const TIMEOUT_TEXT: Record<ApiOperation, string> = {
   device: "The device did not answer in time. Wake and unlock it, then try again.",
   service: "The background service did not answer in time. Open Settings and start it again.",
   driver: "Checking the display driver took too long. Try again.",
   list: "Reading the device list took too long. It is tried again automatically.",
+  profiles: "Reading the saved profiles took too long. Try again.",
   touch: "Changing the touch setting took too long. Try again.",
 };
 
@@ -180,7 +181,7 @@ export class HostApiManager {
         "list_trained_profiles",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err, "list"));
+      throw new Error(normalizeApiError(err, "profiles"));
     }
   }
 
