@@ -167,20 +167,22 @@ export function SettingsDialog(props: {
       <div class="dialog">
         {/* The first button stops the service, so it must not get the focus. */}
         <h2 tabindex="-1" data-initial-focus>Settings</h2>
-        <Show when={props.error}><p class="notice bad" role="alert">{safeUiText(props.error)}</p></Show>
-        {props.serviceControls}
-        <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />
-        <Show when={props.probe.reachable}><TouchSection state={props.probe.touch} keyboard={props.keyboard} onAllow={props.onAllowTouch} /></Show>
-        <section class="setting">
-          <h3>About this computer</h3>
-          <dl>
-            <dt>Desktop</dt><dd>{props.probe.reachable ? desktop() : "unknown, the service is off"}</dd>
-            <dt>Ways to capture</dt><dd>{props.probe.reachable ? methods() : "unknown, the service is off"}</dd>
-            <dt>Expected app version</dt><dd>{props.panelVersion || "unknown"}</dd>
-            <dt>Service version</dt><dd>{props.serviceVersion || "unknown"}</dd>
-            <dt>Last change seen</dt><dd>{props.updatedAt}</dd>
-          </dl>
-        </section>
+        <div class="dialog-body">
+          <Show when={props.error}><p class="notice bad" role="alert">{safeUiText(props.error)}</p></Show>
+          {props.serviceControls}
+          <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />
+          <Show when={props.probe.reachable}><TouchSection state={props.probe.touch} keyboard={props.keyboard} onAllow={props.onAllowTouch} /></Show>
+          <section class="setting">
+            <h3>About this computer</h3>
+            <dl>
+              <dt>Desktop</dt><dd>{props.probe.reachable ? desktop() : "unknown, the service is off"}</dd>
+              <dt>Ways to capture</dt><dd>{props.probe.reachable ? methods() : "unknown, the service is off"}</dd>
+              <dt>Expected app version</dt><dd>{props.panelVersion || "unknown"}</dd>
+              <dt>Service version</dt><dd>{props.serviceVersion || "unknown"}</dd>
+              <dt>Last change seen</dt><dd>{props.updatedAt}</dd>
+            </dl>
+          </section>
+        </div>
         <div class="dialog-actions">
           <button class="btn" onClick={close} disabled={props.setup.installing()}>Close</button>
         </div>

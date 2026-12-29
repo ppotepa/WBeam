@@ -29,6 +29,17 @@ test("all dialogs use modal focus/escape management", () => {
   assert.match(read("../src/components/SettingsDialog.tsx"), /<h2 tabindex="-1" data-initial-focus>/);
 });
 
+test("a long dialog shows that it scrolls and keeps its buttons in view", () => {
+  assert.match(css, /::-webkit-scrollbar-thumb \{/);
+  assert.match(css, /\.dialog-body \{[^}]*overflow-y: auto/);
+  for (const name of ["OptionsDialog", "SettingsDialog"]) {
+    const source = read(`../src/components/${name}.tsx`);
+    const [, afterBody] = source.split(/^ {8}<div class="dialog-body">$/m);
+    // The body ends before the buttons.
+    assert.match(afterBody, /^ {8}<\/div>\r?\n {8}<div class="dialog-actions">$/m, name);
+  }
+});
+
 test("keyboard focus is visible and animation can be reduced", () => {
   assert.match(css, /:focus-visible/);
   assert.match(css, /prefers-reduced-motion/);
