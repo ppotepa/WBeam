@@ -876,9 +876,10 @@ fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<St
 }
 
 /// Wakes the screen (KEYCODE_WAKEUP), which the app does not keep on while it
-/// shows nothing. In the background, because `input` is slow on Android 4.x, and
+/// shows nothing, and takes the lock screen away. One with a PIN stays and asks
+/// for it. In the background, because `input` is slow on Android 4.x, and
 /// deaf to the hangup that the end of the shell may send.
-const WAKE_SCREEN: &str = "(trap '' HUP; input keyevent 224) </dev/null >/dev/null 2>&1 &";
+const WAKE_SCREEN: &str = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
 
 // adb passes the text to a shell on the device, so the serial must be quoted.
 fn launch_command(serial: &str, stream_port: u16) -> String {
@@ -1431,7 +1432,7 @@ mod tests {
 
     #[test]
     fn launch_command_quotes_the_serial_for_the_device_shell() {
-        let wake = "(trap '' HUP; input keyevent 224) </dev/null >/dev/null 2>&1 &";
+        let wake = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
         assert_eq!(
             launch_command(WIFI_SERIAL, 5002),
             format!("{wake} am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
@@ -1444,7 +1445,8 @@ mod tests {
         let woken = std::env::temp_dir().join(format!("wbeam-woken-{}", std::process::id()));
         // Stand-ins for the device's commands, with a slow and noisy `input`.
         let device = format!(
-            "input() {{ sleep 2; echo \"$*\"; echo oops >&2; echo \"$*\" >'{}'; }}\n\
+            "input() {{ sleep 2; echo \"$*\"; echo oops >&2; echo \"$*\" >'{0}'; }}\n\
+             wm() {{ echo \"$*\"; echo \"$*\" >>'{0}'; }}\n\
              am() {{ echo \"Starting: $*\"; }}\n",
             woken.display()
         );
@@ -1471,8 +1473,9 @@ mod tests {
             assert_eq!(printed.lines().count(), 1, "{printed}");
             assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
 
-            while fs::read_to_string(&woken).unwrap_or_default() != "keyevent 224\n" {
-                assert!(started.elapsed() < Duration::from_secs(10), "the screen was not woken");
+            // The lock screen only goes away once the screen is on.
+            while fs::read_to_string(&woken).unwrap_or_default() != "keyevent 224\ndismiss-keyguard\n" {
+                assert!(started.elapsed() < Duration::from_secs(10), "the screen was not woken and unlocked");
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
