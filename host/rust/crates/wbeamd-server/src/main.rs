@@ -11,6 +11,7 @@ use axum::Json;
 use clap::Parser;
 use serde::Deserialize;
 use tracing::{error, info, warn};
+use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 use wbeamd_api::{
     ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse, TuningStatusPatch,
@@ -208,6 +209,47 @@ mod daemon_log_dir_tests {
     }
 }
 
+/// One file a day, named `wbeamd-rust.log.DATE`, and no more than a week of them.
+fn daemon_log_appender(log_dir: &Path) -> Result<RollingFileAppender, InitError> {
+    RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("wbeamd-rust.log")
+        .max_log_files(7)
+        .build(log_dir)
+}
+
+#[cfg(test)]
+mod daemon_log_appender_tests {
+    use super::daemon_log_appender;
+    use std::io::Write;
+
+    #[test]
+    fn a_week_of_logs_is_kept_under_the_known_names() {
+        let dir = std::env::temp_dir().join(format!("wbeam-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=10 {
+            std::fs::write(dir.join(format!("wbeamd-rust.log.2020-01-{day:02}")), "old").unwrap();
+        }
+        std::fs::write(dir.join("streamer.log"), "another program's").unwrap();
+
+        writeln!(daemon_log_appender(&dir).unwrap(), "today").unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert!(names.contains(&"streamer.log".to_string()), "{names:?}");
+        names.retain(|name| name.starts_with("wbeamd-rust.log."));
+        assert_eq!(names.len(), 7, "{names:?}");
+        let today = &names[6];
+        assert_eq!(today.len(), "wbeamd-rust.log.2020-01-01".len(), "{today}");
+        assert_eq!(std::fs::read_to_string(dir.join(today)).unwrap(), "today\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     sessions: Arc<SessionRegistry>,
@@ -257,7 +299,13 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let file_appender = tracing_appender::rolling::daily(&log_dir, "wbeamd-rust.log");
+    let file_appender = match daemon_log_appender(&log_dir) {
+        Ok(appender) => appender,
+        Err(err) => {
+            eprintln!("failed to write logs in {}: {err}", log_dir.display());
+            std::process::exit(1);
+        }
+    };
     let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
 
     tracing_subscriber::fmt()
