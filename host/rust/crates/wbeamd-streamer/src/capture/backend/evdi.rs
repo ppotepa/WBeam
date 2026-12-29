@@ -61,20 +61,20 @@ const UNPLUG_PAUSE: Duration = Duration::from_millis(500);
 /// The EDID is a base block only (no extensions) with a single Detailed Timing
 /// Descriptor.  This is enough for EVDI to expose the desired mode to the
 /// compositor.
-fn generate_edid(width: i32, height: i32, fps: i32) -> [u8; 128] {
+fn generate_edid(width: i32, height: i32, fps: i32, serial: u32) -> [u8; 128] {
     let mut edid = [0u8; 128];
 
     // Fixed header
     edid[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
 
-    // Manufacturer ID "WBM" (W=0x17, B=0x02, M=0x0D → 0x5C 0x2D)
+    // Manufacturer ID "WAM" (W=0x17, A=0x01, M=0x0D → 0x5C 0x2D)
     edid[8] = 0x5C;
     edid[9] = 0x2D;
     // Product code
     edid[10] = 0x01;
     edid[11] = 0x00;
     // Serial
-    edid[12..16].copy_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+    edid[12..16].copy_from_slice(&serial.to_le_bytes());
     // Week / Year of manufacture (week 1, 2025)
     edid[16] = 0x01;
     edid[17] = 35; // 2025 - 1990
@@ -821,7 +821,7 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
     // ── 2. Connect with dynamic EDID — cursor events disabled ─────────────
     let display = VirtualDisplay {
         handle,
-        edid: generate_edid(width, height, fps as i32),
+        edid: generate_edid(width, height, fps as i32, cfg.display_id),
         width,
         height,
         fps,
@@ -905,6 +905,21 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_display_carries_the_name_that_touch_is_tied_to() {
+        let edid = generate_edid(1920, 1080, 60, 0x89ab_cdef);
+        let vendor = u16::from_be_bytes([edid[8], edid[9]]);
+        let letter = |shift: u16| char::from(b'@' + ((vendor >> shift) & 0x1f) as u8);
+        let vendor: String = [letter(10), letter(5), letter(0)].iter().collect();
+        let product = String::from_utf8_lossy(&edid[77..90]);
+        let serial = u32::from_le_bytes([edid[12], edid[13], edid[14], edid[15]]);
+        assert_eq!(
+            crate::gnome::Monitor::ours(0x89ab_cdef).name,
+            [vendor, product.trim().to_string(), format!("0x{serial:08x}")]
+        );
+        assert_eq!(edid.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+    }
 
     #[test]
     fn a_static_screen_repeats_its_last_frame() {

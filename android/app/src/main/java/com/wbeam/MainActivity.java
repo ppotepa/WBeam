@@ -34,6 +34,8 @@ import com.wbeam.hud.MetricSeriesBuffer;
 import com.wbeam.hud.ResourceUsageTracker;
 import com.wbeam.input.CursorOverlayController;
 import com.wbeam.input.ImmersiveModeController;
+import com.wbeam.input.TouchKeyStore;
+import com.wbeam.input.TouchSender;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -222,6 +224,8 @@ public class MainActivity extends AppCompatActivity {
     private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
+    /** Null while the finger on the picture is meant for the app itself. */
+    private TouchSender gestureTarget;
     private CursorOverlayController cursorOverlayController;
     private ImmersiveModeController immersiveModeController;
     private SettingsPanelController settingsPanelController;
@@ -255,8 +259,10 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // The saved session is newer than the intent, which stays that of the first launch.
-        if (!applySession(savedInstanceState)) {
-            applySession(extrasOf(getIntent()));
+        if (!applySession(savedInstanceState) && !applySession(extrasOf(getIntent()))) {
+            // Opened from the launcher, perhaps while the picture is already on.
+            HostApiClient.setSessionIdentity(
+                    HostApiClient.getSessionIdentity().withTouchKey(TouchKeyStore.read(getCacheDir())));
         }
         setContentView(R.layout.activity_main);
 
@@ -284,6 +290,7 @@ public class MainActivity extends AppCompatActivity {
         if (session.isFromLaunch()) {
             outState.putString(SessionIdentity.EXTRA_SERIAL, session.getSerial());
             outState.putInt(SessionIdentity.EXTRA_STREAM_PORT, session.getStreamPort());
+            outState.putString(SessionIdentity.EXTRA_TOUCH_KEY, session.getTouchKey());
         }
     }
 
@@ -295,7 +302,7 @@ public class MainActivity extends AppCompatActivity {
      * Uses the session named by the launch extras. Any app can send them, so an
      * invalid pair is refused as a whole and the current session stays.
      */
-    private static boolean applySession(Bundle extras) {
+    private boolean applySession(Bundle extras) {
         SessionIdentity session = null;
         try {
             if (extras == null || !extras.containsKey(SessionIdentity.EXTRA_SERIAL)) {
@@ -303,7 +310,8 @@ public class MainActivity extends AppCompatActivity {
             }
             session = SessionIdentity.fromLaunch(
                     extras.getString(SessionIdentity.EXTRA_SERIAL),
-                    extras.getInt(SessionIdentity.EXTRA_STREAM_PORT, 0)
+                    extras.getInt(SessionIdentity.EXTRA_STREAM_PORT, 0),
+                    extras.getString(SessionIdentity.EXTRA_TOUCH_KEY)
             );
         } catch (RuntimeException e) {
             Log.w(TAG, "unreadable launch extras: " + e.getClass().getSimpleName());
@@ -313,6 +321,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         HostApiClient.setSessionIdentity(session);
+        TouchKeyStore.write(getCacheDir(), session.getTouchKey());
         return true;
     }
 
@@ -672,6 +681,7 @@ public class MainActivity extends AppCompatActivity {
         );
         liveBar = new LiveBarController(
                 findViewById(R.id.liveBar),
+                findViewById(R.id.liveHandle),
                 uiHandler,
                 this::liveBarText,
                 () -> sessionController.requestStop(true)
@@ -780,6 +790,29 @@ public class MainActivity extends AppCompatActivity {
                 },
                 this::updateCursorOverlay
         );
+        previewSurface.setOnTouchListener(this::onPreviewTouch);
+    }
+
+    private boolean onPreviewTouch(View picture, MotionEvent event) {
+        boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+        if (started) {
+            gestureTarget = localVideo.isShowing() ? streamCoordinator.touchSender() : null;
+        }
+        // The whole gesture goes to the connection where it began. Otherwise a picture that
+        // stops for a moment could hide from the computer that the finger was lifted.
+        if (gestureTarget != null) {
+            if (started && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // Movements at the rate of the touch screen, not collected per screen frame.
+                picture.requestUnbufferedDispatch(event);
+            }
+            gestureTarget.send(event, picture.getWidth(), picture.getHeight());
+            return true;
+        }
+        if (cursorOverlayController.isOverlayEnabled()) {
+            updateCursorOverlay(
+                    picture.getX() + event.getX(), picture.getY() + event.getY(), event.getActionMasked());
+        }
+        return false;
     }
 
     private void setupButtons() {
@@ -1411,7 +1444,12 @@ public class MainActivity extends AppCompatActivity {
         input.video = localVideo;
         input.nowMs = nowMs;
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
-        if (!localVideo.isShowing()) {
+        boolean showing = localVideo.isShowing();
+        boolean touch = showing && streamCoordinator.touchSender() != null;
+        liveBar.setTouchMode(touch);
+        previewSurface.setContentDescription(
+                getString(touch ? R.string.live_picture_touch : R.string.live_picture));
+        if (!showing) {
             liveBar.hide();
         }
     }
@@ -1449,6 +1487,9 @@ public class MainActivity extends AppCompatActivity {
         String host = UNKNOWN_VALUE.equals(daemon.hostName)
                 ? getString(R.string.screen_unknown_host)
                 : daemon.hostName;
+        if (streamCoordinator.touchSender() != null) {
+            line = line + "\n" + getString(R.string.live_touch);
+        }
         return getString(R.string.live_host, host) + "\n" + line;
     }
 

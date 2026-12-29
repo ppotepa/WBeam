@@ -1,0 +1,525 @@
+//! The displays of a GNOME desktop, through Mutter's D-Bus interface.
+//!
+//! Used to find the display that the device shows, to make it the main screen
+//! when the user wants that, and to know where on the desktop it is.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use ashpd::zbus::export::futures_util::StreamExt;
+use ashpd::zbus::zvariant::{OwnedValue, Value};
+use ashpd::zbus::{Connection, Proxy};
+
+const SERVICE: &str = "org.gnome.Mutter.DisplayConfig";
+const PATH: &str = "/org/gnome/Mutter/DisplayConfig";
+/// Until the next change of displays, not saved for later.
+const TEMPORARY: u32 = 1;
+/// Another change can come in between, so one failure is not the end.
+const MAIN_SCREEN_ATTEMPTS: u32 = 3;
+const ANSWER_WITHIN: Duration = Duration::from_secs(3);
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
+type Properties = HashMap<String, OwnedValue>;
+type Spec = (String, String, String, String);
+type Mode = (String, i32, i32, f64, f64, Vec<f64>, Properties);
+type State = (
+    u32,
+    Vec<(Spec, Vec<Mode>, Properties)>,
+    Vec<(i32, i32, f64, u32, bool, Vec<Spec>, Properties)>,
+    Properties,
+);
+type NewProperties<'a> = HashMap<&'a str, Value<'a>>;
+type NewMonitor<'a> = (&'a str, &'a str, NewProperties<'a>);
+type NewScreen<'a> = (i32, i32, f64, u32, bool, Vec<NewMonitor<'a>>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Monitor {
+    /// Such as DP-1. Not known before the display appears.
+    connector: Option<String>,
+    /// Vendor, product and serial.
+    pub name: [String; 3],
+}
+
+impl Monitor {
+    /// The one that EVDI adds, named by our EDID.
+    pub(crate) fn ours(display_id: u32) -> Self {
+        let name = ["WAM".to_string(), "WayBeam".to_string(), format!("0x{display_id:08x}")];
+        Self { connector: None, name }
+    }
+
+    fn has_name(&self) -> bool {
+        self.name.iter().all(|part| part.as_str() != UNKNOWN)
+    }
+
+    fn is(&self, (connector, vendor, product, serial): &Spec) -> bool {
+        self.connector.as_ref().is_none_or(|wanted| wanted == connector)
+            && self.name == [vendor.as_str(), product.as_str(), serial.as_str()]
+    }
+}
+
+/// Where the display is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    /// A quiet corner of it, on a scale of 0 to 65535 across the whole desktop.
+    /// `None` when there is no other display.
+    pub corner: Option<(u16, u16)>,
+    /// Its first and last pixel, as shares of the whole desktop.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    pub pixels: (u32, u32),
+    /// How the desktop turns it: 0 to 3 are quarter turns, 4 to 7 the same mirrored.
+    pub turn: u32,
+}
+
+/// `None` while the desktop does not show it.
+pub(crate) type SharedPlacement = Arc<Mutex<Option<Placement>>>;
+
+#[derive(Debug)]
+struct Screen {
+    position: (i32, i32),
+    scale: f64,
+    transform: u32,
+    main: bool,
+    monitors: Vec<Spec>,
+    /// The current mode of each monitor.
+    modes: Vec<String>,
+    /// What each monitor would lose if a request did not repeat it.
+    kept: Vec<Vec<(&'static str, Kept)>>,
+    /// As shown, so already turned.
+    pixels: (u32, u32),
+    /// In the units of `position`.
+    size: (f64, f64),
+}
+
+impl Screen {
+    fn shows(&self, monitor: &Monitor) -> bool {
+        self.monitors.iter().any(|spec| monitor.is(spec))
+    }
+}
+
+/// What GNOME says about a display that does not name itself, as in some virtual
+/// machines and behind some adapters. It never ties a touch screen to one.
+const UNKNOWN: &str = "unknown";
+
+fn has_name((_, vendor, product, serial): &Spec) -> bool {
+    [vendor, product, serial].iter().all(|part| *part != UNKNOWN)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kept {
+    Flag(bool),
+    Number(u32),
+}
+
+impl Kept {
+    fn value(self) -> Value<'static> {
+        match self {
+            Kept::Flag(flag) => Value::from(flag),
+            Kept::Number(number) => Value::from(number),
+        }
+    }
+}
+
+fn kept_properties(known: &Properties) -> Vec<(&'static str, Kept)> {
+    let number = |name: &str| known.get(name).and_then(|value| u32::try_from(value).ok());
+    let mut kept = Vec::new();
+    if is_set(known, "is-underscanning") {
+        kept.push(("underscanning", Kept::Flag(true)));
+    }
+    // HDR and the range of colours, on newer versions.
+    for name in ["color-mode", "rgb-range"] {
+        kept.extend(number(name).map(|value| (name, Kept::Number(value))));
+    }
+    kept
+}
+
+fn is_set(properties: &Properties, name: &str) -> bool {
+    properties.get(name).and_then(|value| bool::try_from(value).ok()) == Some(true)
+}
+
+#[derive(Debug)]
+struct Layout {
+    serial: u32,
+    screens: Vec<Screen>,
+    /// False if there is a screen that we could not read. A request without it
+    /// would switch it off.
+    complete: bool,
+    /// Only when a request may name it.
+    mode: Option<u32>,
+    /// Such as VR headsets, which are not part of the desktop.
+    leased: Vec<String>,
+}
+
+impl Layout {
+    fn from_state((serial, monitors, screens, properties): State) -> Self {
+        let mode_of = |spec: &Spec| {
+            let (_, modes, _) = monitors.iter().find(|(known, _, _)| known == spec)?;
+            modes.iter().find(|mode| is_set(&mode.6, "is-current"))
+        };
+        let kept_of = |spec: &Spec| {
+            let known = monitors.iter().find(|(known, _, _)| known == spec);
+            known.map(|(_, _, properties)| kept_properties(properties)).unwrap_or_default()
+        };
+        // 2: positions count pixels, whatever the scale.
+        let mode = properties.get("layout-mode").and_then(|value| u32::try_from(value).ok());
+        let in_pixels = mode == Some(2);
+        let count = screens.len();
+        let screens: Vec<Screen> = screens
+            .into_iter()
+            .filter_map(|(x, y, scale, transform, main, specs, _)| {
+                let modes: Vec<&Mode> = specs.iter().map(mode_of).collect::<Option<_>>()?;
+                let first = modes.first()?;
+                let (width, height) = (u32::try_from(first.1).ok()?, u32::try_from(first.2).ok()?);
+                // Odd numbers are turned by 90 or 270 degrees.
+                let pixels = if transform % 2 == 1 { (height, width) } else { (width, height) };
+                let unit = if in_pixels || scale <= 0.0 { 1.0 } else { scale };
+                Some(Screen {
+                    position: (x, y),
+                    scale,
+                    transform,
+                    main,
+                    modes: modes.iter().map(|mode| mode.0.clone()).collect(),
+                    kept: specs.iter().map(kept_of).collect(),
+                    monitors: specs,
+                    pixels,
+                    size: (f64::from(pixels.0) / unit, f64::from(pixels.1) / unit),
+                })
+            })
+            .collect();
+        Self {
+            serial,
+            complete: screens.len() == count,
+            screens,
+            mode: mode.filter(|_| is_set(&properties, "supports-changing-layout-mode")),
+            leased: monitors
+                .iter()
+                .filter(|(_, _, properties)| is_set(properties, "is-for-lease"))
+                .map(|(spec, _, _)| spec.0.clone())
+                .collect(),
+        }
+    }
+
+    fn find(&self, monitor: &Monitor) -> Option<&Screen> {
+        // GNOME ties a touch screen to a display by the name alone.
+        let same = Monitor { connector: None, name: monitor.name.clone() };
+        if self.screens.iter().filter(|screen| screen.shows(&same)).count() > 1 {
+            return None;
+        }
+        // Touches of an untied screen cover the whole desktop. That is right
+        // only if there is nothing else on it.
+        if !monitor.has_name() && self.screens.len() > 1 {
+            return None;
+        }
+        self.screens.iter().find(|screen| screen.shows(monitor))
+    }
+
+    fn placement(&self, screen: &Screen) -> Placement {
+        let tied = screen.monitors.iter().all(has_name);
+        let end = |of: fn(&Screen) -> f64| self.screens.iter().map(of).fold(1.0, f64::max);
+        let right = end(|s| f64::from(s.position.0) + s.size.0);
+        let bottom = end(|s| f64::from(s.position.1) + s.size.1);
+        // A little inside, so that rounding does not end on the next display.
+        let share = |start: i32, length: f64, whole: f64| {
+            ((f64::from(start) + length - 3.0) / whole * 65_536.0).clamp(0.0, 65_535.0) as u16
+        };
+        let corner = (
+            share(screen.position.0, screen.size.0, right),
+            share(screen.position.1, screen.size.1, bottom),
+        );
+        let left = (f64::from(screen.position.0), f64::from(screen.position.1));
+        Placement {
+            corner: (self.screens.len() > 1).then_some(corner),
+            from: (left.0 / right, left.1 / bottom),
+            to: (
+                (left.0 + screen.size.0 - 1.0) / right,
+                (left.1 + screen.size.1 - 1.0) / bottom,
+            ),
+            pixels: screen.pixels,
+            // GNOME turns the touches only for the display that they are tied to.
+            turn: if tied { screen.transform } else { 0 },
+        }
+    }
+
+    /// The same displays, but this one has the top bar and the app menu.
+    fn with_main(&self, wanted: &Monitor) -> Vec<NewScreen<'_>> {
+        self.screens
+            .iter()
+            .map(|screen| {
+                let monitors = screen
+                    .monitors
+                    .iter()
+                    .zip(&screen.modes)
+                    .zip(&screen.kept)
+                    .map(|((spec, mode), kept)| {
+                        let kept = kept.iter().map(|(name, value)| (*name, value.value())).collect();
+                        (spec.0.as_str(), mode.as_str(), kept)
+                    })
+                    .collect();
+                let main = screen.shows(wanted);
+                let (x, y) = screen.position;
+                (x, y, screen.scale, screen.transform, main, monitors)
+            })
+            .collect()
+    }
+
+    fn global_properties(&self) -> NewProperties<'_> {
+        let mut properties = HashMap::new();
+        if let Some(mode) = self.mode {
+            properties.insert("layout-mode", Value::from(mode));
+        }
+        if !self.leased.is_empty() {
+            properties.insert("monitors-for-lease", Value::from(self.leased.clone()));
+        }
+        properties
+    }
+
+    fn monitor_at(&self, position: (i32, i32)) -> Result<Monitor> {
+        let screen = self
+            .screens
+            .iter()
+            .find(|screen| screen.position == position)
+            .context("the shared screen is not among the desktop's displays")?;
+        let (connector, vendor, product, serial) =
+            screen.monitors.first().context("the shared screen has no monitor")?.clone();
+        let monitor = Monitor { connector: Some(connector), name: [vendor, product, serial] };
+        if self.find(&monitor).is_none() {
+            bail!("GNOME can't tell this display from the others by name, so touch could reach the wrong one");
+        }
+        Ok(monitor)
+    }
+}
+
+async fn display_config(connection: &Connection) -> Result<Proxy<'static>> {
+    Proxy::new(connection, SERVICE, PATH, SERVICE).await.context("cannot reach GNOME's displays")
+}
+
+async fn read_layout(proxy: &Proxy<'_>) -> Result<Layout> {
+    let state: State =
+        proxy.call("GetCurrentState", &()).await.context("cannot read GNOME's displays")?;
+    Ok(Layout::from_state(state))
+}
+
+async fn current_layout() -> Result<Layout> {
+    let ask = async {
+        let connection = Connection::session().await?;
+        read_layout(&display_config(&connection).await?).await
+    };
+    tokio::time::timeout(ANSWER_WITHIN, ask).await.context("GNOME does not answer")?
+}
+
+/// Fails on other desktops. Asks GNOME itself: a service that started before
+/// the desktop does not have its environment variables.
+pub(crate) async fn check() -> Result<()> {
+    current_layout().await.map(|_| ())
+}
+
+/// The display whose left upper corner is here.
+pub(crate) async fn monitor_at(position: (i32, i32)) -> Result<Monitor> {
+    current_layout().await?.monitor_at(position)
+}
+
+/// Keeps the placement of the display up to date until the program ends.
+/// `main_screen` moves the top bar there, once: later the user may move it back.
+pub(crate) fn follow(monitor: Monitor, main_screen: bool) -> SharedPlacement {
+    let placement = SharedPlacement::default();
+    let shared = Arc::clone(&placement);
+    thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(err) => return eprintln!("[wbeam-display] cannot start a runtime: {err}"),
+        };
+        let mut attempts = if main_screen { MAIN_SCREEN_ATTEMPTS } else { 0 };
+        let mut last_error = String::new();
+        loop {
+            let result = runtime.block_on(watch(&monitor, &mut attempts, &shared));
+            // Touches wait until GNOME answers again.
+            set(&shared, None);
+            let error = result.err().map(|err| format!("{err:#}")).unwrap_or_default();
+            if error != last_error {
+                eprintln!("[wbeam-display] {error}");
+                last_error = error;
+            }
+            thread::sleep(ASK_AGAIN_AFTER);
+        }
+    });
+    placement
+}
+
+fn set(shared: &SharedPlacement, value: Option<Placement>) {
+    *shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+}
+
+/// `attempts` to make it the main screen are left.
+async fn watch(monitor: &Monitor, attempts: &mut u32, shared: &SharedPlacement) -> Result<()> {
+    let connection = Connection::session().await?;
+    let proxy = display_config(&connection).await?;
+    // Before the first look, so that no change is missed.
+    let mut changes = proxy.receive_signal("MonitorsChanged").await?;
+    loop {
+        let layout = read_layout(&proxy).await?;
+        let screen = layout.find(monitor);
+        set(shared, screen.map(|screen| layout.placement(screen)));
+        if let Some(screen) = screen.filter(|_| *attempts > 0 && layout.complete) {
+            *attempts -= 1;
+            if screen.main {
+                *attempts = 0;
+            } else {
+                let screens = layout.with_main(monitor);
+                let request = (layout.serial, TEMPORARY, screens, layout.global_properties());
+                match proxy.call::<_, _, ()>("ApplyMonitorsConfig", &request).await {
+                    Ok(()) => {
+                        *attempts = 0;
+                        println!("[wbeam-display] this is the main screen now");
+                    }
+                    Err(err) => eprintln!("[wbeam-display] cannot make it the main screen: {err}"),
+                }
+            }
+        }
+        if changes.next().await.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(connector: &str, serial: &str) -> Spec {
+        (connector.into(), "WAM".into(), "WayBeam".into(), serial.into())
+    }
+
+    fn mode(id: &str, width: i32, height: i32, current: bool) -> Mode {
+        let properties = if current {
+            HashMap::from([("is-current".to_string(), OwnedValue::from(true))])
+        } else {
+            HashMap::new()
+        };
+        (id.into(), width, height, 60.0, 1.0, vec![1.0], properties)
+    }
+
+    /// A laptop at 200 % on the left, the device on the right.
+    fn state(layout_mode: u32, device_x: i32, device_serial: &str) -> State {
+        let modes = |id: &str, w, h| vec![mode("other", 800, 600, false), mode(id, w, h, true)];
+        (
+            9,
+            vec![
+                (spec("eDP-1", "0x1"), modes("big", 2880, 1800), HashMap::new()),
+                (spec("DVI-I-1", device_serial), modes("full", 1920, 1080), HashMap::new()),
+            ],
+            vec![
+                (0, 0, 2.0, 0, true, vec![spec("eDP-1", "0x1")], HashMap::new()),
+                (device_x, 0, 1.0, 0, false, vec![spec("DVI-I-1", device_serial)], HashMap::new()),
+            ],
+            HashMap::from([("layout-mode".to_string(), OwnedValue::from(layout_mode))]),
+        )
+    }
+
+    #[test]
+    fn the_corner_is_on_the_display_of_the_device() {
+        let device = Monitor::ours(2);
+        for (layout_mode, x, whole) in [(1, 1440, (3360.0, 1080.0)), (2, 2880, (4800.0, 1800.0))] {
+            let layout = Layout::from_state(state(layout_mode, x, "0x00000002"));
+            let placement = layout.placement(layout.find(&device).unwrap());
+            assert_eq!(placement.pixels, (1920, 1080));
+            let corner = placement.corner.unwrap();
+            let px = f64::from(corner.0) / 65_536.0 * whole.0;
+            let py = f64::from(corner.1) / 65_536.0 * whole.1;
+            assert!(px > f64::from(x) + 1900.0 && px < f64::from(x) + 1920.0, "{px}");
+            assert!(py > 1060.0 && py < 1080.0, "{py}");
+        }
+    }
+
+    #[test]
+    fn the_main_screen_moves_and_nothing_else_changes() {
+        let layout = Layout::from_state(state(1, 1440, "0x00000002"));
+        let request = layout.with_main(&Monitor::ours(2));
+        let short: Vec<_> = request
+            .iter()
+            .map(|(x, y, scale, turn, main, monitors)| {
+                (*x, *y, *scale, *turn, *main, monitors[0].0, monitors[0].1)
+            })
+            .collect();
+        assert_eq!(short, [
+            (0, 0, 2.0, 0, false, "eDP-1", "big"),
+            (1440, 0, 1.0, 0, true, "DVI-I-1", "full"),
+        ]);
+    }
+
+    #[test]
+    fn a_shared_screen_is_found_by_its_position() {
+        let layout = Layout::from_state(state(1, 1440, "0x2"));
+        let found = layout.monitor_at((0, 0)).unwrap();
+        assert_eq!(found.connector.as_deref(), Some("eDP-1"));
+        assert_eq!(found.name[2], "0x1");
+        assert!(layout.monitor_at((5, 5)).is_err());
+        // The same name twice, as with two monitors without a serial number.
+        assert!(Layout::from_state(state(1, 1440, "0x1")).monitor_at((0, 0)).is_err());
+    }
+
+    #[test]
+    fn a_turned_display_is_tall() {
+        let mut turned = state(1, 1440, "0x00000002");
+        turned.2[1].3 = 1;
+        let layout = Layout::from_state(turned);
+        let placement = layout.placement(layout.find(&Monitor::ours(2)).unwrap());
+        assert_eq!((placement.pixels, placement.turn), ((1080, 1920), 1));
+    }
+
+    #[test]
+    fn a_display_without_a_name_works_only_alone() {
+        let nameless: Spec =
+            ("Virtual-1".into(), "unknown".into(), "unknown".into(), "unknown".into());
+        let with_others = |others: bool| {
+            let mut desktop = state(1, 1440, "0x00000002");
+            desktop.1[0].0 = nameless.clone();
+            desktop.2[0].5 = vec![nameless.clone()];
+            desktop.2[0].3 = 1;
+            desktop.2.truncate(if others { 2 } else { 1 });
+            Layout::from_state(desktop)
+        };
+        assert!(with_others(true).monitor_at((0, 0)).is_err());
+
+        let layout = with_others(false);
+        let monitor = layout.monitor_at((0, 0)).unwrap();
+        let placement = layout.placement(layout.find(&monitor).unwrap());
+        assert_eq!((placement.turn, placement.corner), (0, None));
+    }
+
+    #[test]
+    fn the_only_display_needs_no_pointer_move() {
+        let mut alone = state(1, 0, "0x00000002");
+        alone.2.remove(0);
+        let layout = Layout::from_state(alone);
+        assert_eq!(layout.placement(layout.find(&Monitor::ours(2)).unwrap()).corner, None);
+    }
+
+    #[test]
+    fn settings_of_the_other_displays_are_repeated() {
+        let mut rich = state(1, 1440, "0x00000002");
+        let flag = |name: &str, on: bool| (name.to_string(), OwnedValue::from(on));
+        let number = |name: &str, value: u32| (name.to_string(), OwnedValue::from(value));
+        rich.1[0].2 = HashMap::from([flag("is-underscanning", true), number("color-mode", 1)]);
+        rich.1[1].2 = HashMap::from([flag("is-underscanning", false)]);
+        rich.1.push((spec("DP-9", "0x9"), Vec::new(), HashMap::from([flag("is-for-lease", true)])));
+        rich.3.extend([flag("supports-changing-layout-mode", true)]);
+        let layout = Layout::from_state(rich);
+        let request = layout.with_main(&Monitor::ours(2));
+        let expected = HashMap::from([("underscanning", Value::from(true)), ("color-mode", Value::from(1u32))]);
+        assert_eq!(request[0].5[0].2, expected);
+        assert!(request[1].5[0].2.is_empty());
+        let global = layout.global_properties();
+        assert_eq!(global["layout-mode"], Value::from(1u32));
+        assert_eq!(global["monitors-for-lease"], Value::from(vec!["DP-9".to_string()]));
+        assert!(layout.complete);
+
+        assert!(Layout::from_state(state(1, 1440, "0x2")).global_properties().is_empty());
+        // Without a current mode we could not repeat it, so nothing is asked for.
+        let mut unread = state(1, 1440, "0x00000002");
+        unread.1[0].1.clear();
+        assert!(!Layout::from_state(unread).complete);
+    }
+}

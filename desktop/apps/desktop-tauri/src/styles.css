@@ -170,7 +170,7 @@ h3 { font-size: 15px; font-weight: 650; }
 fieldset { border: 0; padding: 0; display: grid; gap: 10px; }
 legend { padding: 0 0 8px; font-weight: 650; }
 .choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
-.choice input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.choice input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
 .choice strong, .choice small { display: block; }
 .choice strong { font-weight: 600; }
 .fields { display: grid; gap: 14px; }

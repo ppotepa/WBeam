@@ -333,13 +333,7 @@ async fn get_status(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state
-        .sessions
-        .resolve_core_readonly(serial, query.stream_port)
-        .await
-        .unwrap_or_else(|| state.sessions.default_core());
-    Json(core.status().await)
+    Json(pending_status(&state, &query, "IDLE").await)
 }
 
 async fn get_host_probe(
@@ -525,6 +519,9 @@ async fn post_start(
     if let Err(err) = overrides.validate() {
         return session_error_response(&state, &query, err).await;
     }
+    if names_no_device(&state, &query).await {
+        return session_error_response(&state, &query, CoreError::NoDevice).await;
+    }
     info!(
         serial = query.serial.as_deref().unwrap_or("default"),
         stream_port = query.stream_port.unwrap_or(0),
@@ -549,6 +546,18 @@ async fn post_start(
             (StatusCode::OK, Json(resp)).into_response()
         }
     }
+}
+
+/// The app opened from its icon does not know which device it runs on. With no
+/// session to continue, it would start one that the panel can't show or stop.
+async fn names_no_device(state: &AppState, query: &SessionQuery) -> bool {
+    let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+    if given(&query.serial) || given(&query.display_mode) || given(&query.capture_backend) {
+        return false;
+    }
+    let found = state.sessions.find_session(None, query.stream_port).await;
+    let default_core = state.sessions.default_core();
+    found.is_none_or(|core| Arc::ptr_eq(&core, &default_core)) && !default_core.is_live().await
 }
 
 async fn start_session(

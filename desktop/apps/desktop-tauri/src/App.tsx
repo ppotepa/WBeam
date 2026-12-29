@@ -22,7 +22,7 @@ import { createPollingLoop } from "./managers/pollingLoop";
 import { createSessionLauncher } from "./managers/sessionLauncher";
 import { createSessionManager } from "./managers/sessionManager";
 import {
-  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, type SessionOptions,
+  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, touchProblem, type SessionOptions,
 } from "./managers/sessionOptions";
 import { safeUiText } from "./managers/uiText";
 import type { DeviceBasic, SessionUse } from "./types";
@@ -83,8 +83,8 @@ export default function App() {
       serviceActive: session.service().active,
       daemonVersion: session.daemonVersion(),
       // Either way of capturing is enough for the card to offer a start.
-      backend: resolveUseBackend("extend", optionsOf(device.serial).backend, session.hostProbe())
-        ?? resolveUseBackend("mirror", "auto", session.hostProbe()),
+      backend: resolveUseBackend("extend", optionsOf(device.serial), session.hostProbe())
+        ?? resolveUseBackend("mirror", optionsOf(device.serial), session.hostProbe()),
       startingBackend: backend && backend !== "auto" ? backend : null,
       slowStart: session.slowStarts().includes(device.serial),
       use: started ? (started.displayMode === "duplicate" ? "mirror" : "extend") : null,
@@ -93,10 +93,13 @@ export default function App() {
     });
   }
 
-  function startHint(extendBackend: SupportedCaptureBackend | null): string {
-    if (extendBackend === "wayland_portal") return "Your desktop asks for permission before it starts.";
-    if (extendBackend === null && canExtend()) return "The way of extending chosen in Options can't add a display here.";
-    return "";
+  function startHint(device: DeviceBasic, extendBackend: SupportedCaptureBackend | null): string {
+    const hints: string[] = [];
+    if (extendBackend === "wayland_portal") hints.push("Your desktop asks for permission before it starts.");
+    if (extendBackend === null && canExtend()) hints.push("The way of extending chosen in Options can't add a display here.");
+    const touch = optionsOf(device.serial).touch && !touchProblem(device, session.hostProbe());
+    if (touch && (extendBackend === "evdi" || canMirror())) hints.push("Touching the device controls this computer.");
+    return hints.join(" ");
   }
 
   function saveOptions(serial: string, next: SessionOptions): void {
@@ -118,7 +121,7 @@ export default function App() {
     setStartingAll(true);
     setStartAllNote("");
     try {
-      const result = await launcher.startAll();
+      const result = await launcher.startAll(optionsOf);
       if (result.reason) setStartAllNote(result.reason);
       else if (result.failed + result.skipped > 0) {
         setStartAllNote(`${result.started} started, ${result.failed} failed, ${result.skipped} skipped. The cards below show why.`);
@@ -274,7 +277,7 @@ export default function App() {
                 {(serial) => (
                   <Show when={findDevice(serial)}>
                     {(device) => {
-                      const extendBackend = () => resolveUseBackend("extend", optionsOf(serial).backend, session.hostProbe());
+                      const extendBackend = () => resolveUseBackend("extend", optionsOf(serial), session.hostProbe());
                       const start = (use: SessionUse) => void launcher.start(serial, use, optionsOf(serial));
                       return (
                         <DeviceCard
@@ -283,7 +286,7 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
-                          startHint={startHint(extendBackend())}
+                          startHint={startHint(device(), extendBackend())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
                           onInstall={() => void session.installApp(device())}
                           onStart={start}
@@ -328,6 +331,11 @@ export default function App() {
       <Show when={settingsOpen()}>
         <SettingsDialog
           setup={evdi}
+          keyboard={{ read: () => api.screenKeyboard(), set: (on) => api.setScreenKeyboard(on) }}
+          onAllowTouch={async () => {
+            await api.allowTouch();
+            await session.refreshSnapshot({ silent: true, forceDevices: false });
+          }}
           streamsActive={streamsActive()}
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}

@@ -2,7 +2,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::process::Command;
+use std::io::Write;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -773,8 +776,34 @@ fn log_reverse_result(serial: &str, stream_port: u16, success_msg: String, failu
 
 /// Open the app and tell it which session is its own. One package serves every
 /// device and connection, so the identity can't be baked in at build time.
-pub(crate) fn launch_app(serial: &str, stream_port: u16) -> Result<String, String> {
-    adb_cmd(&["-s", serial, "shell", &launch_command(serial, stream_port)])
+pub(crate) fn launch_app(serial: &str, stream_port: u16, touch_key: Option<&str>) -> Result<String, String> {
+    let command = launch_command(serial, stream_port);
+    match touch_key {
+        None => adb_cmd(&["-s", serial, "shell", &command]),
+        Some(key) => adb_shell_with_secret(serial, &format!("{command} --es wbeam_touch_key {key}"), key),
+    }
+}
+
+/// Every user of this computer can read the arguments of a process, so the
+/// command goes through its input. The secret is removed from what it prints.
+fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<String, String> {
+    let _guard = ADB_CMD_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .expect("adb lock poisoned");
+    let (mut ours, theirs) = UnixStream::pair().map_err(|e| format!("adb input failed: {e}"))?;
+    ours.write_all(format!("{command}\nexit\n").as_bytes())
+        .map_err(|e| format!("adb input failed: {e}"))?;
+    drop(ours);
+    let mut cmd = Command::new("adb");
+    cmd.args(["-s", serial, "shell"]).stdin(Stdio::from(OwnedFd::from(theirs)));
+    let output = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(8), "adb")?;
+    let clean = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "").replace(secret, "***").trim().to_string();
+    if output.status.success() {
+        return Ok(clean(&output.stdout));
+    }
+    let stderr = clean(&output.stderr);
+    Err(if stderr.is_empty() { format!("adb exited with {}", output.status) } else { stderr })
 }
 
 // adb passes the text to a shell on the device, so the serial must be quoted.
@@ -785,7 +814,7 @@ fn launch_command(serial: &str, stream_port: u16) -> String {
     )
 }
 
-pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16) -> Result<(), String> {
+pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Option<&str>) -> Result<(), String> {
     const LEGACY_DEVICE_STREAM_PORT: u16 = 5002;
     let control_port = crate::wbeam_control_port();
     crate::connect_log(
@@ -898,7 +927,9 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16) -> Result<(), 
         }
     }
 
-    let launch = launch_app(serial, stream_port).map_err(|e| {
+    // Without the tunnel the app refuses to send touches anyway.
+    let touch_key = touch_key.filter(|_| rev_stream_primary.is_ok());
+    let launch = launch_app(serial, stream_port, touch_key).map_err(|e| {
         let msg = format!("adb launch failed: {e}");
         crate::connect_log(serial, stream_port, &msg);
         msg
@@ -918,6 +949,26 @@ pub(crate) fn adb_api_level(serial: &str) -> Option<u32> {
     adb_cmd(&["-s", serial, "shell", "getprop", "ro.build.version.sdk"])
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+/// Why touch must stay off on this connection. The key would be readable.
+pub(crate) fn touch_blocked(serial: &str) -> Option<&'static str> {
+    if adb_api_level(serial).unwrap_or(0) < 24 {
+        return Some("other apps can read the start command before Android 7");
+    }
+    // Empty unless the device also listens the old way, without encryption.
+    let ports = adb_cmd(&["-s", serial, "shell", "getprop service.adb.tcp.port; getprop persist.adb.tcp.port"]);
+    is_unencrypted(serial, ports.as_deref().ok()).then_some("this wireless connection is not encrypted")
+}
+
+/// Paired wireless debugging is encrypted, the older `adb tcpip` is not. The port
+/// in the address may be a forwarded one, so it does not tell which of them this is.
+fn is_unencrypted(serial: &str, legacy_ports: Option<&str>) -> bool {
+    if serial.contains("._adb._tcp") {
+        return true;
+    }
+    serial.contains(':')
+        && legacy_ports.is_none_or(|ports| ports.split_whitespace().any(|port| !matches!(port, "0" | "-1")))
 }
 
 fn remove_stale_port_map_entries(
@@ -1182,6 +1233,18 @@ mod tests {
         assert_eq!(parse_port_row("R58M 5003"), Some(("R58M".to_string(), 5003)));
         assert_eq!(parse_port_row("5003"), None);
         assert_eq!(parse_port_row("R58M port"), None);
+    }
+
+    #[test]
+    fn touch_needs_an_encrypted_or_wired_connection() {
+        assert!(!is_unencrypted("TESTPAD1", None));
+        assert!(!is_unencrypted(WIFI_SERIAL, None));
+        assert!(!is_unencrypted("192.168.1.20:41235", Some("")));
+        assert!(!is_unencrypted("192.168.1.20:41235", Some("-1\n0")));
+        assert!(is_unencrypted("192.168.1.20:5555", Some("5555\n")));
+        assert!(is_unencrypted("192.168.1.20:6000", Some("5555\n")));
+        assert!(is_unencrypted("192.168.1.20:41235", None));
+        assert!(is_unencrypted("adb-TESTPAD1._adb._tcp", Some("")));
     }
 
     #[test]

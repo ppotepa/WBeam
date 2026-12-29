@@ -16,6 +16,8 @@ export type SessionOptions = {
   mbps: number;
   profileKey: string;
   sizeId: string;
+  touch: boolean;
+  mainScreen: boolean;
 };
 
 export const SIZE_PRESETS = presets.presets as SizePreset[];
@@ -29,6 +31,8 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   mbps: 20,
   profileKey: "",
   sizeId: "device_max",
+  touch: true,
+  mainScreen: false,
 };
 
 const STORAGE_KEY = "wbeam.session.options.v1";
@@ -56,6 +60,8 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
     mbps: clampInt(value.mbps, 1, 200, d.mbps),
     profileKey: typeof value.profileKey === "string" ? value.profileKey : d.profileKey,
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
+    touch: typeof value.touch === "boolean" ? value.touch : d.touch,
+    mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
   };
 }
 
@@ -90,11 +96,37 @@ export function isDefaultOptions(options: SessionOptions): boolean {
 // Only the desktop's own screen sharing can show an existing display. The EVDI
 // driver always adds a new one, so it can never mirror.
 export function resolveUseBackend(
-  use: SessionUse, requested: CaptureBackend, probe: HostProbeBrief,
+  use: SessionUse, options: Pick<SessionOptions, "backend" | "touch" | "mainScreen">, probe: HostProbeBrief,
 ): SupportedCaptureBackend | null {
-  return use === "mirror"
-    ? resolveSupportedBackend("wayland_portal", probe)
-    : resolveExtendBackend(requested, probe);
+  if (use === "mirror") return resolveSupportedBackend("wayland_portal", probe);
+  // Only a display that the driver adds can take touches or become the main screen.
+  const needsDriver = (options.touch && probe.touch === "ready")
+    || (options.mainScreen && probe.touch !== undefined && probe.touch !== "unsupported");
+  const driver = options.backend === "auto" && needsDriver ? resolveSupportedBackend("evdi", probe) : null;
+  return driver ?? resolveExtendBackend(options.backend, probe);
+}
+
+// Touch needs a display that the desktop knows: the one that the driver adds,
+// or the one that is mirrored. Only an added one can become the main screen.
+export function displayConfig(
+  use: SessionUse, backend: SupportedCaptureBackend, options: SessionOptions,
+): Pick<ConnectSessionConfig, "touch" | "mainScreen"> {
+  const added = use === "extend" && backend === "evdi";
+  return {
+    ...(options.touch && (added || use === "mirror") ? { touch: true } : {}),
+    ...(options.mainScreen && added ? { mainScreen: true } : {}),
+  };
+}
+
+// Why touch can't work with this device, as the native side decides it.
+export function touchProblem(device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief): string {
+  if (probe.touch === "unsupported") return "Works only on the GNOME desktop for now.";
+  if (Number(device.apiLevel) < 24) return "Needs Android 7 or newer on the device.";
+  if (/:5555$|\._adb\._tcp/.test(device.serial)) {
+    return "Needs a cable or paired wireless debugging. This wireless connection is not encrypted.";
+  }
+  if (probe.touch !== "ready") return "Needs a permission first. You can give it in Settings.";
+  return "";
 }
 
 export function landscapeSize(value: string): string | undefined {
@@ -128,7 +160,7 @@ export function buildSessionConfig(
   const size = use === "extend" && options.sizeId === DEFAULT_SESSION_OPTIONS.sizeId
     ? undefined
     : sizeForPreset(device, options.sizeId);
-  const sized = size ? { size } : {};
+  const sized = { ...(size ? { size } : {}), ...displayConfig(use, backend, options) };
 
   if (options.quality === "manual") {
     return {

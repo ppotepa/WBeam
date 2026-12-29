@@ -1,11 +1,14 @@
 mod capture;
 mod cli;
 mod encode;
+mod gnome;
+mod input;
 mod packetize;
 mod pipeline;
 mod transport;
 
 use std::cell::RefCell;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{
@@ -19,11 +22,12 @@ use gst::glib;
 use gst::prelude::*;
 use gstreamer as gst;
 
-use capture::prepare_capture;
-use cli::{resolve_profile, Args};
+use capture::{prepare_capture, PreparedCapture};
+use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::{backend_is_hevc, is_png, pick_encoder};
+use input::{Picture, TouchInput};
 use pipeline::{make_pipeline, on_first_encoded_frame};
-use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG};
+use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG, HELLO_TOUCH};
 
 /// One line that names the failing element, for the daemon's `last_error`.
 fn describe_pipeline_error(error: &gst::message::Error) -> String {
@@ -41,6 +45,58 @@ fn describe_exit(err: &anyhow::Error) -> String {
     let causes = format!("{err:#}");
     let causes = causes.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("Error: {causes}")
+}
+
+/// A missing permission or an unknown desktop must not cost the picture.
+async fn start_touch(
+    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture,
+) -> Option<TouchInput> {
+    let session = input::session::read(address.port())?;
+    let extends = cfg.capture_backend == CaptureBackend::Evdi && !cfg.benchmark_game;
+    let main_screen = session.main_screen && extends;
+    // Outside this computer nothing would hide the touches, such as typing on
+    // an on-screen keyboard.
+    let touch = session.key.is_some() && address.ip().is_loopback();
+    if !touch && !main_screen {
+        return None;
+    }
+    if let Err(err) = gnome::check().await {
+        eprintln!("[wbeam-input] touch and the main screen need the GNOME desktop for now: {err:#}");
+        return None;
+    }
+    let monitor = if extends {
+        gnome::Monitor::ours(cfg.display_id)
+    } else {
+        match shared_monitor(capture).await {
+            Ok(monitor) => monitor,
+            Err(err) => {
+                eprintln!("[wbeam-input] touch is off: {err:#}");
+                return None;
+            }
+        }
+    };
+    let placement = gnome::follow(monitor.clone(), main_screen);
+    if !touch {
+        return None;
+    }
+    let size = (cfg.width, cfg.height);
+    let picture = if extends {
+        Picture::Whole
+    } else {
+        Picture::Mirrored { scaled_to: (!cfg.skip_videoscale).then_some(size) }
+    };
+    TouchInput::start(address.port(), size, picture, cfg.display_id, &monitor, placement)
+        .inspect_err(|err| eprintln!("[wbeam-input] touch is off: {err:#}"))
+        .ok()
+}
+
+/// The screen that the user picked in the desktop's sharing window.
+async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
+    let PreparedCapture::Wayland(stream) = capture else {
+        anyhow::bail!("this picture does not show a display");
+    };
+    let position = stream.position.context("the desktop does not say which screen it shares")?;
+    gnome::monitor_at(position).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -103,7 +159,9 @@ async fn run() -> Result<()> {
     } else {
         0x00
     };
-    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode);
+    let touch = start_touch(listen_address, &cfg, &capture).await;
+    let touch_bit = if touch.is_some() { HELLO_TOUCH } else { 0 };
+    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
 
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
@@ -119,6 +177,7 @@ async fn run() -> Result<()> {
         stop_flag.clone(),
         fps_counter,
         codec_flags,
+        touch,
     );
 
     let main_loop = glib::MainLoop::new(None, false);

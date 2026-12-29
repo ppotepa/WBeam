@@ -5,7 +5,7 @@ import { decideAutoConnectBackend } from "./autoconnectPolicy";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
 import { connectBlockReason } from "./deviceView";
-import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
+import { buildSessionConfig, displayConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
 
 type Session = ReturnType<typeof createSessionManager>;
 type Api = Pick<HostApiManager, "getEvdiDepsDoctor" | "listTrainedProfiles">;
@@ -49,7 +49,7 @@ export function createSessionLauncher(api: Api, session: Session) {
     // Always the current entry, never the one the card was drawn with.
     const device = session.devices().find((item) => item.serial === serial);
     if (!device) return refuse(serial, GONE);
-    const backend = resolveUseBackend(use, options.backend, session.hostProbe());
+    const backend = resolveUseBackend(use, options, session.hostProbe());
     const blocked = blockReason(device, backend);
     if (blocked || !backend) return refuse(serial, blocked);
 
@@ -73,7 +73,8 @@ export function createSessionLauncher(api: Api, session: Session) {
     return session.devices().filter((device) => blockReason(device, backend) === "");
   }
 
-  async function startAll(): Promise<StartAllResult> {
+  // Uses the default quality, but what the user chose for touch and the main screen stays.
+  async function startAll(optionsOf: (serial: string) => SessionOptions): Promise<StartAllResult> {
     const result: StartAllResult = { started: 0, skipped: 0, failed: 0, reason: "" };
     if (session.deviceSnapshotStale()) return { ...result, reason: STALE };
     const targets = eligible().map((device) => device.serial);
@@ -98,7 +99,9 @@ export function createSessionLauncher(api: Api, session: Session) {
         result.skipped += 1;
         continue;
       }
-      const outcome = await session.connectDevice(device, "virtual_monitor", buildDefaultConnectConfig(backend));
+      const outcome = await session.connectDevice(device, "virtual_monitor", {
+        ...buildDefaultConnectConfig(backend), ...displayConfig("extend", backend, optionsOf(serial)),
+      });
       if (outcome.ok) result.started += 1;
       else result.failed += 1;
     }

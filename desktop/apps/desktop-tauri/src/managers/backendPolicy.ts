@@ -37,6 +37,8 @@ export function resolveExtendBackend(
   probe: ProbeCapabilities,
 ): SupportedCaptureBackend | null {
   const backend = resolveSupportedBackend(requested, probe);
-  if (backend !== "wayland_portal" || probe.portalCanExtend !== false) return backend;
-  return requested === "auto" ? resolveSupportedBackend("evdi", probe) : null;
+  if (backend !== "wayland_portal" || probe.portalCanExtend === true) return backend;
+  const driver = requested === "auto" ? resolveSupportedBackend("evdi", probe) : null;
+  // A portal that has not answered yet may be stuck, so a ready driver goes first.
+  return driver ?? (probe.portalCanExtend === false ? null : backend);
 }

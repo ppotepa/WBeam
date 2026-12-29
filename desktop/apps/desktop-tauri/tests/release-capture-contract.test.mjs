@@ -20,7 +20,7 @@ test("X11 session never selects or advertises legacy capture in host policy", ()
 
 test("daemon validates selected supported backend before side effects", () => {
   assert.match(core, /!matches!\(capture_backend, "evdi" \| "wayland_portal"\)/);
-  assert.match(core, /self\.host_probe\.supports_capture_backend\(capture_backend\)/);
+  assert.match(core, /self\.host\.get\(\)\.supports_capture_backend\(capture_backend\)/);
   const start = core.slice(core.indexOf("async fn start_with_config("), core.indexOf("async fn start_with_config(") + 1350);
   assert.ok(start.indexOf("self.ensure_start_supported(") < start.indexOf("self.touch_reverse_refresh().await"));
   assert.match(core, /benchmark_mode \|\| capture_backend == "evdi"/);

@@ -29,6 +29,9 @@
 
     <!-- Bar over the live picture -->
     <string name="live_picture">Picture from the computer. Tap for the status and the Disconnect button.</string>
+    <string name="live_picture_touch">Picture from the computer. Touch works like on its own screen.</string>
+    <string name="live_handle">Status and the Disconnect button</string>
+    <string name="live_touch">Touch controls the computer. The handle at the top opens this bar.</string>
     <string name="live_host">Connected to %1$s</string>
     <string name="live_rate">%1$d fps, %2$.1f Mbps</string>
     <string name="live_latency">%1$s, %2$d ms delay</string>

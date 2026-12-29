@@ -21,6 +21,7 @@ use rand::Rng;
 
 use crate::cli::ResolvedConfig;
 use crate::cli::StreamMode;
+use crate::input::TouchInput;
 use crate::packetize::{build_header, build_hello, send_all_vectored};
 use crate::pipeline::request_keyframe;
 
@@ -723,6 +724,7 @@ fn send_frame(
 
 fn run_client_session(
     mut conn: TcpStream,
+    session_id: u64,
     runtime: SenderRuntime,
     request_keyframe: &dyn Fn() -> bool,
     rx: &mpsc::Receiver<EncodedFrame>,
@@ -731,7 +733,6 @@ fn run_client_session(
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
 ) {
-    let session_id: u64 = rand::thread_rng().gen();
     let hello = build_hello(
         session_id,
         runtime.codec_flags,
@@ -800,6 +801,7 @@ fn run_accept_loop(
     stop: &Arc<AtomicBool>,
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
+    touch: Option<&TouchInput>,
 ) {
     while !stop.load(Ordering::Acquire) {
         let conn = match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
@@ -807,8 +809,12 @@ fn run_accept_loop(
             ConnectionOutcome::Retry => continue,
             ConnectionOutcome::Fatal => break,
         };
+        // Also keeps touches of one connection from being valid on another.
+        let session_id: u64 = rand::thread_rng().gen();
+        let _touches = touch.and_then(|touch| touch.serve(&conn, session_id));
         run_client_session(
             conn,
+            session_id,
             runtime,
             request_keyframe,
             rx,
@@ -837,6 +843,7 @@ pub fn spawn_sender(
     stop: Arc<AtomicBool>,
     fps_counter: Arc<AtomicU64>,
     codec_flags: u8,
+    touch: Option<TouchInput>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let queue_capacity = sender_queue_capacity(stream_mode);
@@ -870,6 +877,7 @@ pub fn spawn_sender(
             &stop,
             &fps_counter,
             &queue_stats,
+            touch.as_ref(),
         );
 
         stop.store(true, Ordering::Release);
@@ -1081,7 +1089,7 @@ mod tests {
             };
             let started_at = Instant::now();
             run_client_session(
-                host,
+                host, 1,
                 test_runtime(),
                 &request,
                 &rx,

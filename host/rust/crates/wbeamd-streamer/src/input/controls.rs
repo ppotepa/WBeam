@@ -1,0 +1,497 @@
+//! The touch screen and the mouse together: what the fingers do on the desktop.
+
+use std::io;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::gestures::{Action, Gestures};
+use super::screen::{Area, EventSink, TouchScreen};
+use super::uinput::code;
+use super::wire::Contact;
+use super::Picture;
+use crate::gnome::Placement;
+
+/// One move is enough while the user keeps touching.
+const POINTER_STAYS: Duration = Duration::from_secs(3);
+/// The desktop looks at touches once per frame. Some programs miss a press that
+/// ends in the same one.
+const ONE_FRAME: Duration = Duration::from_millis(25);
+/// GNOME hides the pointer while the user touches. A button that is pressed
+/// before it has brought the pointer back reaches no program.
+const POINTER_RETURNS: Duration = Duration::from_millis(60);
+/// Farther than a finger may move in a click, on a scale of 65536.
+const NO_CLICK: u16 = 2600;
+/// A message can be this late, and says that a second finger came or that this
+/// one was lifted long ago.
+const MAY_BE_LATE: Duration = Duration::from_millis(40);
+
+/// How places on the picture relate to the desktop.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct View {
+    /// For the touch screen, which belongs to the display.
+    touch: Area,
+    /// As the user sees the display. For the mouse, which belongs to the desktop.
+    upright: Area,
+    placement: Placement,
+}
+
+impl View {
+    pub(super) fn new(picture: Picture, placement: Placement) -> Self {
+        let turn = placement.turn;
+        let (touch, upright) = match picture {
+            // Our own display brings its picture as if it were not turned.
+            Picture::Whole => {
+                let back = match turn {
+                    1 => 3,
+                    3 => 1,
+                    other => other,
+                };
+                (Area::WHOLE, Area::WHOLE.turned(back))
+            }
+            Picture::Mirrored { scaled_to } => {
+                let area = Area::fitted(placement.pixels, scaled_to.unwrap_or(placement.pixels));
+                (area.turned(turn), area)
+            }
+        };
+        Self { touch, upright, placement }
+    }
+
+    /// On a scale of 0 to 65535 across the whole desktop.
+    fn on_desktop(&self, contact: Contact) -> (u16, u16) {
+        let (place, _) = self.upright.locate(contact);
+        let (from, to) = (self.placement.from, self.placement.to);
+        let along = |value: u16, from: f64, to: f64| {
+            ((from + f64::from(value) / 65_535.0 * (to - from)) * 65_536.0).clamp(0.0, 65_535.0) as u16
+        };
+        (along(place.x, from.0, to.0), along(place.y, from.1, to.1))
+    }
+}
+
+struct Mouse<S> {
+    device: S,
+    nudge: u16,
+}
+
+impl<S: EventSink> Mouse<S> {
+    fn move_to(&mut self, (x, y): (u16, u16)) -> io::Result<()> {
+        // The kernel drops a position that repeats the last one, although the
+        // user may have moved the real mouse since.
+        self.nudge ^= 1;
+        self.device.emit(&[
+            (code::EV_ABS, code::ABS_X, i32::from(x ^ self.nudge)),
+            (code::EV_ABS, code::ABS_Y, i32::from(y)),
+            (code::EV_SYN, code::SYN_REPORT, 0),
+        ])
+    }
+
+    fn button(&mut self, button: u16, pressed: bool) -> io::Result<()> {
+        self.device.emit(&[
+            (code::EV_KEY, button, i32::from(pressed)),
+            (code::EV_SYN, code::SYN_REPORT, 0),
+        ])
+    }
+}
+
+pub(super) struct Controls<S> {
+    screen: TouchScreen<S>,
+    /// Without it there are only plain touches.
+    mouse: Option<Mouse<S>>,
+    gestures: Gestures,
+    view: Option<View>,
+    /// The fingers on the glass, and whether they went down on the display. The
+    /// others are on a border and do nothing until they are lifted.
+    fingers: Vec<(u8, bool)>,
+    /// We released fingers that are still on the glass. They must not begin
+    /// anything new.
+    ignoring: bool,
+    last_touch: Option<Instant>,
+    pressed_at: Option<Instant>,
+    /// The last message and when it came, for `tick`.
+    latest: Option<(Instant, u32, Vec<Contact>)>,
+}
+
+impl<S: EventSink> Controls<S> {
+    /// `size` is that of the picture.
+    pub(super) fn new(touch: S, mouse: Option<S>, size: (u32, u32)) -> Self {
+        Self {
+            screen: TouchScreen::new(touch),
+            mouse: mouse.map(|device| Mouse { device, nudge: 0 }),
+            gestures: Gestures::new(size),
+            view: None,
+            fingers: Vec::new(),
+            ignoring: false,
+            last_touch: None,
+            pressed_at: None,
+            latest: None,
+        }
+    }
+
+    /// `contacts` are all the fingers on the glass at this time.
+    pub(super) fn update(&mut self, view: View, time: u32, contacts: &[Contact]) -> io::Result<()> {
+        self.latest = Some((Instant::now(), time, contacts.to_vec()));
+        self.follow(view, time, contacts)
+    }
+
+    fn follow(&mut self, view: View, time: u32, contacts: &[Contact]) -> io::Result<()> {
+        if self.ignoring {
+            self.ignoring = !contacts.is_empty();
+            return Ok(());
+        }
+        let busy = !self.gestures.is_up() || self.screen.pressed() > 0;
+        if busy && self.view.is_some_and(|before| before.placement != view.placement) {
+            // The display was moved or turned under the fingers.
+            return self.refuse(contacts);
+        }
+        self.view = Some(view);
+        self.screen.area = view.touch;
+        let known = std::mem::take(&mut self.fingers);
+        let on_display = |contact: &Contact| match known.iter().find(|finger| finger.0 == contact.id) {
+            Some(finger) => finger.1,
+            None => view.touch.locate(*contact).1,
+        };
+        self.fingers = contacts.iter().map(|contact| (contact.id, on_display(contact))).collect();
+        let contacts: Vec<Contact> = contacts.iter().filter(|contact| on_display(contact)).copied().collect();
+
+        let actions = match self.mouse {
+            Some(_) => self.gestures.update(time, &contacts),
+            None => vec![Action::Touch(contacts)],
+        };
+        self.perform(view, actions)
+    }
+
+    /// Time alone can decide what a touch is, so `tick` is needed soon.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.gestures.is_waiting()
+    }
+
+    /// The fingers did not change since the last message. Without a `view` the
+    /// desktop does not show the display.
+    pub(super) fn tick(&mut self, view: Option<View>) -> io::Result<()> {
+        let (true, Some((at, time, contacts))) = (self.is_waiting(), self.latest.clone()) else {
+            return Ok(());
+        };
+        match view {
+            Some(view) => {
+                let passed = at.elapsed().saturating_sub(MAY_BE_LATE);
+                self.follow(view, time.wrapping_add(passed.as_millis() as u32), &contacts)
+            }
+            None => self.release(),
+        }
+    }
+
+    /// Like `cancel`, while these fingers are on the glass.
+    pub(super) fn refuse(&mut self, contacts: &[Contact]) -> io::Result<()> {
+        let released = self.cancel();
+        self.ignoring = !contacts.is_empty();
+        released
+    }
+
+    /// Like `cancel`, while the fingers may still be on the glass.
+    pub(super) fn release(&mut self) -> io::Result<()> {
+        let held = self.ignoring || !self.fingers.is_empty();
+        let released = self.cancel();
+        self.ignoring = held;
+        released
+    }
+
+    /// The fingers are gone. Nothing stays pressed, and nothing counts as a click.
+    pub(super) fn cancel(&mut self) -> io::Result<()> {
+        self.ignoring = false;
+        self.fingers.clear();
+        let actions = self.gestures.cancel();
+        let released = match self.view {
+            Some(view) => self.perform(view, actions),
+            None => Ok(()),
+        };
+        self.screen.apply(&[]).and(released)
+    }
+
+    fn perform(&mut self, view: View, actions: Vec<Action>) -> io::Result<()> {
+        for action in actions {
+            match (action, self.mouse.as_mut()) {
+                (Action::Touch(contacts), mouse) => {
+                    // Desktops open new windows where the pointer is, not the finger.
+                    let paused = self.last_touch.is_none_or(|at| at.elapsed() >= POINTER_STAYS);
+                    if let (Some(mouse), Some(corner), true, false) =
+                        (mouse, view.placement.corner, paused, contacts.is_empty())
+                    {
+                        mouse.move_to(corner)?;
+                    }
+                    if contacts.is_empty() {
+                        let shown = self.pressed_at.take().map_or(ONE_FRAME, |at| at.elapsed());
+                        thread::sleep(ONE_FRAME.saturating_sub(shown));
+                    } else {
+                        self.pressed_at.get_or_insert_with(Instant::now);
+                    }
+                    self.screen.apply(&contacts)?;
+                }
+                (Action::LiftUnclicked(fingers), _) => {
+                    let aside = |x| if x < 32_768 { x + NO_CLICK } else { x - NO_CLICK };
+                    let moved: Vec<_> = fingers.iter().map(|at| Contact { x: aside(at.x), ..*at }).collect();
+                    self.screen.apply(&moved)?;
+                    thread::sleep(ONE_FRAME);
+                    // Back again, so that nothing was scrolled or moved.
+                    self.screen.apply(&fingers)?;
+                    thread::sleep(ONE_FRAME);
+                    self.pressed_at = None;
+                    self.screen.apply(&[])?;
+                }
+                (Action::Press(place), Some(mouse)) => {
+                    mouse.move_to(view.on_desktop(place))?;
+                    thread::sleep(POINTER_RETURNS);
+                    mouse.button(code::BTN_LEFT, true)?;
+                    thread::sleep(ONE_FRAME);
+                }
+                (Action::MoveTo(place), Some(mouse)) => mouse.move_to(view.on_desktop(place))?,
+                (Action::Release, Some(mouse)) => {
+                    // Programs begin to drag at the first move, and only while
+                    // the button is down.
+                    thread::sleep(ONE_FRAME);
+                    mouse.button(code::BTN_LEFT, false)?;
+                }
+                (Action::RightClick(place), Some(mouse)) => {
+                    mouse.move_to(view.on_desktop(place))?;
+                    thread::sleep(POINTER_RETURNS);
+                    mouse.button(code::BTN_RIGHT, true)?;
+                    thread::sleep(ONE_FRAME);
+                    mouse.button(code::BTN_RIGHT, false)?;
+                }
+                (_, None) => {}
+            }
+            self.last_touch = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::input::screen::tests::Recorder;
+    use crate::input::screen::RawEvent;
+
+    /// The right half of the desktop.
+    pub(in crate::input) const RIGHT: Placement = Placement {
+        corner: Some((65_000, 65_000)),
+        from: (0.5, 0.0),
+        to: (1.0, 1.0),
+        pixels: (1920, 1080),
+        turn: 0,
+    };
+
+    impl Controls<Recorder> {
+        pub(in crate::input) fn recorded() -> Self {
+            Self::new(Recorder::default(), Some(Recorder::default()), (1920, 1080))
+        }
+
+        /// The fingers on the touch screen and whether a button is held.
+        pub(in crate::input) fn pressed(&mut self) -> (usize, bool) {
+            (self.screen.pressed(), !self.gestures.is_up() && self.screen.pressed() == 0)
+        }
+
+        pub(in crate::input) fn taken(&mut self) -> (Vec<RawEvent>, Vec<RawEvent>) {
+            (self.screen.sink().take(), self.mouse.as_mut().unwrap().device.take())
+        }
+    }
+
+    fn at(id: u8, x: u16, y: u16) -> Contact {
+        Contact { id, x, y }
+    }
+
+    fn view() -> View {
+        View::new(Picture::Whole, RIGHT)
+    }
+
+    /// Positions in thousandths of the desktop, and buttons.
+    fn mouse_events(events: &[RawEvent]) -> Vec<(u16, i32)> {
+        events
+            .iter()
+            .filter(|event| event.0 != code::EV_SYN)
+            .map(|event| match event.0 {
+                code::EV_KEY => (event.1, event.2),
+                _ => (event.1, (f64::from(event.2) / 65.536).round() as i32),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_drag_after_a_tap_uses_the_mouse_on_the_right_display() {
+        let mut controls = Controls::recorded();
+        controls.update(view(), 0, &[at(0, 0, 32_768)]).unwrap();
+        controls.update(view(), 50, &[]).unwrap();
+        controls.taken();
+        controls.update(view(), 150, &[at(0, 0, 32_768)]).unwrap();
+        controls.update(view(), 160, &[at(0, 32_768, 32_768)]).unwrap();
+        controls.update(view(), 170, &[]).unwrap();
+        let (touch, mouse) = controls.taken();
+        assert!(touch.is_empty());
+        let (x, y) = (code::ABS_X, code::ABS_Y);
+        assert_eq!(
+            mouse_events(&mouse),
+            [(x, 500), (y, 500), (code::BTN_LEFT, 1), (x, 750), (y, 500), (code::BTN_LEFT, 0)]
+        );
+    }
+
+    #[test]
+    fn a_right_click_is_no_touch() {
+        let mut controls = Controls::recorded();
+        controls.update(view(), 0, &[at(0, 20_000, 20_000), at(1, 24_000, 20_000)]).unwrap();
+        controls.update(view(), 60, &[]).unwrap();
+        let (touch, mouse) = controls.taken();
+        assert!(touch.is_empty());
+        assert_eq!(mouse_events(&mouse)[2..], [(code::BTN_RIGHT, 1), (code::BTN_RIGHT, 0)]);
+    }
+
+    #[test]
+    fn the_mouse_finds_the_place_on_a_turned_display() {
+        // A tenth from the left, two tenths from the top of the picture.
+        let place = |picture, turn| {
+            let placement = Placement { from: (0.0, 0.0), turn, ..RIGHT };
+            let (x, y) = View::new(picture, placement).on_desktop(at(0, 6554, 13_107));
+            let tenths = |value: u16| (f64::from(value) / 6553.6).round() as u32;
+            (tenths(x), tenths(y))
+        };
+        // Our own display: seen by the user, its picture lies on the side.
+        let ours: Vec<_> = (0..4).map(|turn| place(Picture::Whole, turn)).collect();
+        assert_eq!(ours, [(1, 2), (8, 1), (9, 8), (2, 9)]);
+        let mirrored = Picture::Mirrored { scaled_to: None };
+        assert!((0..8).all(|turn| place(mirrored, turn) == (1, 2)));
+    }
+
+    #[test]
+    fn fingers_on_a_border_do_nothing() {
+        // A 16:10 display in a 16:9 picture has borders of a twentieth each.
+        let placement = Placement { pixels: (1920, 1200), ..RIGHT };
+        let view = View::new(Picture::Mirrored { scaled_to: Some((1920, 1080)) }, placement);
+        let mut controls = Controls::recorded();
+        for time in [0, 100] {
+            controls.update(view, time, &[at(0, 100, 100)]).unwrap();
+            controls.update(view, time + 50, &[]).unwrap();
+        }
+        controls.update(view, 200, &[at(0, 100, 100)]).unwrap();
+        controls.update(view, 900, &[at(0, 20_000, 100)]).unwrap();
+        controls.update(view, 980, &[at(0, 20_000, 100)]).unwrap();
+        controls.update(view, 990, &[]).unwrap();
+        assert!(controls.taken().0.is_empty(), "slid onto it");
+        // One that slides out stays at the edge until it is lifted.
+        controls.update(view, 2000, &[at(0, 20_000, 100)]).unwrap();
+        controls.update(view, 2100, &[at(0, 100, 100)]).unwrap();
+        assert!(controls.taken().0.contains(&(code::EV_ABS, code::ABS_MT_POSITION_X, 0)));
+        assert_eq!(controls.pressed(), (1, false));
+    }
+
+    #[test]
+    fn the_pointer_moves_to_the_corner_when_the_user_starts_to_touch() {
+        let mut controls = Controls::recorded();
+        let tap = |controls: &mut Controls<Recorder>, time| {
+            controls.update(view(), time, &[at(0, 9, 9), at(1, 60_000, 9)]).unwrap();
+            controls.update(view(), time + 90, &[]).unwrap();
+            mouse_events(&controls.taken().1)
+        };
+        let corner = [(code::ABS_X, 992), (code::ABS_Y, 992)];
+        assert_eq!(tap(&mut controls, 0), corner);
+        assert_eq!(tap(&mut controls, 1000), []);
+        controls.last_touch = Instant::now().checked_sub(POINTER_STAYS);
+        assert_eq!(tap(&mut controls, 5000), corner);
+    }
+
+    #[test]
+    fn a_resting_finger_is_passed_on_without_another_message() {
+        let mut controls = Controls::recorded();
+        controls.update(view(), 0, &[at(0, 20_000, 9)]).unwrap();
+        controls.latest.as_mut().unwrap().0 -= Duration::from_millis(60);
+        controls.tick(Some(view())).unwrap();
+        assert!(controls.is_waiting() && controls.taken().0.is_empty(), "a second finger may be late");
+        controls.latest.as_mut().unwrap().0 -= Duration::from_millis(40);
+        controls.tick(Some(view())).unwrap();
+        assert!(!controls.is_waiting());
+        assert_eq!(controls.pressed(), (1, false));
+
+        // Taken away now, it moves aside and back before it is lifted.
+        controls.taken();
+        controls.cancel().unwrap();
+        let events = controls.taken().0;
+        let moves = events.iter().filter(|e| e.1 == code::ABS_MT_POSITION_X).map(|e| e.2);
+        assert_eq!(moves.collect::<Vec<_>>(), [22_600, 20_000]);
+        assert_eq!(controls.pressed(), (0, false));
+    }
+
+    #[test]
+    fn a_finger_that_was_released_begins_nothing_new() {
+        let moved = View::new(Picture::Whole, Placement { from: (0.0, 0.0), to: (0.5, 1.0), ..RIGHT });
+        let finger = [at(0, 20_000, 9)];
+        let ways: [&dyn Fn(&mut Controls<Recorder>) -> io::Result<()>; 3] = [
+            &|controls| controls.release(),
+            &|controls| controls.refuse(&finger),
+            // The display is somewhere else now.
+            &|controls| controls.update(moved, 160, &finger),
+        ];
+        for (way, tap) in ways.iter().zip([false, true, true]) {
+            let mut controls = Controls::recorded();
+            if tap {
+                controls.update(view(), 0, &finger).unwrap();
+                controls.update(view(), 40, &[]).unwrap();
+            }
+            controls.update(view(), 100, &finger).unwrap();
+            controls.update(view(), 150, &[at(0, 40_000, 9)]).unwrap();
+            assert_eq!(controls.pressed(), (usize::from(!tap), tap));
+            way(&mut controls).unwrap();
+            controls.release().unwrap();
+            assert_eq!(controls.pressed(), (0, false));
+            controls.taken();
+            controls.update(moved, 1400, &finger).unwrap();
+            controls.update(moved, 1500, &finger).unwrap();
+            controls.update(moved, 1510, &[]).unwrap();
+            assert!(controls.taken().0.is_empty());
+            // Lifted and down again, it counts.
+            controls.update(moved, 1700, &finger).unwrap();
+            controls.update(moved, 1800, &finger).unwrap();
+            assert_eq!(controls.pressed(), (1, false));
+        }
+    }
+
+    #[test]
+    fn a_waiting_touch_is_dropped_when_the_display_goes_off() {
+        let mut controls = Controls::recorded();
+        controls.update(view(), 0, &[at(0, 20_000, 9)]).unwrap();
+        controls.tick(None).unwrap();
+        controls.update(view(), 10, &[]).unwrap();
+        assert!(controls.taken().0.is_empty());
+    }
+
+    #[test]
+    fn a_quick_tap_lasts_a_frame() {
+        let mut controls = Controls::recorded();
+        let begin = Instant::now();
+        controls.update(view(), 0, &[at(0, 9, 9)]).unwrap();
+        controls.update(view(), 5, &[]).unwrap();
+        assert!(begin.elapsed() >= ONE_FRAME);
+        assert_eq!(controls.taken().0.iter().filter(|e| e.1 == code::BTN_TOUCH).count(), 2);
+    }
+
+    #[test]
+    fn a_cancel_releases_the_button() {
+        let mut controls = Controls::recorded();
+        controls.cancel().unwrap();
+        controls.update(view(), 0, &[at(0, 9, 9)]).unwrap();
+        controls.update(view(), 50, &[]).unwrap();
+        controls.update(view(), 150, &[at(0, 9, 9)]).unwrap();
+        controls.update(view(), 700, &[at(0, 9, 9)]).unwrap();
+        assert_eq!(controls.pressed(), (0, true));
+        controls.taken();
+        controls.cancel().unwrap();
+        assert_eq!(mouse_events(&controls.taken().1), [(code::BTN_LEFT, 0)]);
+        assert_eq!(controls.pressed(), (0, false));
+    }
+
+    #[test]
+    fn without_a_mouse_all_touches_pass() {
+        let mut controls = Controls::new(Recorder::default(), None, (1920, 1080));
+        for (time, contacts) in [(0, vec![at(0, 9, 9)]), (50, vec![]), (150, vec![at(0, 9, 9)])] {
+            controls.update(view(), time, &contacts).unwrap();
+        }
+        assert_eq!(controls.screen.pressed(), 1);
+        controls.cancel().unwrap();
+        assert_eq!(controls.screen.pressed(), 0);
+    }
+}

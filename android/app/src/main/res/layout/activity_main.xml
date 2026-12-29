@@ -259,6 +259,19 @@
             app:backgroundTint="#B91C1C" />
     </LinearLayout>
 
+    <!-- Opens the live bar while touches on the picture go to the computer. -->
+    <ImageButton
+        android:id="@+id/liveHandle"
+        android:layout_width="96dp"
+        android:layout_height="24dp"
+        android:layout_gravity="top|center_horizontal"
+        android:alpha="0.4"
+        android:background="@null"
+        android:contentDescription="@string/live_handle"
+        android:padding="0dp"
+        android:src="@drawable/live_handle"
+        android:visibility="gone" />
+
     <!-- Everything the user sees while there is no picture, see ConnectionScreen. -->
     <FrameLayout
         android:id="@+id/connectionScreen"

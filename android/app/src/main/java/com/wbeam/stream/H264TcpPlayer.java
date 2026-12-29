@@ -8,11 +8,15 @@ import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
+import com.wbeam.input.TouchSender;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Socket;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Connects to the host's WBTP/1 TCP stream on port 5000, decodes H.264 via
@@ -53,6 +57,7 @@ public final class H264TcpPlayer {
     private static final byte HELLO_CODEC_HEVC        = 0x01;
     /** HELLO byte[5] codec flag set by host when stream payload is PNG frames. */
     private static final byte HELLO_CODEC_PNG         = 0x02;
+    private static final byte HELLO_TOUCH             = 0x04;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
     private static final int  HELLO_MODE_QUALITY      = 0x30;
@@ -82,6 +87,8 @@ public final class H264TcpPlayer {
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
+    private volatile TouchSender touchSender;
+    private static final Set<Long> SIGNED_SESSIONS = Collections.synchronizedSet(new HashSet<Long>());
     private long reconnects    = 0L;
     private long droppedTotal  = 0L;
     private long tooLateTotal  = 0L;
@@ -234,6 +241,9 @@ public final class H264TcpPlayer {
                 resolvedWidth, resolvedHeight,
                 (hello.width > 0) ? "" : " (fallback)"));
         statusListener.onVideoSize(resolvedWidth, resolvedHeight);
+        if ((helloFlags & HELLO_TOUCH) != 0) {
+            startTouch(streamSessionId);
+        }
 
         if (isPng) {
             framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode);
@@ -401,7 +411,35 @@ public final class H264TcpPlayer {
         }
     }
 
+    /** Not over the network, where nothing protects the connection. The computer refuses it too. */
+    private void startTouch(long sessionId) throws IOException {
+        String key = HostApiClient.getSessionIdentity().getTouchKey();
+        Socket current = socket;
+        if (key.isEmpty() || current == null || !isLoopback(HOST)) {
+            return;
+        }
+        // The computer picks a new number for each connection. A repeated one comes from
+        // somebody in between who collects several signatures for the same place.
+        if (!SIGNED_SESSIONS.add(sessionId)) {
+            Log.w(TAG, "touch stays off: session id seen before");
+            return;
+        }
+        TouchSender sender = new TouchSender(current.getOutputStream(), key, sessionId);
+        sender.start();
+        touchSender = sender;
+    }
+
+    /** Takes the touches on the picture; null when they do not go to the computer. */
+    public TouchSender touchSender() {
+        return touchSender;
+    }
+
     private void closeSocket() {
+        TouchSender sender = touchSender;
+        touchSender = null;
+        if (sender != null) {
+            sender.close();
+        }
         Socket current = socket;
         socket = null;
         if (current != null) {

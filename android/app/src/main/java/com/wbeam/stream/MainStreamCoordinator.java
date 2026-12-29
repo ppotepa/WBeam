@@ -3,6 +3,7 @@ package com.wbeam.stream;
 import android.view.Surface;
 import android.view.SurfaceView;
 
+import com.wbeam.input.TouchSender;
 import com.wbeam.ui.StreamConfigResolver;
 
 public final class MainStreamCoordinator {
@@ -74,6 +75,11 @@ public final class MainStreamCoordinator {
         if (player != null && player.hasUnsupportedCodec()) {
             stopPlaybackOnly();
         }
+    }
+
+    /** Takes the touches on the picture; null when they do not go to the computer. */
+    public TouchSender touchSender() {
+        return player == null ? null : player.touchSender();
     }
 
     /** Elapsed-realtime of the newest frame shown on this device, 0 when there is none. */

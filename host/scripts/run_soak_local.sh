@@ -55,7 +55,7 @@ trap cleanup EXIT INT TERM
 
 health_url="http://127.0.0.1:${CONTROL_PORT}/v1/health"
 status_url="http://127.0.0.1:${CONTROL_PORT}/v1/status"
-start_url="http://127.0.0.1:${CONTROL_PORT}/v1/start"
+start_url="http://127.0.0.1:${CONTROL_PORT}/v1/start?display_mode=duplicate"
 if ! curl -fsS --max-time 1 "$health_url" >/dev/null 2>&1; then
   echo "[soak-local] health unavailable, starting local daemon via run_wbeamd.sh"
   (

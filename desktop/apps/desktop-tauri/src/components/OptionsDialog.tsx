@@ -3,7 +3,10 @@ import type { CaptureBackend, ConnectEncoderMode, DeviceBasic, HostProbeBrief, Q
 import encoderOptions from "../config/connect-encoder-options.json";
 import { resolveExtendBackend, type SupportedCaptureBackend } from "../managers/backendPolicy";
 import { validateConnectForm } from "../managers/connectValidation";
-import { DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, sizeForPreset, type SessionOptions } from "../managers/sessionOptions";
+import { isWirelessSerial } from "../managers/deviceView";
+import {
+  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, resolveUseBackend, sizeForPreset, touchProblem, type SessionOptions,
+} from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
 
@@ -27,7 +30,7 @@ export function OptionsDialog(props: {
   const [profileError, setProfileError] = createSignal("");
   const patch = (next: Partial<SessionOptions>) => setOptions((prev) => ({ ...prev, ...next }));
   // Profiles belong to a concrete capture method, never to "auto".
-  const backend = () => resolveExtendBackend(options().backend, props.probe);
+  const backend = () => resolveUseBackend("extend", options(), props.probe);
   const usable = (id: SupportedCaptureBackend) => resolveExtendBackend(id, props.probe) !== null;
   let request = 0;
 
@@ -54,6 +57,20 @@ export function OptionsDialog(props: {
     manualMbps: options().mbps,
   });
   const selectedProfile = () => profiles().find((item) => item.key === options().profileKey);
+  const touchHint = () => {
+    const problem = touchProblem(props.device, props.probe);
+    if (problem) return problem;
+    if (isWirelessSerial(props.device.serial)) {
+      return "Over Wi-Fi use it only in a network you trust: another device there could pose as this one. A cable is safe anywhere.";
+    }
+    if (backend() !== "evdi") return "Works when you mirror a screen. To extend the desktop with touch, use the display driver (EVDI).";
+    return "Tap to click, slide to scroll, tap with two fingers for the right button. To select or move something, tap, then press again and drag. Whoever holds the device can use this computer.";
+  };
+  const mainScreenHint = () => {
+    if (props.probe.touch === "unsupported") return "Works only on the GNOME desktop for now.";
+    if (backend() !== "evdi") return "Works only when the display driver (EVDI) extends the desktop.";
+    return "Moves the top bar and the app menu to the device while it is connected. Without them you only see the windows that you drag there.";
+  };
   const sizeLabel = (id: string, label: string) => {
     const size = sizeForPreset(props.device, id)?.replace("x", " × ");
     if (id === "device_max") return size ? `Match the device (${size})` : "Match the device";
@@ -147,6 +164,28 @@ export function OptionsDialog(props: {
             </small>
           </label>
         </div>
+
+        <fieldset>
+          <legend>Extended display</legend>
+          <label class="choice">
+            <input type="checkbox" checked={options().mainScreen} onChange={(e) => patch({ mainScreen: e.currentTarget.checked })} />
+            <span>
+              <strong>Make it the main screen</strong>
+              <small>{mainScreenHint()}</small>
+            </span>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Touch</legend>
+          <label class="choice">
+            <input type="checkbox" checked={options().touch} onChange={(e) => patch({ touch: e.currentTarget.checked })} />
+            <span>
+              <strong>Touch controls this computer</strong>
+              <small>{touchHint()}</small>
+            </span>
+          </label>
+        </fieldset>
 
         <Show when={problems().length > 0}><p class="notice warn" role="status">{problems()[0]}</p></Show>
         <div class="dialog-actions">

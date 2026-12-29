@@ -24,6 +24,8 @@ pub struct PortalStream {
     pub fd: OwnedFd,
     /// PipeWire node ID for the selected source.
     pub node_id: u32,
+    /// Where the shared screen is on the desktop, if the portal says so.
+    pub position: Option<(i32, i32)>,
 }
 
 /// Open a screencasting portal session and return the PipeWire stream handle.
@@ -56,7 +58,8 @@ pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream>
 
     let results = proxy
         .start(&session, &WindowIdentifier::default())
-        .await?
+        .await
+        .map_err(readable)?
         .response()
         .map_err(readable)?;
     if let Some(token) = results.restore_token() {
@@ -67,16 +70,14 @@ pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream>
         }
     }
     // Extract node_id directly from the reference — no .cloned() heap copy.
-    let node_id = results
-        .streams()
-        .first()
-        .context("Portal returned no streams")?
-        .pipe_wire_node_id();
+    let stream = results.streams().first().context("Portal returned no streams")?;
+    let node_id = stream.pipe_wire_node_id();
+    let position = stream.position();
 
     // The portal hands us ownership of the fd; `OwnedFd` closes it on drop.
     let fd = proxy.open_pipe_wire_remote(&session).await?;
 
-    Ok(PortalStream { fd, node_id })
+    Ok(PortalStream { fd, node_id, position })
 }
 
 async fn open_session<'a>(
@@ -90,7 +91,7 @@ async fn open_session<'a>(
         2 => PersistMode::ExplicitlyRevoked,
         _ => PersistMode::DoNot,
     };
-    let session = proxy.create_session().await?;
+    let session = proxy.create_session().await.map_err(readable)?;
     proxy
         .select_sources(
             &session,
@@ -100,7 +101,8 @@ async fn open_session<'a>(
             restore_token,
             persist_mode,
         )
-        .await?
+        .await
+        .map_err(readable)?
         .response()
         .map_err(readable)?;
     Ok(session)
@@ -122,7 +124,7 @@ fn readable(err: ashpd::Error) -> anyhow::Error {
             anyhow!("Screen sharing was cancelled in the desktop's permission window.")
         }
         ashpd::Error::Response(ResponseError::Other) => {
-            anyhow!("The desktop refused to share the screen.")
+            anyhow!("The desktop did not share the screen. Try again.")
         }
         other => other.into(),
     }

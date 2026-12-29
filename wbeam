@@ -77,7 +77,7 @@ Groups:
   daemon    up | down | status   (alias for host)
   device    setup                 (Android phone onboarding wizard)
   android   build | install | launch | deploy | deploy-all | build-release | install-release | deploy-release
-  deps      virtual check [--json] | virtual install [--dry-run] [--yes]
+  deps      virtual check [--json] | virtual install [--dry-run] [--yes] | touch install|remove [--dry-run]
   version   new | current | doctor
   watch     devices | connections | streaming | service | logs | status | health | doctor | tui
   debug     up | watch           (alias for host debug)
@@ -103,6 +103,7 @@ Examples:
   ./waybeam android deploy-release
   ./waybeam deps virtual check --json
   ./waybeam deps virtual install --dry-run
+  ./waybeam deps touch install     # let WayBeam pass on touches (needs sudo)
   ./waybeam version doctor         # diagnose host/APK version mismatch
   ./waybeam watch devices          # refresh adb/device status every 1s
   ./waybeam watch connections      # refresh host/ports/reverse map every 1s
@@ -2483,6 +2484,7 @@ case "$group" in
           *) print_help; exit 1 ;;
         esac
         ;;
+      touch) shift 2; "$ROOT_DIR/scripts/touch-setup.sh" "$@" ;;
       *) print_help; exit 1 ;;
     esac
     ;;

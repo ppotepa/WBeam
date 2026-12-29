@@ -164,14 +164,6 @@ public final class MainActivityUiBinder {
             }
         });
 
-        preview.setOnTouchListener((v, event) -> {
-            if (!callbacks.isCursorOverlayEnabled()) {
-                return false;
-            }
-            callbacks.onCursorOverlayMotion(v.getX() + event.getX(), v.getY() + event.getY(), event.getActionMasked());
-            return false;
-        });
-
         preview.setOnGenericMotionListener((v, event) -> {
             if (!callbacks.isCursorOverlayEnabled()) {
                 return false;

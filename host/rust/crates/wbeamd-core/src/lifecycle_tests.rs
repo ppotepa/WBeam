@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
 
 use super::host_probe::{
-    DefaultHostBackendResolver, DesktopFlavor, HostFacts, HostOs, HostProbe, SessionKind,
+    DefaultHostBackendResolver, DesktopFlavor, HostFacts, HostOs, HostProbe, KnownHost, SessionKind,
 };
 use super::*;
 
@@ -86,7 +86,7 @@ impl Session {
             Some(format!("test-{name}-{}", std::process::id())),
             Some(serial.to_string()),
             settings,
-            HostProbe::from_facts(&facts, &DefaultHostBackendResolver),
+            KnownHost::fixed(HostProbe::from_facts(&facts, &DefaultHostBackendResolver)),
             Duration::from_millis(10),
         );
         Self { core, dir }

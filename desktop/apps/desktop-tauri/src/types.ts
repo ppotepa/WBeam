@@ -66,6 +66,8 @@ export type HostProbeBrief = {
   evdiAvailable: boolean;
   // Whether desktop screen sharing can add a display. Missing or null: unknown.
   portalCanExtend?: boolean | null;
+  // "setup": needs a permission first. Missing: not known.
+  touch?: "ready" | "setup" | "unsupported";
 };
 
 export type VirtualDoctor = {
@@ -104,6 +106,8 @@ export type ConnectSessionConfig = {
   captureBackend?: CaptureBackend;
   manualFps?: number;
   manualBitrateKbps?: number;
+  touch?: boolean;
+  mainScreen?: boolean;
 };
 
 export type TrainedProfile = {

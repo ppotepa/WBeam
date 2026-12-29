@@ -42,7 +42,7 @@ test("no backend/codec or invalid manual values cannot connect", () => {
 
 test("profiles come from the real capture method and late answers are dropped", () => {
   const dialog = readFileSync(new URL("../src/components/OptionsDialog.tsx", import.meta.url), "utf8");
-  assert.match(dialog, /const backend = \(\) => resolveExtendBackend\(options\(\)\.backend, props\.probe\)/);
+  assert.match(dialog, /const backend = \(\) => resolveUseBackend\(\"extend\", options\(\), props\.probe\)/);
   assert.match(dialog, /props\.loadProfiles\(current\)/);
   assert.equal((dialog.match(/if \(id === request\)/g) || []).length, 2);
   assert.match(dialog, /disabled=\{problems\(\)\.length > 0\}/);

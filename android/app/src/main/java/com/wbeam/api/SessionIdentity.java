@@ -15,6 +15,8 @@ import java.net.URLEncoder;
 public final class SessionIdentity {
     public static final String EXTRA_SERIAL = "wbeam_serial";
     public static final String EXTRA_STREAM_PORT = "wbeam_stream_port";
+    /** Lets this app control the computer by touch. The desktop makes a new one for each start. */
+    public static final String EXTRA_TOUCH_KEY = "wbeam_touch_key";
 
     static final int MAX_SERIAL_LENGTH = 128;
     /** Device port the host always maps to this session's stream port with adb reverse. */
@@ -28,19 +30,21 @@ public final class SessionIdentity {
     private final String serial;
     private final int streamPort;
     private final boolean fromLaunch;
+    private final String touchKey;
     private final String query;
 
-    private SessionIdentity(String serial, int streamPort, boolean fromLaunch) {
+    private SessionIdentity(String serial, int streamPort, boolean fromLaunch, String touchKey) {
         this.serial = serial;
         this.streamPort = streamPort;
         this.fromLaunch = fromLaunch;
+        this.touchKey = touchKey;
         this.query = "stream_port=" + streamPort
                 + (serial.isEmpty() ? "" : "&serial=" + encode(serial));
     }
 
     /** Identity built into the APK. Trusted, so the serial may be empty. */
     static SessionIdentity builtIn(String serial, int streamPort) {
-        return new SessionIdentity(serial == null ? "" : serial.trim(), streamPort, false);
+        return new SessionIdentity(serial == null ? "" : serial.trim(), streamPort, false, "");
     }
 
     /**
@@ -48,12 +52,20 @@ public final class SessionIdentity {
      * acceptable. A half-valid pair is refused as a whole: the daemon stops the
      * session of a known serial when it is queried with another port.
      */
-    public static SessionIdentity fromLaunch(String serial, int streamPort) {
+    public static SessionIdentity fromLaunch(String serial, int streamPort, String touchKey) {
         String trimmed = serial == null ? "" : serial.trim();
         if (!isAcceptableSerial(trimmed) || streamPort < MIN_PORT || streamPort > MAX_PORT) {
             return null;
         }
-        return new SessionIdentity(trimmed, streamPort, true);
+        return new SessionIdentity(trimmed, streamPort, true, isTouchKey(touchKey) ? touchKey : "");
+    }
+
+    public SessionIdentity withTouchKey(String key) {
+        return new SessionIdentity(serial, streamPort, fromLaunch, isTouchKey(key) ? key : "");
+    }
+
+    private static boolean isTouchKey(String key) {
+        return key != null && key.matches("[0-9a-f]{32}");
     }
 
     private static boolean isAcceptableSerial(String serial) {
@@ -76,6 +88,11 @@ public final class SessionIdentity {
 
     public int getStreamPort() {
         return streamPort;
+    }
+
+    /** Empty when touch is off. It never goes into an API query: other apps can read those answers. */
+    public String getTouchKey() {
+        return touchKey;
     }
 
     /** False for the values built into the APK. */

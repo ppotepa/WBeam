@@ -108,6 +108,9 @@ pub struct ResolvedConfig {
     pub restore_token_file: Option<String>,
     pub portal_persist_mode: u32,
     pub wayland_source_type: WaylandSourceType,
+    /// Serial number of the EVDI display. The desktop remembers the position
+    /// of a display by it, and a touch screen is tied to it.
+    pub display_id: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -289,5 +292,8 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
             .filter(|v| !v.is_empty()),
         portal_persist_mode: args.portal_persist_mode.min(2),
         wayland_source_type: args.wayland_source_type,
+        display_id: crate::input::session::read(args.port)
+            .and_then(|session| session.display_id)
+            .unwrap_or(1),
     })
 }

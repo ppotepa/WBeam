@@ -580,6 +580,8 @@ pub enum CoreError {
     SessionClosed,
     #[error("start was cancelled by a stop request")]
     StartCancelled,
+    #[error("Press Extend desktop or Mirror a screen in WayBeam on the computer.")]
+    NoDevice,
 }
 
 #[derive(Debug)]
@@ -722,7 +724,7 @@ pub struct DaemonCore {
     root: PathBuf,
     settings: Arc<HashMap<String, String>>,
     runtime_config_path: PathBuf,
-    host_probe: host_probe::HostProbe,
+    host: Arc<host_probe::KnownHost>,
     stream_port: u16,
     control_port: u16,
     target_serial: Option<String>,
@@ -859,7 +861,7 @@ impl DaemonCore {
             session_label,
             target_serial,
             settings,
-            host_probe::HostProbe::detect(),
+            host_probe::KnownHost::shared(),
             Duration::from_secs(1),
         )
     }
@@ -872,7 +874,7 @@ impl DaemonCore {
         session_label: Option<String>,
         target_serial: Option<String>,
         settings: HashMap<String, String>,
-        host_probe: host_probe::HostProbe,
+        host: Arc<host_probe::KnownHost>,
         reconnect_backoff: Duration,
     ) -> Self {
         let settings = Arc::new(settings);
@@ -893,6 +895,7 @@ impl DaemonCore {
                 .map_err(|e| tracing::warn!("persist initial runtime config: {e}"));
         }
 
+        let host_probe = host.get();
         info!(
             os = host_probe.os_name(),
             session = host_probe.session_name(),
@@ -911,7 +914,7 @@ impl DaemonCore {
             root,
             settings: settings.clone(),
             runtime_config_path,
-            host_probe,
+            host,
             stream_port,
             control_port,
             target_serial,
@@ -975,26 +978,25 @@ impl DaemonCore {
     }
 
     pub async fn host_probe(&self) -> HostProbeResponse {
+        let host_probe = self.host.get();
         let inner = self.inner.lock().await;
         let evdi_available = crate::infra::host_probe::HostProbe::evdi_device_available();
-        let portal_can_extend = self
-            .host_probe
+        let portal_can_extend = host_probe
             .supports_capture_backend("wayland_portal")
             .then(crate::infra::portal_sources::can_add_display)
             .flatten();
         HostProbeResponse {
             base: self.base_from_inner(&inner),
             ok: true,
-            os: self.host_probe.os_name().to_string(),
-            session: self.host_probe.session_name().to_string(),
-            desktop: self.host_probe.desktop_name().to_string(),
-            capture_mode: self.host_probe.capture_mode_name().to_string(),
-            remote: self.host_probe.is_remote,
-            display: self.host_probe.display.clone(),
-            wayland_display: self.host_probe.wayland_display.clone(),
-            supported: self.host_probe.supports_streaming(),
-            available_backends: self
-                .host_probe
+            os: host_probe.os_name().to_string(),
+            session: host_probe.session_name().to_string(),
+            desktop: host_probe.desktop_name().to_string(),
+            capture_mode: host_probe.capture_mode_name().to_string(),
+            remote: host_probe.is_remote,
+            display: host_probe.display.clone(),
+            wayland_display: host_probe.wayland_display.clone(),
+            supported: host_probe.supports_streaming(),
+            available_backends: host_probe
                 .available_backends()
                 .iter()
                 .map(|s| s.to_string())
@@ -1005,8 +1007,9 @@ impl DaemonCore {
     }
 
     pub async fn virtual_probe(&self) -> VirtualDisplayProbeResponse {
-        let backend = self.host_probe.capture_mode_name().to_string();
-        let probe = display_backends::virtual_monitor_probe(&self.host_probe);
+        let host_probe = self.host.get();
+        let backend = host_probe.capture_mode_name().to_string();
+        let probe = display_backends::virtual_monitor_probe(&host_probe);
 
         VirtualDisplayProbeResponse {
             base: self.base_response().await,
@@ -1755,7 +1758,7 @@ impl DaemonCore {
         // Never let a missing/invalid backend silently fall back to legacy
         // X11. Require the *selected* EVDI or Portal backend to be present.
         if !matches!(capture_backend, "evdi" | "wayland_portal")
-            || !self.host_probe.supports_capture_backend(capture_backend)
+            || !self.host.get().supports_capture_backend(capture_backend)
         {
             let reason = format!(
                 "capture backend '{capture_backend}' is unsupported or unavailable; \
@@ -2065,7 +2068,8 @@ impl DaemonCore {
     }
 
     fn resolve_start_capture_backend(&self, capture_backend_override: Option<&str>) -> String {
-        let probed_backend = self.host_probe.capture_mode_name();
+        let host_probe = self.host.get();
+        let probed_backend = host_probe.capture_mode_name();
         let env_capture_backend = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
@@ -2093,7 +2097,7 @@ impl DaemonCore {
             display_backends::Activation::default()
         } else {
             display_backends::activate_start(
-                &self.host_probe,
+                &self.host.get(),
                 requested_mode,
                 serial_hint,
                 launch_size,

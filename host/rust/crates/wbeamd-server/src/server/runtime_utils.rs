@@ -13,7 +13,9 @@ pub(crate) async fn core_error_response(
     err: CoreError,
 ) -> axum::response::Response {
     let status = match err {
-        CoreError::Validation(_) | CoreError::UnsupportedHost(_) => StatusCode::BAD_REQUEST,
+        CoreError::Validation(_) | CoreError::UnsupportedHost(_) | CoreError::NoDevice => {
+            StatusCode::BAD_REQUEST
+        }
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
 

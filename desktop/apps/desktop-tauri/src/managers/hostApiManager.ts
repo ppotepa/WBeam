@@ -105,10 +105,34 @@ export class HostApiManager {
           connectCaptureBackend: connectConfig?.captureBackend,
           connectManualFps: connectConfig?.manualFps,
           connectManualBitrateKbps: connectConfig?.manualBitrateKbps,
+          deviceId: device.deviceId,
+          touch: connectConfig?.touch === true,
+          mainScreen: connectConfig?.mainScreen === true,
         }),
         10000,
         "device_connect",
       );
+    } catch (err) {
+      throw new Error(normalizeApiError(err));
+    }
+  }
+
+  async screenKeyboard(): Promise<boolean> {
+    return withTimeout(invoke<boolean>("screen_keyboard"), 7_000, "screen_keyboard");
+  }
+
+  async setScreenKeyboard(on: boolean): Promise<void> {
+    try {
+      await withTimeout(invoke("set_screen_keyboard", { on }), 7_000, "set_screen_keyboard");
+    } catch (err) {
+      throw new Error(normalizeApiError(err));
+    }
+  }
+
+  // Waits for the administrator password; the native side gives up first.
+  async allowTouch(): Promise<void> {
+    try {
+      await withTimeout(invoke("touch_allow"), 185_000, "touch_allow");
     } catch (err) {
       throw new Error(normalizeApiError(err));
     }

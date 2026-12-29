@@ -2,28 +2,36 @@ package com.wbeam.ui;
 
 import android.os.Handler;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.wbeam.R;
 
-/** Bar over the live picture: a tap shows it for a few seconds, another tap hides it. */
+/**
+ * Bar over the live picture: a tap shows it for a few seconds, another tap hides it.
+ * While touches go to the computer, a small handle at the top edge takes that tap.
+ */
 public final class LiveBarController {
     private static final long VISIBLE_MS = 5_000L;
     private static final long REFRESH_MS = 1_000L;
+    private static final float HANDLE_REST_ALPHA = 0.4f;
 
     public interface TextProvider {
         String get();
     }
 
     private final View bar;
+    private final View handle;
     private final TextView text;
     private final Button disconnectButton;
     private final Handler uiHandler;
     private final TextProvider status;
     private boolean disconnecting;
     private long hideAtMs;
+    private boolean touchMode;
 
     private final Runnable refreshTask = new Runnable() {
         @Override
@@ -37,8 +45,10 @@ public final class LiveBarController {
         }
     };
 
-    public LiveBarController(View bar, Handler uiHandler, TextProvider status, Runnable onDisconnect) {
+    public LiveBarController(View bar, View handle, Handler uiHandler, TextProvider status, Runnable onDisconnect) {
         this.bar = bar;
+        this.handle = handle;
+        handle.setOnClickListener(v -> toggle());
         this.uiHandler = uiHandler;
         this.status = status;
         this.text = bar.findViewById(R.id.liveBarText);
@@ -51,6 +61,21 @@ public final class LiveBarController {
         });
     }
 
+    /** The bar opens once by itself, so that it is clear what the handle is for. */
+    public void setTouchMode(boolean enabled) {
+        if (touchMode == enabled) {
+            return;
+        }
+        touchMode = enabled;
+        handle.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) bar.getLayoutParams();
+        params.gravity = Gravity.CENTER_HORIZONTAL | (enabled ? Gravity.TOP : Gravity.BOTTOM);
+        bar.setLayoutParams(params);
+        if (enabled && bar.getVisibility() != View.VISIBLE) {
+            toggle();
+        }
+    }
+
     public void toggle() {
         if (disconnecting) {
             return;
@@ -61,6 +86,7 @@ public final class LiveBarController {
         }
         hideAtMs = SystemClock.elapsedRealtime() + VISIBLE_MS;
         bar.setVisibility(View.VISIBLE);
+        handle.setAlpha(1f);
         uiHandler.removeCallbacks(refreshTask);
         refreshTask.run();
     }
@@ -71,6 +97,7 @@ public final class LiveBarController {
         disconnecting = false;
         disconnectButton.setEnabled(true);
         bar.setVisibility(View.GONE);
+        handle.setAlpha(HANDLE_REST_ALPHA);
     }
 
     private void refreshText() {

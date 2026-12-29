@@ -8,6 +8,11 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use super::session_env::SessionEnv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
@@ -59,6 +64,64 @@ pub struct HostFacts {
     pub wayland_display: Option<String>,
 }
 
+const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// The computer as the daemon knows it. The daemon can start before the
+/// desktop, so it looks again until it knows which desktop this is.
+pub struct KnownHost {
+    probe: Mutex<HostProbe>,
+    /// `None` when the answer is given and never changes.
+    looked_at: Mutex<Option<Instant>>,
+    looking: AtomicBool,
+}
+
+impl KnownHost {
+    fn new(probe: HostProbe, looked_at: Option<Instant>) -> Self {
+        Self {
+            probe: Mutex::new(probe),
+            looked_at: Mutex::new(looked_at),
+            looking: AtomicBool::new(false),
+        }
+    }
+
+    /// The same for all sessions of the daemon.
+    pub fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<KnownHost>> = OnceLock::new();
+        let first = || Arc::new(Self::new(HostProbe::detect(), Some(Instant::now())));
+        Arc::clone(SHARED.get_or_init(first))
+    }
+
+    pub fn fixed(probe: HostProbe) -> Arc<Self> {
+        Arc::new(Self::new(probe, None))
+    }
+
+    /// Never waits: a new look happens in the background and counts next time.
+    pub fn get(self: &Arc<Self>) -> HostProbe {
+        let probe = lock(&self.probe).clone();
+        if self.is_due(&probe) && !self.looking.swap(true, Ordering::AcqRel) {
+            let host = Arc::clone(self);
+            std::thread::spawn(move || {
+                host.update(HostProbe::detect());
+                host.looking.store(false, Ordering::Release);
+            });
+        }
+        probe
+    }
+
+    fn is_due(&self, probe: &HostProbe) -> bool {
+        probe.is_incomplete() && lock(&self.looked_at).is_some_and(|at| at.elapsed() >= LOOK_AGAIN_AFTER)
+    }
+
+    fn update(&self, probe: HostProbe) {
+        *lock(&self.probe) = probe;
+        *lock(&self.looked_at) = Some(Instant::now());
+    }
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Policy interface mapping host facts to streaming backend.
 pub trait HostBackendResolver: Send + Sync {
     fn resolve_capture_mode(&self, facts: &HostFacts) -> CaptureMode;
@@ -93,6 +156,12 @@ pub struct HostProbe {
 }
 
 impl HostProbe {
+    /// Whether the desktop was not there yet, or is one that we don't know.
+    fn is_incomplete(&self) -> bool {
+        self.desktop == DesktopFlavor::Unknown
+            || matches!(self.session, SessionKind::Tty | SessionKind::Unknown)
+    }
+
     pub fn detect() -> Self {
         let facts = HostFacts::detect();
         Self::from_facts(&facts, &DefaultHostBackendResolver)
@@ -208,6 +277,45 @@ fn release_backends(default: CaptureMode, evdi_available: bool) -> Vec<&'static 
 }
 
 #[cfg(test)]
+mod known_host_tests {
+    use super::*;
+
+    fn probe(session: SessionKind, desktop: DesktopFlavor) -> HostProbe {
+        let facts = HostFacts {
+            os: HostOs::Linux,
+            session,
+            desktop,
+            is_remote: false,
+            display: None,
+            wayland_display: None,
+        };
+        HostProbe::from_facts(&facts, &DefaultHostBackendResolver)
+    }
+
+    fn is_due(probe: &HostProbe, seconds: u64) -> bool {
+        let at = Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+        KnownHost::new(probe.clone(), Some(at)).is_due(probe)
+    }
+
+    #[test]
+    fn a_desktop_that_starts_after_the_daemon_is_noticed() {
+        for early in [
+            probe(SessionKind::Tty, DesktopFlavor::Unknown),
+            probe(SessionKind::Wayland, DesktopFlavor::Unknown),
+        ] {
+            assert!(!is_due(&early, 2));
+            assert!(is_due(&early, 6));
+            assert!(!KnownHost::fixed(early.clone()).is_due(&early));
+        }
+        let kde = probe(SessionKind::Wayland, DesktopFlavor::Kde);
+        assert!(!is_due(&kde, 600));
+        let host = KnownHost::fixed(probe(SessionKind::Tty, DesktopFlavor::Unknown));
+        host.update(kde.clone());
+        assert_eq!(host.get(), kde);
+    }
+}
+
+#[cfg(test)]
 mod release_capture_policy_tests {
     use super::*;
 
@@ -311,10 +419,11 @@ mod evdi_detection_tests {
 impl HostFacts {
     pub fn detect() -> Self {
         let os = detect_os();
-        let session = detect_session(os);
-        let desktop = detect_desktop();
-        let display = detect_x11_display();
-        let wayland_display = env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty());
+        let env = SessionEnv::read();
+        let session = detect_session(os, &env);
+        let desktop = detect_desktop(&env);
+        let display = detect_x11_display(&env);
+        let wayland_display = env.get("WAYLAND_DISPLAY").map(str::to_string);
         // "remote" is used to guard backends that rely on real RandR outputs.
         // SSH by itself is not enough to mark the session as remote: developers often run
         // commands over SSH while targeting the local :0 Xorg session (no forwarding).
@@ -352,18 +461,16 @@ fn detect_os() -> HostOs {
     }
 }
 
-fn detect_session(os: HostOs) -> SessionKind {
+fn detect_session(os: HostOs, env: &SessionEnv) -> SessionKind {
     if os != HostOs::Linux {
         return SessionKind::Unknown;
     }
 
-    let mut session = env::var("XDG_SESSION_TYPE")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let mut session = env.get("XDG_SESSION_TYPE").unwrap_or_default().to_ascii_lowercase();
     if session.is_empty() {
-        if env::var_os("WAYLAND_DISPLAY").is_some() {
+        if env.get("WAYLAND_DISPLAY").is_some() {
             session = "wayland".to_string();
-        } else if env::var_os("DISPLAY").is_some() {
+        } else if env.get("DISPLAY").is_some() {
             session = "x11".to_string();
         } else if has_wayland_socket() {
             session = "wayland".to_string();
@@ -375,9 +482,9 @@ fn detect_session(os: HostOs) -> SessionKind {
     // In some remote launch paths (sudo/systemd user service), XDG_SESSION_TYPE can
     // be leaked as "tty" even when DISPLAY/WAYLAND_DISPLAY is correctly set.
     if session == "tty" {
-        if env::var_os("WAYLAND_DISPLAY").is_some() || has_wayland_socket() {
+        if env.get("WAYLAND_DISPLAY").is_some() || has_wayland_socket() {
             session = "wayland".to_string();
-        } else if env::var_os("DISPLAY").is_some() || has_x11_socket() {
+        } else if env.get("DISPLAY").is_some() || has_x11_socket() {
             session = "x11".to_string();
         }
     }
@@ -443,9 +550,9 @@ fn has_x11_socket() -> bool {
     false
 }
 
-fn detect_x11_display() -> Option<String> {
-    if let Some(value) = env::var("DISPLAY").ok().filter(|v| !v.is_empty()) {
-        return Some(value);
+fn detect_x11_display(env: &SessionEnv) -> Option<String> {
+    if let Some(value) = env.get("DISPLAY") {
+        return Some(value.to_string());
     }
 
     let entries = fs::read_dir("/tmp/.X11-unix").ok()?;
@@ -466,9 +573,11 @@ fn detect_x11_display() -> Option<String> {
     best.map(|n| format!(":{n}"))
 }
 
-fn detect_desktop() -> DesktopFlavor {
-    let desktop = env::var("XDG_CURRENT_DESKTOP")
-        .or_else(|_| env::var("DESKTOP_SESSION"))
+fn detect_desktop(env: &SessionEnv) -> DesktopFlavor {
+    let desktop = env
+        .get("XDG_CURRENT_DESKTOP")
+        .map(str::to_string)
+        .or_else(|| env::var("DESKTOP_SESSION").ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
 

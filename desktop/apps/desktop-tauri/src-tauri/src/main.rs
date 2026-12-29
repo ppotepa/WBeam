@@ -7,9 +7,12 @@ mod profiles;
 mod process_timeout;
 mod service;
 mod stream_stats;
+mod touch;
 mod virtual_monitor;
 
-use crate::adb::{adb_prepare_connect, launch_app, list_devices_basic, resolve_stream_port_for_serial};
+use crate::adb::{
+    adb_prepare_connect, launch_app, list_devices_basic, resolve_stream_port_for_serial, touch_blocked,
+};
 use crate::device_setup::{adb_connect_device, adb_pair_device, device_install_app};
 use crate::profiles::{find_trained_profile, list_trained_profiles, migrate_legacy_profiles_once};
 use crate::service::{
@@ -46,6 +49,8 @@ struct HostProbeBrief {
     evdi_available: bool,
     // Unknown for an older service or while the portal has not answered.
     portal_can_extend: Option<bool>,
+    /// "ready", "setup" or "unsupported", see `touch::state`.
+    touch: &'static str,
 }
 
 static DEVICE_ACTIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -602,7 +607,8 @@ async fn host_probe_brief() -> HostProbeBrief {
                 supported: false,
                 available_backends: Vec::new(),
                 evdi_available: false,
-            portal_can_extend: None,
+                portal_can_extend: None,
+                touch: "unsupported",
             }
         }
     }
@@ -628,6 +634,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             available_backends: Vec::new(),
             evdi_available: false,
             portal_can_extend: None,
+            touch: "unsupported",
         };
     };
 
@@ -643,6 +650,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             available_backends: Vec::new(),
             evdi_available: false,
             portal_can_extend: None,
+            touch: "unsupported",
         };
     }
 
@@ -661,8 +669,10 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
                 .collect::<Vec<String>>()
         })
         .unwrap_or_default();
+    let desktop = json.get("desktop").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
     let probe = HostProbeBrief {
         reachable: true,
+        touch: touch::state(&desktop),
         os: json
             .get("os")
             .and_then(|v| v.as_str())
@@ -673,11 +683,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             .and_then(|v| v.as_str())
             .unwrap_or("unknown")
             .to_string(),
-        desktop: json
-            .get("desktop")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
+        desktop,
         capture_mode: json
             .get("capture_mode")
             .and_then(|v| v.as_str())
@@ -747,6 +753,7 @@ mod capture_backend_policy_tests {
             available_backends: available.iter().map(|v| (*v).into()).collect(),
             evdi_available: available.contains(&"evdi"),
             portal_can_extend: None,
+            touch: "ready",
         }
     }
 
@@ -953,6 +960,9 @@ async fn device_connect(
     connect_capture_backend: Option<String>,
     connect_manual_fps: Option<u32>,
     connect_manual_bitrate_kbps: Option<u32>,
+    device_id: Option<String>,
+    touch: Option<bool>,
+    main_screen: Option<bool>,
 ) -> Result<String, String> {
     let guard = DeviceActionGuard::acquire(&serial)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -960,7 +970,7 @@ async fn device_connect(
         device_connect_blocking(
             serial, stream_port, display_mode, connect_encoder, connect_size,
             connect_profile_name, connect_runtime_profile, connect_capture_backend,
-            connect_manual_fps, connect_manual_bitrate_kbps,
+            connect_manual_fps, connect_manual_bitrate_kbps, device_id, touch, main_screen,
         )
     })
     .await
@@ -979,6 +989,9 @@ fn device_connect_blocking(
     connect_capture_backend: Option<String>,
     connect_manual_fps: Option<u32>,
     connect_manual_bitrate_kbps: Option<u32>,
+    device_id: Option<String>,
+    touch: Option<bool>,
+    main_screen: Option<bool>,
 ) -> Result<String, String> {
     service_ready_for_device_actions()?;
     let mut effective_stream_port = resolve_stream_port_for_serial(&serial, stream_port);
@@ -1043,7 +1056,21 @@ fn device_connect_blocking(
     );
     connect_log(&serial, effective_stream_port, "device_connect begin");
     validate_virtual_mode_support(&serial, stream_port, effective_stream_port, &normalized_mode, supported_backend)?;
-    adb_prepare_connect(&serial, effective_stream_port)?;
+    let extends = normalized_mode == "virtual_monitor";
+    // Both only where the streamer can tell which display the device shows.
+    let main_screen = main_screen == Some(true) && extends && supported_backend == "evdi";
+    let wants_touch = touch == Some(true)
+        && (supported_backend == "evdi" || !extends)
+        && host_probe.touch == "ready"
+        && match touch_blocked(&serial) {
+            None => true,
+            Some(reason) => {
+                connect_log(&serial, effective_stream_port, &format!("touch stays off: {reason}"));
+                false
+            }
+        };
+    let touch_key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+    adb_prepare_connect(&serial, effective_stream_port, touch_key.as_deref())?;
     connect_log(
         &serial,
         effective_stream_port,
@@ -1109,8 +1136,9 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
             res = Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
     }
+    touch::forget_key(effective_stream_port);
     if res.is_ok() {
-        let _ = launch_app(&serial, effective_stream_port);
+        let _ = launch_app(&serial, effective_stream_port, None);
     }
     match &res {
         Ok(_) => ui_service_log(
@@ -1254,6 +1282,9 @@ fn main() {
             device_disconnect,
             device_install_app,
             device_stream_stats,
+            touch::touch_allow,
+            touch::screen_keyboard,
+            touch::set_screen_keyboard,
             adb_pair_device,
             adb_connect_device,
             service_install,

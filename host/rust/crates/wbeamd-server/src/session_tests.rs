@@ -253,6 +253,40 @@ async fn a_report_with_an_unknown_serial_reaches_the_live_stream_on_its_port() {
 }
 
 #[tokio::test]
+async fn the_app_cannot_start_a_stream_for_nobody() {
+    let state = new_state();
+    let from_the_icon = || SessionQuery { stream_port: Some(BASE_STREAM_PORT), ..Default::default() };
+    let (status, resp) = start(&state, from_the_icon(), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(resp["state"], "IDLE");
+
+    // With one device in use, it continues with that one.
+    start(&state, synthetic("dev-n", 7191), json!({})).await;
+    wait_for(&state, "dev-n", "STREAMING").await;
+    let (status, resp) = start(&state, from_the_icon(), json!({})).await;
+    assert_eq!((status, &resp["target_serial"]), (StatusCode::OK, &json!("dev-n")));
+    stop(&state, session("dev-n", 7191)).await;
+}
+
+#[tokio::test]
+async fn a_device_without_a_session_does_not_get_the_status_of_another() {
+    let state = new_state();
+    let unnamed = SessionQuery {
+        display_mode: Some("benchmark_game".to_string()),
+        ..Default::default()
+    };
+    start(&state, unnamed, json!({})).await;
+    let default_core = state.sessions.default_core();
+    assert!(default_core.is_live().await);
+
+    let query = Query(session("dev-o", 7201));
+    let (_, resp) = read(get_status(State(state.clone()), query).await).await;
+    assert_eq!((&resp["state"], &resp["run_id"]), (&json!("IDLE"), &json!(0)));
+    assert_eq!(resp["target_serial"], "dev-o");
+    stop(&state, SessionQuery::default()).await;
+}
+
+#[tokio::test]
 async fn start_without_a_backend_keeps_the_one_in_use() {
     let state = new_state();
     let evdi = SessionQuery {
