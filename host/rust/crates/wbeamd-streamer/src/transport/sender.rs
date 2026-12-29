@@ -1038,8 +1038,11 @@ mod tests {
     fn a_client_that_accepts_nothing_is_disconnected_after_a_while() {
         init_gst();
         let (mut host, _client) = narrow_connection();
-        // Fill both socket buffers between frames.
-        while host.write(&[0u8; 4096]).is_ok() {}
+        // Fill both socket buffers between frames. Linux 7 still takes a small
+        // write after it refused a larger one.
+        for size in [4096, 64, 1] {
+            while host.write(&vec![0u8; size]).is_ok() {}
+        }
         let (mut seq, mut stats) = (0, SessionStats::new());
         let mut send = |stats: &mut SessionStats| {
             send_frame(
