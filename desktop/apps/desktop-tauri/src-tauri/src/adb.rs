@@ -872,11 +872,16 @@ fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<St
     Err(if stderr.is_empty() { format!("adb exited with {}", output.status) } else { stderr })
 }
 
+/// Wakes the screen (KEYCODE_WAKEUP), which the app does not keep on while it
+/// shows nothing. In the background, because `input` is slow on Android 4.x, and
+/// deaf to the hangup that the end of the shell may send.
+const WAKE_SCREEN: &str = "(trap '' HUP; input keyevent 224) </dev/null >/dev/null 2>&1 &";
+
 // adb passes the text to a shell on the device, so the serial must be quoted.
 fn launch_command(serial: &str, stream_port: u16) -> String {
     let quoted = serial.replace('\'', r"'\''");
     format!(
-        "am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
+        "{WAKE_SCREEN} am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
     )
 }
 
@@ -1402,11 +1407,52 @@ mod tests {
 
     #[test]
     fn launch_command_quotes_the_serial_for_the_device_shell() {
+        let wake = "(trap '' HUP; input keyevent 224) </dev/null >/dev/null 2>&1 &";
         assert_eq!(
             launch_command(WIFI_SERIAL, 5002),
-            format!("am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
+            format!("{wake} am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
         );
         assert!(launch_command("a';reboot", 1).contains(r"'a'\'';reboot'"));
+    }
+
+    #[test]
+    fn waking_the_screen_never_holds_up_the_start_of_the_app() {
+        let woken = std::env::temp_dir().join(format!("wbeam-woken-{}", std::process::id()));
+        // Stand-ins for the device's commands, with a slow and noisy `input`.
+        let device = format!(
+            "input() {{ sleep 2; echo \"$*\"; echo oops >&2; echo \"$*\" >'{}'; }}\n\
+             am() {{ echo \"Starting: $*\"; }}\n",
+            woken.display()
+        );
+        let script = format!("{device}{}", launch_command("TESTPAD1", 5002));
+        // As an argument, and through the input as with a touch key.
+        for through_input in [false, true] {
+            let _ = fs::remove_file(&woken);
+            let started = std::time::Instant::now();
+            let mut shell = Command::new("sh");
+            shell.stdout(Stdio::piped()).stderr(Stdio::piped());
+            if through_input {
+                shell.stdin(Stdio::piped());
+            } else {
+                shell.args(["-c", &script]).stdin(Stdio::null());
+            }
+            let mut child = shell.spawn().unwrap();
+            if let Some(mut input) = child.stdin.take() {
+                input.write_all(format!("{script}\nexit\n").as_bytes()).unwrap();
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert!(printed.starts_with("Starting: start -n com.wbeam/"), "{printed}");
+            assert_eq!(printed.lines().count(), 1, "{printed}");
+            assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+
+            while fs::read_to_string(&woken).unwrap_or_default() != "keyevent 224\n" {
+                assert!(started.elapsed() < Duration::from_secs(10), "the screen was not woken");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        fs::remove_file(&woken).unwrap();
     }
 }
 
