@@ -20,6 +20,7 @@ public final class ConnectionScreen {
         RECONNECTING(R.string.screen_reconnecting_title, R.string.screen_reconnecting_text, true, false),
         NO_PICTURE(R.string.screen_no_picture_title, R.string.screen_no_picture_text, true, false),
         CODEC_UNSUPPORTED(R.string.screen_codec_title, R.string.screen_codec_text, false, false),
+        SIZE_UNSUPPORTED(R.string.screen_size_title, R.string.screen_size_text, false, false),
         HOST_ERROR(R.string.screen_error_title, R.string.screen_error_text, false, false),
         HOST_ERROR_UNKNOWN(R.string.screen_error_title, R.string.screen_error_unknown_text, false, false);
 
@@ -85,6 +86,9 @@ public final class ConnectionScreen {
 
     private static ConnectionScreen resolveActive(Input in) {
         String codec = in.video.getUnsupportedCodec();
+        if (codec != null && !codec.startsWith("H.")) {
+            return new ConnectionScreen(Kind.SIZE_UNSUPPORTED, codec, "");
+        }
         if (codec != null) {
             return new ConnectionScreen(
                     Kind.CODEC_UNSUPPORTED, codec, "H.264".equals(codec) ? "H.265" : "H.264");

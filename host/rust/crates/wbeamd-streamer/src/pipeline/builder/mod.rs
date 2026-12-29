@@ -541,6 +541,7 @@ mod tests {
             portal_persist_mode: 2,
             wayland_source_type: WaylandSourceType::Monitor,
             display_id: 1,
+            dpi: 96,
         }
     }
 

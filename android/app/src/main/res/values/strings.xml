@@ -16,6 +16,8 @@
     <string name="screen_no_picture_text">The computer is sending, but no picture appears here. Stop and start again in %1$s on the computer.</string>
     <string name="screen_codec_title">This device can\'t play %2$s video</string>
     <string name="screen_codec_text">In %1$s on the computer, open Options, set Video format to %2$s and start again.</string>
+    <string name="screen_size_title">This device can\'t play a %2$s picture</string>
+    <string name="screen_size_text">In %1$s on the computer, open Options, choose a smaller Picture size and start again.</string>
     <string name="screen_error_title">The computer reported a problem</string>
     <string name="screen_error_text">%2$s Start again in %1$s on the computer.</string>
     <string name="screen_error_unknown_text">The picture could not start or stopped unexpectedly. Start again in %1$s on the computer.</string>

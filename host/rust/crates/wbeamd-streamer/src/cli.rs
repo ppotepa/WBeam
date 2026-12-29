@@ -43,6 +43,9 @@ pub struct Args {
     pub allow_unauthenticated_lan_stream: bool,
     #[arg(long)]
     pub size: Option<String>,
+    /// Pixels per inch of the picture on the device's screen.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(30..=2_000))]
+    pub dpi: Option<u32>,
     #[arg(long)]
     pub fps: Option<u32>,
     #[arg(long, default_value_t = 0)]
@@ -111,6 +114,8 @@ pub struct ResolvedConfig {
     /// Serial number of the EVDI display. The desktop remembers the position
     /// of a display by it, and a touch screen is tied to it.
     pub display_id: u32,
+    /// The desktop chooses the size of text and buttons by it.
+    pub dpi: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -295,5 +300,6 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         display_id: crate::input::session::read(args.port)
             .and_then(|session| session.display_id)
             .unwrap_or(1),
+        dpi: args.dpi.unwrap_or(96),
     })
 }

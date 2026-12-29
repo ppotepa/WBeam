@@ -224,6 +224,9 @@ final class FramedVideoDecodeLoop {
                 codec.configure(fmt, surface, null, 0);
                 codec.start();
             } catch (Exception e) {
+                if (!DecoderSupport.sizeSupported(codec, videoMime, decodeWidth, decodeHeight)) {
+                    throw new UnsupportedCodecException(decodeWidth + " × " + decodeHeight);
+                }
                 throw new IOException("decoder init failed for " + videoMime, e);
             }
             // Wait for the first IDR so we can extract and queue SPS/PPS as

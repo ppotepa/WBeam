@@ -147,15 +147,103 @@ fn needs_stream_compat_mapping(stream_port: u16) -> bool {
     stream_port != ANDROID_DEVICE_STREAM_PORT
 }
 
-pub async fn device_resolution(target_serial: Option<&str>) -> Option<String> {
+/// The device's screen, as large as apps are drawn on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceScreen {
+    pub size: String,
+    /// Pixels per inch that Android draws for.
+    pub dpi: Option<u32>,
+}
+
+pub async fn device_screen(target_serial: Option<&str>) -> Option<DeviceScreen> {
     let serials = adb_target_serials(target_serial).await;
     let serial = serials.first()?.clone();
     let mut command = Command::new("adb");
     command
         .arg("-s")
         .arg(&serial)
-        .args(["shell", "wm", "size"]);
-    parse_wm_size(&adb_query(command).await?)
+        .args(["shell", "wm size; wm density"]);
+    parse_screen(&adb_query(command).await?)
+}
+
+fn parse_screen(raw: &str) -> Option<DeviceScreen> {
+    Some(DeviceScreen {
+        size: parse_wm_size(raw)?,
+        dpi: labelled(raw, "Override density:", |value| value.parse::<u32>().is_ok())
+            .or_else(|| labelled(raw, "Physical density:", |value| value.parse::<u32>().is_ok()))
+            .and_then(|value| value.parse().ok())
+            .filter(|dpi| (60..=1_000).contains(dpi)),
+    })
+}
+
+/// Value of the first line that starts with `label` and has a valid value.
+fn labelled(raw: &str, label: &str, valid: impl Fn(&str) -> bool) -> Option<String> {
+    raw.lines()
+        .filter_map(|line| line.trim().strip_prefix(label))
+        .map(str::trim)
+        .find(|value| valid(value))
+        .map(str::to_string)
+}
+
+/// The largest picture that a video decoder of the device plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecoderLimit {
+    pub width: u32,
+    pub height: u32,
+    /// Size of the blocks that a picture is coded in, and how many there may be.
+    pub block: (u32, u32),
+    pub blocks: u64,
+    /// Also plays a picture with these two sides swapped.
+    pub turns: bool,
+}
+
+/// Limit of the decoder that the app gets for `encoder`; `None` when unknown.
+pub async fn decoder_limit(target_serial: Option<&str>, encoder: &str) -> Option<DecoderLimit> {
+    let media_type = match encoder {
+        "h264" => "video/avc",
+        "h265" => "video/hevc",
+        _ => return None,
+    };
+    let serial = adb_target_serials(target_serial).await.into_iter().next()?;
+    let mut command = Command::new("adb");
+    command
+        .args(["-s", &serial])
+        .args(["shell", "dumpsys", "media.player"]);
+    parse_decoder_limit(&adb_query(command).await?, media_type)
+}
+
+/// Android lists the decoders of a media type in the order in which it hands
+/// them out, so the first one counts. Secure ones are only for protected video.
+fn parse_decoder_limit(raw: &str, media_type: &str) -> Option<DecoderLimit> {
+    let heading = format!("Media type '{media_type}':");
+    let mut details = raw
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != heading)
+        .skip(1)
+        .take_while(|line| !line.starts_with("Media type "))
+        .skip_while(|line| {
+            !line.starts_with("Decoder \"") || line.trim_end_matches("\" supports").ends_with(".secure")
+        })
+        .skip(1)
+        .take_while(|line| !line.starts_with("Decoder \""))
+        .filter_map(|line| line.split_once(' ')?.1.split_once(" = "))
+        .map(|(name, value)| (name, value.trim_matches('"')))
+        .collect::<std::collections::HashMap<_, _>>();
+    let pair = |value: &str| {
+        let (a, b) = value.split_once('x')?;
+        Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
+    };
+    let (width, height) = pair(details.remove("size-range")?.split_once('-')?.1)?;
+    let (block, blocks) = (|| {
+        let block = pair(details.get("block-size")?).filter(|(w, h)| *w > 0 && *h > 0)?;
+        let blocks: u64 = details.get("block-count-range")?.split_once('-')?.1.parse().ok()?;
+        (blocks > 0).then_some((block, blocks))
+    })()
+    .unwrap_or(((1, 1), u64::MAX));
+    // Android only looks whether this is there; its value is 0.
+    let turns = details.contains_key("feature-can-swap-width-height");
+    (width > 0 && height > 0).then_some(DecoderLimit { width, height, block, blocks, turns })
 }
 
 /// Run a short adb query and return its stdout, or `None` on failure or timeout.
@@ -177,14 +265,7 @@ async fn adb_query(mut command: Command) -> Option<String> {
 /// `wm size` prints the panel size and, when the user changed it, an override.
 /// The override is the size apps are really drawn at.
 fn parse_wm_size(raw: &str) -> Option<String> {
-    let labelled = |label: &str| {
-        raw.lines()
-            .filter_map(|line| line.trim().strip_prefix(label))
-            .map(str::trim)
-            .find(|value| is_size(value))
-            .map(str::to_string)
-    };
-    labelled("Override size:").or_else(|| labelled("Physical size:"))
+    labelled(raw, "Override size:", is_size).or_else(|| labelled(raw, "Physical size:", is_size))
 }
 
 fn is_size(v: &str) -> bool {
@@ -268,6 +349,52 @@ mod tests {
             Some("1600x2560".to_string())
         );
         assert_eq!(parse_wm_size("Error: device offline\n"), None);
+    }
+
+    #[test]
+    fn the_density_is_the_one_that_apps_are_drawn_for() {
+        let dpi = |raw: &str| parse_screen(raw).unwrap().dpi;
+        let size = "Physical size: 1600x2560\n";
+        assert_eq!(dpi(&format!("{size}Physical density: 320\n")), Some(320));
+        assert_eq!(dpi(&format!("{size}Physical density: 320\nOverride density: 360\n")), Some(360));
+        assert_eq!(dpi(size), None);
+        assert_eq!(dpi(&format!("{size}Physical density: 0\n")), None);
+        assert_eq!(parse_screen("Physical density: 320\n"), None);
+    }
+
+    #[test]
+    fn the_first_open_decoder_sets_the_limit() {
+        let decoder = |name: &str, size: &str| {
+            format!(
+                "  Decoder \"{name}\" supports\n    details: AMessage(what = 0x00000000) = {{\n\
+                 string alignment = \"2x2\"\n\
+                 string block-count-range = \"16-14400\"\n\
+                 string block-size = \"16x16\"\n\
+                 int32_t feature-can-swap-width-height = 0\n\
+                 string size-range = \"64x64-{size}\"\n      }}\n"
+            )
+        };
+        let raw = format!(
+            "Decoder infos by media types:\n\nMedia type 'video/avc':\n{}{}{}\
+             Media type 'video/hevc':\n{}\n\
+             Encoder infos by media types:\nMedia type 'video/avc':\n  Encoder \"e\" supports\n",
+            decoder("c2.x.avc.decoder.secure", "1280x720"),
+            decoder("c2.x.avc.decoder", "2560x1440"),
+            decoder("c2.android.avc.decoder", "1920x1088"),
+            decoder("c2.x.hevc.decoder", "4096x2176"),
+        );
+        let limit = |width, height| DecoderLimit { width, height, block: (16, 16), blocks: 14400, turns: true };
+        assert_eq!(parse_decoder_limit(&raw, "video/avc"), Some(limit(2560, 1440)));
+        assert_eq!(parse_decoder_limit(&raw, "video/hevc"), Some(limit(4096, 2176)));
+        assert_eq!(parse_decoder_limit(&raw, "video/av01"), None);
+        assert_eq!(parse_decoder_limit("Can't find service: media.player\n", "video/avc"), None);
+        // An encoder's own limits say nothing about playing.
+        let only_encoder = "Media type 'video/avc':\n  Encoder \"e\" supports\n    string size-range = \"2x2-640x480\"\n";
+        assert_eq!(parse_decoder_limit(only_encoder, "video/avc"), None);
+        let no_turning = raw.replace("feature-can-swap-width-height", "other");
+        assert!(!parse_decoder_limit(&no_turning, "video/avc").unwrap().turns);
+        let no_blocks = raw.replace("block-count-range", "other");
+        assert_eq!(parse_decoder_limit(&no_blocks, "video/avc").unwrap().blocks, u64::MAX);
     }
 
     #[test]

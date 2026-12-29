@@ -83,7 +83,7 @@ final class StreamReconnectLoop {
             } catch (UnsupportedCodecException e) {
                 Log.e(config.tag, "giving up: " + e.getMessage());
                 config.runtimeState.onUnsupportedCodec();
-                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getCodecName(), 0);
+                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported(), 0);
                 return;
             } catch (Exception e) {
                 handleStreamError(e);

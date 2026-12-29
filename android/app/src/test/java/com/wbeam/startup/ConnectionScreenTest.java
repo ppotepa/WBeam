@@ -116,6 +116,14 @@ public class ConnectionScreenTest {
         assertEquals(Kind.IDLE, kind());
     }
 
+    @Test public void aPictureThatIsTooLargeIsNamed() {
+        daemon("STREAMING");
+        video.onPlayerStatus(H264TcpPlayer.STATE_UNSUPPORTED_CODEC, "2560 × 1600");
+        ConnectionScreen screen = ConnectionScreen.resolve(in);
+        assertEquals(Kind.SIZE_UNSUPPORTED, screen.kind);
+        assertEquals("2560 × 1600", screen.titleDetail);
+    }
+
     @Test public void differentVersionsAreReportedUnlessThereIsAPicture() {
         in.versionsDiffer = true;
         assertEquals(Kind.VERSIONS_DIFFER, kind());

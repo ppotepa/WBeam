@@ -18,12 +18,15 @@ fn test_dir() -> &'static PathBuf {
         let dir = std::env::temp_dir().join(format!("wbeam-core-tests-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // `adb -s <WxH>[-slow] shell wm size` reports that size.
+        // `adb -s <WxH>[-slow|-limited] shell wm size` reports that size. The
+        // decoder of a limited device stops at 2560x1440.
         write_script(
             &dir.join("adb"),
             "case \"$*\" in *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
-             echo \"Physical size: ${2%-slow}\";; esac",
+             printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
+             *-limited*media.player*) printf '%s\\n' \"Media type 'video/avc':\" \\\n\
+             'Decoder \"d\" supports' 'string size-range = \"64x64-2560x1440\"';; esac",
         );
         let path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{path}", dir.display()));
@@ -185,6 +188,61 @@ fn launch_size_prefers_the_named_size_then_the_device() {
     assert_eq!(pick(None, None, true), "1920x1080");
     // Mirroring an existing screen does not follow the device.
     assert_eq!(pick(None, Some("1600x2560"), false), "1920x1080");
+}
+
+#[test]
+fn a_size_shrinks_to_what_the_device_plays() {
+    let limit = |width, height, blocks| {
+        adb::DecoderLimit { width, height, block: (16, 16), blocks, turns: false }
+    };
+    let tablet = limit(2560, 1440, 14400);
+    assert_eq!(playable_size("2560x1600", tablet), "2304x1440");
+    assert_eq!(playable_size("2560x1440", tablet), "2560x1440");
+    assert_eq!(playable_size("1920x1080", tablet), "1920x1080");
+    assert_eq!(playable_size("3840x2160", tablet), "2560x1440");
+    // The number of blocks can be the tighter limit. A block that the picture
+    // fills only partly counts too: 1820x1136 has 114 times 71.
+    let square = limit(4096, 4096, 8160);
+    assert_eq!(playable_size("2560x1600", square), "1820x1136");
+    assert_eq!(playable_size("1920x1080", square), "1920x1080");
+    assert_eq!(playable_size("1080x1920", square), "1080x1920");
+    assert_eq!(playable_size("2560x1600", limit(4096, 4096, 0)), "2560x1600");
+    // An upright picture, on a decoder that takes it turned and on one that doesn't.
+    let turning = adb::DecoderLimit { turns: true, ..tablet };
+    assert_eq!(playable_size("1440x2560", turning), "1440x2560");
+    assert_eq!(playable_size("1600x2560", turning), "1440x2304");
+    assert_eq!(playable_size("2560x1600", turning), "2304x1440");
+    assert_eq!(playable_size("1440x2560", tablet), "810x1440");
+    assert_eq!(playable_size("auto", tablet), "auto");
+    assert_eq!(playable_size("0x0", tablet), "0x0");
+}
+
+#[test]
+fn the_picture_gets_the_density_of_the_device() {
+    let dpi = |size: &str, dpi| {
+        picture_dpi(size, &adb::DeviceScreen { size: "1600x2560".to_string(), dpi })
+    };
+    assert_eq!(dpi("2560x1600", Some(320)), Some(320));
+    assert_eq!(dpi("2304x1440", Some(320)), Some(288));
+    // Bars above and below: the width decides.
+    assert_eq!(dpi("1920x1080", Some(320)), Some(240));
+    assert_eq!(dpi("160x100", Some(320)), Some(30));
+    assert_eq!(dpi("2560x1600", None), None);
+    assert_eq!(dpi("auto", Some(320)), None);
+}
+
+#[tokio::test]
+async fn a_size_that_the_device_cannot_play_is_never_launched() {
+    let session = Session::new("unplayable", "1600x2560-limited", &format!("{STARTED}\n{STREAMS}"));
+    session.start_virtual(ConfigPatch::default()).await;
+    session.wait(1, STATE_STREAMING).await;
+    session.core.stop().await.unwrap();
+    // Also when the caller names it.
+    session.start_virtual(size("2560x1600")).await;
+    session.wait(2, STATE_STREAMING).await;
+    assert_eq!(session.launched_sizes(), ["2304x1440"; 2]);
+    assert!(session.lines("launches").iter().all(|args| args.contains(" --dpi 288")));
+    session.core.stop().await.unwrap();
 }
 
 #[tokio::test]

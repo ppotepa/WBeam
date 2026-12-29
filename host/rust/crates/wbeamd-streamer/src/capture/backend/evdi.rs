@@ -54,6 +54,10 @@ const MAX_FIRST_FRAME_RECONNECTS: u32 = 2;
 /// The compositor has to notice that the display is gone, or it keeps its
 /// output as it is and draws nothing.
 const UNPLUG_PAUSE: Duration = Duration::from_millis(500);
+/// The desktop may set the mode more than once when a display appears.
+const MODE_SETTLE_TIME: Duration = Duration::from_millis(1500);
+/// A desktop that did not switch the display on by now ignores it.
+const MODE_LIMIT: Duration = Duration::from_secs(4);
 
 // ─── Dynamic EDID generation ────────────────────────────────────────────────
 
@@ -61,8 +65,10 @@ const UNPLUG_PAUSE: Duration = Duration::from_millis(500);
 /// The EDID is a base block only (no extensions) with a single Detailed Timing
 /// Descriptor.  This is enough for EVDI to expose the desired mode to the
 /// compositor.
-fn generate_edid(width: i32, height: i32, fps: i32, serial: u32) -> [u8; 128] {
+fn generate_edid(width: i32, height: i32, fps: i32, serial: u32, dpi: u32) -> [u8; 128] {
     let mut edid = [0u8; 128];
+    // 12 bits in the timing descriptor.
+    let millimetres = |pixels: i32| (pixels as u32 * 254 / (dpi * 10)).clamp(1, 4095);
 
     // Fixed header
     edid[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
@@ -83,9 +89,9 @@ fn generate_edid(width: i32, height: i32, fps: i32, serial: u32) -> [u8; 128] {
     edid[19] = 0x03;
     // Digital input, 8 bits per color
     edid[20] = 0x80;
-    // Screen size cm (approximate from pixels at ~4 dpi)
-    edid[21] = ((width as u32 * 254 / 960).min(255)) as u8;
-    edid[22] = ((height as u32 * 254 / 960).min(255)) as u8;
+    // Screen size cm
+    edid[21] = (millimetres(width) / 10).clamp(1, 255) as u8;
+    edid[22] = (millimetres(height) / 10).clamp(1, 255) as u8;
     // Gamma 2.2
     edid[23] = 120; // (gamma * 100) - 100
     // Feature support: RGB color, preferred timing in DTD1
@@ -143,9 +149,9 @@ fn generate_edid(width: i32, height: i32, fps: i32, serial: u32) -> [u8; 128] {
         | ((h_sync_width >> 8) & 0x03) << 4
         | ((v_sync_offset >> 4) & 0x03) << 2
         | ((v_sync_width >> 4) & 0x03)) as u8;
-    // Physical image size mm (approximate)
-    let h_mm = w * 254 / 960;
-    let v_mm = h * 254 / 960;
+    // Physical image size mm
+    let h_mm = millimetres(width);
+    let v_mm = millimetres(height);
     dtd[12] = (h_mm & 0xFF) as u8;
     dtd[13] = (v_mm & 0xFF) as u8;
     dtd[14] = (((h_mm >> 8) & 0x0F) << 4 | ((v_mm >> 8) & 0x0F)) as u8;
@@ -233,6 +239,41 @@ impl VirtualDisplay {
         }
     }
 
+    /// Gives the desktop time to set a mode. False if it left the display off,
+    /// see `desktop_can_take` for one reason.
+    fn is_taken_by_the_desktop(&self, device_idx: i32) -> bool {
+        let fd = unsafe { ffi::evdi_get_event_ready(self.handle) };
+        let mut ctx = ffi::EvdiEventContext {
+            dpms_handler: None,
+            mode_changed_handler: Some(on_mode_changed),
+            update_ready_handler: None,
+            crtc_state_handler: None,
+            cursor_set_handler: None,
+            cursor_move_handler: None,
+            ddcci_data_handler: None,
+            user_data: ptr::null_mut(),
+        };
+        let connected_at = Instant::now();
+        loop {
+            let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut pollfd, 1, 100) } > 0 {
+                unsafe { ffi::evdi_handle_events(self.handle, &mut ctx) };
+            }
+            let waited = connected_at.elapsed();
+            let taken = has_connector(device_idx, "enabled", "enabled");
+            if (taken && waited >= MODE_SETTLE_TIME) || waited >= MODE_LIMIT {
+                return taken;
+            }
+        }
+    }
+
+    fn close(self) {
+        unsafe {
+            ffi::evdi_disconnect(self.handle);
+            ffi::evdi_close(self.handle);
+        }
+    }
+
     fn reconnect(&self) {
         unsafe { ffi::evdi_disconnect(self.handle) };
         thread::sleep(UNPLUG_PAUSE);
@@ -301,87 +342,111 @@ fn is_confirmed_evdi(idx: i32) -> bool {
     status == ffi::EvdiDeviceStatus::Available
 }
 
-/// Check whether /dev/dri/card{idx} already has a DRM connector in "connected"
-/// state (e.g. Xwayland already drives it).
-///
-/// EVDI connector names vary by kernel version (DVI-I-N, Virtual-N, etc.)
-/// so we scan all `/sys/class/drm/card{idx}-*/status` entries.
-fn is_evdi_card_in_use_by_others(idx: i32) -> bool {
+/// Whether a connector of /dev/dri/card{idx} has this value in sysfs. Its name
+/// varies by kernel version (DVI-I-N, Virtual-N, ...).
+fn has_connector(idx: i32, attribute: &str, value: &str) -> bool {
     let prefix = format!("card{idx}-");
-    let drm_dir = match std::fs::read_dir("/sys/class/drm") {
-        Ok(d) => d,
-        Err(_) => return false,
+    let Ok(connectors) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
     };
-    for entry in drm_dir.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if !name_str.starts_with(&prefix) {
-            continue;
-        }
-        let status_path = entry.path().join("status");
-        if let Ok(status) = std::fs::read_to_string(&status_path) {
-            if status.trim() == "connected" {
-                eprintln!(
-                    "[wbeam-evdi] card{idx} connector {name_str} status='connected' — already in use"
-                );
-                return true;
+    connectors
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join(attribute)).ok())
+        .any(|found| found.trim() == value)
+}
+
+fn has_a_display(idx: i32) -> bool {
+    has_connector(idx, "status", "connected")
+}
+
+/// Whether the desktop controls the device or can take control of it.
+///
+/// Whoever opens a device first controls it until they close it. GNOME 49 closes
+/// the displays that it doesn't use, and without a graphics card its own dialog
+/// for screen sharing then opens the first one. When a display is connected
+/// there, GNOME fails to take it back and ignores that device until the next
+/// login. Other desktops are not known to let go of a device.
+fn desktop_can_take(idx: i32) -> bool {
+    is_free_to_control(idx) || gnome_shell_has_open(&format!("/dev/dri/card{idx}")).unwrap_or(true)
+}
+
+fn is_free_to_control(idx: i32) -> bool {
+    const SET_MASTER: libc::c_ulong = 0x641e;
+    const DROP_MASTER: libc::c_ulong = 0x641f;
+    let Ok(device) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/dri/card{idx}"))
+    else {
+        return false;
+    };
+    let fd = std::os::unix::io::AsRawFd::as_raw_fd(&device);
+    unsafe { libc::ioctl(fd, SET_MASTER as _) == 0 && libc::ioctl(fd, DROP_MASTER as _) == 0 }
+}
+
+/// None without a GNOME Shell of this user.
+fn gnome_shell_has_open(path: &str) -> Option<bool> {
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .map(|process| process.path())
+        .filter(|process| {
+            std::fs::read_to_string(process.join("comm")).is_ok_and(|name| name.trim() == "gnome-shell")
+        })
+        .filter_map(|process| std::fs::read_dir(process.join("fd")).ok())
+        .map(|files| {
+            files
+                .flatten()
+                .any(|file| std::fs::read_link(file.path()).is_ok_and(|target| target.as_os_str() == path))
+        })
+        .reduce(|a, b| a || b)
+}
+
+/// The desktop remembers a display by its connector as well, so always the same
+/// device if possible.
+fn preferred(devices: &[i32], can_take: impl Fn(i32) -> bool) -> Option<i32> {
+    devices.iter().copied().find(|idx| can_take(*idx)).or(devices.first().copied())
+}
+
+/// Claim a device that is EVDI, that no other WayBeam streamer has locked and
+/// that shows no display of another program.
+fn claim_evdi(refused: &[i32]) -> Option<(i32, std::fs::File)> {
+    let deadline = Instant::now() + UNPLUG_PAUSE;
+    loop {
+        // Only a look: another streamer may be starting at the same time.
+        let unlocked: Vec<i32> = (0..16)
+            .filter(|idx| !refused.contains(idx))
+            .filter(|idx| is_confirmed_evdi(*idx) && try_evdi_lock(*idx).is_some())
+            .collect();
+        let late = Instant::now() >= deadline;
+        // Our own display of a moment ago is listed until the desktop looks again.
+        let lingers = unlocked.first().is_some_and(|idx| has_a_display(*idx));
+        if late || !lingers {
+            let idle: Vec<i32> = unlocked.into_iter().filter(|idx| !has_a_display(*idx)).collect();
+            let claimed = preferred(&idle, desktop_can_take)
+                .and_then(|idx| Some((idx, try_evdi_lock(idx)?)));
+            if claimed.is_some() || late {
+                return claimed;
             }
         }
+        thread::sleep(Duration::from_millis(50));
     }
-    false
 }
 
-/// Try to claim EVDI device `idx`:
-/// 1. Must be a confirmed EVDI device
-/// 2. Must not already be connected by another DRM client
-/// 3. Must win the flock race against other WayBeam streamers
-fn try_claim_evdi(idx: i32) -> Option<std::fs::File> {
-    if !is_confirmed_evdi(idx) {
-        return None;
+fn find_evdi_device() -> Result<(i32, std::fs::File)> {
+    if let Some(claimed) = claim_evdi(&[]) {
+        eprintln!("[wbeam-evdi] claimed EVDI device at index {}", claimed.0);
+        return Ok(claimed);
     }
-    if is_evdi_card_in_use_by_others(idx) {
-        return None;
-    }
-    try_evdi_lock(idx)
-}
-
-fn find_evdi_device() -> Result<(i32, Option<std::fs::File>)> {
-    // 1. Try creating a brand-new EVDI device (requires root / sysfs write).
-    //    evdi_add_device() can return 0 instead of -1 on permission-denied,
-    //    so we verify the returned index is actually EVDI before trusting it.
-    let new_idx = unsafe { ffi::evdi_add_device() };
-    if new_idx >= 0 && is_confirmed_evdi(new_idx) {
-        eprintln!("[wbeam-evdi] evdi_add_device created new device at index {new_idx}");
-        if let Some(lock) = try_evdi_lock(new_idx) {
-            return Ok((new_idx, Some(lock)));
-        }
-        eprintln!("[wbeam-evdi] WARNING: newly created EVDI {new_idx} already locked; scanning");
-    }
-    if new_idx >= 0 {
-        eprintln!(
-            "[wbeam-evdi] evdi_add_device returned {new_idx} but it is not a free EVDI device; ignoring"
-        );
-    }
-
-    // 2. Scan existing devices — skip non-EVDI, already-connected, and locked.
-    for idx in 0..16i32 {
-        if let Some(lock) = try_claim_evdi(idx) {
-            eprintln!("[wbeam-evdi] claimed free EVDI device at index {idx}");
-            return Ok((idx, Some(lock)));
+    // Only root may add one. The result is the number of bytes written.
+    if unsafe { ffi::evdi_add_device() } > 0 {
+        thread::sleep(UNPLUG_PAUSE);
+        if let Some(claimed) = claim_evdi(&[]) {
+            eprintln!("[wbeam-evdi] added and claimed EVDI device at index {}", claimed.0);
+            return Ok(claimed);
         }
     }
-
-    // 3. Last resort — try add_device once more (module may have been
-    //    loaded between first attempt and now).
-    let retry = unsafe { ffi::evdi_add_device() };
-    if retry >= 0 && is_confirmed_evdi(retry) {
-        eprintln!("[wbeam-evdi] evdi_add_device retry created device at index {retry}");
-        if let Some(lock) = try_evdi_lock(retry) {
-            return Ok((retry, Some(lock)));
-        }
-        eprintln!("[wbeam-evdi] WARNING: retry EVDI {retry} lock failed");
-    }
-
     Err(anyhow::anyhow!(
         "No free EVDI device found (all locked by other streamers or in use by compositor). \
          Ensure enough EVDI devices are available: \
@@ -807,56 +872,34 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
     let frame_size = width as usize * height as usize * BYTES_PER_PIXEL;
     let frame_duration_ns = 1_000_000_000u64 / fps as u64;
 
-    // ── 1. Find/open EVDI device ────────────────────────────────────────────
-    let (device_idx, evdi_lock) = find_evdi_device()?;
-    let handle = unsafe { ffi::evdi_open(device_idx) };
-    if handle.is_null() {
-        return Err(anyhow::anyhow!(
-            "Failed to open EVDI device {device_idx}. \
-             Check permissions (video group) and that evdi module is loaded."
-        ));
-    }
-    println!("[wbeam-evdi] Opened /dev/dri/card{device_idx}");
-
-    // ── 2. Connect with dynamic EDID — cursor events disabled ─────────────
-    let display = VirtualDisplay {
-        handle,
-        edid: generate_edid(width, height, fps as i32, cfg.display_id),
-        width,
-        height,
-        fps,
-    };
-    display.connect();
-    println!(
-        "[wbeam-evdi] Connected virtual display {}×{} @ {fps} fps",
-        width, height
-    );
-
-    // ── 3. Wait for mode negotiation ────────────────────────────────────────
-    // Give the compositor ~500 ms to process the new connector and set a mode.
-    let fd = unsafe { ffi::evdi_get_event_ready(handle) };
-    let mut ctx = ffi::EvdiEventContext {
-        dpms_handler: None,
-        mode_changed_handler: Some(on_mode_changed),
-        update_ready_handler: None,
-        crtc_state_handler: None,
-        cursor_set_handler: None,
-        cursor_move_handler: None,
-        ddcci_data_handler: None,
-        user_data: ptr::null_mut(),
-    };
-    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
-    while std::time::Instant::now() < deadline {
-        let mut pollfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let r = unsafe { libc::poll(&mut pollfd as *mut libc::pollfd, 1, 100) };
-        if r > 0 {
-            unsafe { ffi::evdi_handle_events(handle, &mut ctx) };
+    // ── 1. Plug the display into a device that the desktop uses ─────────────
+    let edid = generate_edid(width, height, fps as i32, cfg.display_id, cfg.dpi);
+    let mut refused = Vec::new();
+    let mut claimed = find_evdi_device()?;
+    let (display, evdi_lock) = loop {
+        let (device_idx, evdi_lock) = claimed;
+        let handle = unsafe { ffi::evdi_open(device_idx) };
+        if handle.is_null() {
+            return Err(anyhow::anyhow!(
+                "Failed to open EVDI device {device_idx}. \
+                 Check permissions (video group) and that evdi module is loaded."
+            ));
         }
-    }
+        println!("[wbeam-evdi] Opened /dev/dri/card{device_idx}");
+        let display = VirtualDisplay { handle, edid, width, height, fps };
+        display.connect();
+        println!("[wbeam-evdi] Connected virtual display {width}×{height} @ {fps} fps");
+        if display.is_taken_by_the_desktop(device_idx) {
+            break (display, evdi_lock);
+        }
+        refused.push(device_idx);
+        let Some(next) = claim_evdi(&refused) else {
+            break (display, evdi_lock);
+        };
+        eprintln!("[wbeam-evdi] the desktop does not use card{device_idx}; trying card{}", next.0);
+        display.close();
+        claimed = next;
+    };
 
     // ── 4. Build appsrc (EVDI thread pushes frames directly) ────────────────
     let appsrc_el = gst::ElementFactory::make("appsrc")
@@ -907,8 +950,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_device_that_the_desktop_cannot_take_is_avoided() {
+        assert_eq!(preferred(&[0, 2, 3], |_| true), Some(0));
+        assert_eq!(preferred(&[0, 2, 3], |idx| idx != 0), Some(2));
+        assert_eq!(preferred(&[0, 2, 3], |_| false), Some(0));
+        assert_eq!(preferred(&[], |_| true), None);
+    }
+
+    #[test]
     fn the_display_carries_the_name_that_touch_is_tied_to() {
-        let edid = generate_edid(1920, 1080, 60, 0x89ab_cdef);
+        let edid = generate_edid(1920, 1080, 60, 0x89ab_cdef, 96);
         let vendor = u16::from_be_bytes([edid[8], edid[9]]);
         let letter = |shift: u16| char::from(b'@' + ((vendor >> shift) & 0x1f) as u8);
         let vendor: String = [letter(10), letter(5), letter(0)].iter().collect();
@@ -919,6 +970,22 @@ mod tests {
             [vendor, product.trim().to_string(), format!("0x{serial:08x}")]
         );
         assert_eq!(edid.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+    }
+
+    #[test]
+    fn the_display_is_as_large_as_the_device() {
+        let sizes = |width, height, dpi| {
+            let edid = generate_edid(width, height, 60, 1, dpi);
+            let high = u32::from(edid[54 + 14]);
+            let mm = (
+                u32::from(edid[54 + 12]) | (high >> 4) << 8,
+                u32::from(edid[54 + 13]) | (high & 0x0f) << 8,
+            );
+            ((edid[21], edid[22]), mm)
+        };
+        assert_eq!(sizes(2304, 1440, 288), ((20, 12), (203, 127)));
+        assert_eq!(sizes(1920, 1080, 96), ((50, 28), (508, 285)));
+        assert_eq!(sizes(3840, 2160, 30), ((255, 182), (3251, 1828)));
     }
 
     #[test]

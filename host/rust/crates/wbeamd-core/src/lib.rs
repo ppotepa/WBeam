@@ -467,6 +467,49 @@ fn select_launch_size(
     chosen.to_string()
 }
 
+/// `size`, or the largest even size of the same shape that the device can play.
+fn playable_size(size: &str, limit: adb::DecoderLimit) -> String {
+    let parsed = size
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<u64>().ok()?, h.parse::<u64>().ok()?)));
+    let Some((width, height)) = parsed.filter(|(w, h)| *w > 0 && *h > 0) else {
+        return size.to_string();
+    };
+    let (mut max_width, mut max_height) = (u64::from(limit.width), u64::from(limit.height));
+    if limit.turns && (height > width) != (max_height > max_width) {
+        std::mem::swap(&mut max_width, &mut max_height);
+    }
+    let enough_blocks = |width: u64, height: u64| {
+        let (block_width, block_height) = (u64::from(limit.block.0), u64::from(limit.block.1));
+        width.div_ceil(block_width) * height.div_ceil(block_height) <= limit.blocks
+    };
+    if width <= max_width && height <= max_height && enough_blocks(width, height) {
+        return size.to_string();
+    }
+    let widest = width.min(max_width).min(max_height * width / height) & !1;
+    (2..=widest)
+        .rev()
+        .step_by(2)
+        .map(|fitted| (fitted, (fitted * height / width) & !1))
+        .take_while(|(_, height)| *height > 0)
+        .find(|(width, height)| enough_blocks(*width, *height))
+        .map_or_else(|| size.to_string(), |(width, height)| format!("{width}x{height}"))
+}
+
+/// Pixels of the picture per inch, once it fills the device's screen. Android's
+/// own density, so the desktop draws things about as large as apps do.
+fn picture_dpi(size: &str, screen: &adb::DeviceScreen) -> Option<u32> {
+    let sides = |size: &str| {
+        let (a, b) = size.split_once('x')?;
+        let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+        (a > 0.0 && b > 0.0).then(|| (a.max(b), a.min(b)))
+    };
+    let ((width, height), (screen_width, screen_height)) = (sides(size)?, sides(&screen.size)?);
+    let enlarged = (screen_width / width).min(screen_height / height);
+    // The range that the streamer takes.
+    Some((f64::from(screen.dpi?) / enlarged).round().clamp(30.0, 2_000.0) as u32)
+}
+
 /// How a session is launched, beyond `ActiveConfig`. Every restart of the
 /// session reuses it; only /start changes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1780,36 +1823,51 @@ impl DaemonCore {
         cfg: &ActiveConfig,
         launch: &LaunchRequest,
         capture_backend: &str,
-    ) -> String {
+    ) -> (String, Option<u32>) {
         let virtual_mode = launch.mode().is_virtual();
-        let mut detected = None;
-        if virtual_mode && launch.explicit_size.is_none() {
-            detected = adb::device_resolution(self.target_serial.as_deref()).await;
-            if detected.is_none() {
-                warn!(
-                    serial = self.target_serial.as_deref().unwrap_or("auto"),
-                    configured = %cfg.size,
-                    "virtual mode: could not detect target device resolution; using configured size"
-                );
-            }
+        let serial = self.target_serial.as_deref();
+        let (screen, limit) = tokio::join!(
+            async {
+                if virtual_mode {
+                    adb::device_screen(serial).await
+                } else {
+                    None
+                }
+            },
+            adb::decoder_limit(serial, &cfg.encoder),
+        );
+        let detected = screen.as_ref().map(|screen| screen.size.as_str());
+        if virtual_mode && launch.explicit_size.is_none() && detected.is_none() {
+            warn!(
+                serial = serial.unwrap_or("auto"),
+                configured = %cfg.size,
+                "virtual mode: could not detect target device resolution; using configured size"
+            );
         }
         let size = select_launch_size(
             &cfg.size,
             launch.explicit_size.as_deref(),
-            detected.as_deref(),
+            detected,
             virtual_mode,
             launch.is_landscape_only(capture_backend),
         );
+        let wanted = size;
+        let size = limit.map_or_else(|| wanted.clone(), |limit| playable_size(&wanted, limit));
+        if size != wanted {
+            info!(serial = serial.unwrap_or("auto"), %wanted, launch = %size, ?limit,
+                "the device cannot play the wanted size");
+        }
         if size != cfg.size {
             info!(
                 serial = self.target_serial.as_deref().unwrap_or("auto"),
                 configured = %cfg.size,
-                detected = detected.as_deref().unwrap_or("-"),
+                detected = detected.unwrap_or("-"),
                 launch = %size,
                 "stream size differs from the configured size"
             );
         }
-        size
+        let dpi = screen.and_then(|screen| picture_dpi(&size, &screen));
+        (size, dpi)
     }
 
     async fn touch_reverse_refresh(&self) {
@@ -2162,6 +2220,7 @@ impl DaemonCore {
         rust_streamer_bin: PathBuf,
         cfg: &ActiveConfig,
         launch_size: &str,
+        dpi: Option<u32>,
         benchmark_mode: bool,
         capture_backend: &str,
         wayland_virtual_source: bool,
@@ -2204,6 +2263,9 @@ impl DaemonCore {
             .arg("/tmp/wbeam-frames")
             .arg("--debug-fps")
             .arg(cfg.debug_fps.to_string());
+        if let Some(dpi) = dpi {
+            cmd.arg("--dpi").arg(dpi.to_string());
+        }
         if benchmark_mode {
             cmd.arg("--benchmark-game");
         }
@@ -2371,7 +2433,7 @@ impl DaemonCore {
         // client timeout is short (~1.5s) and reverse may fail/lag on tethered links.
         self.spawn_reverse_refresh();
 
-        let launch_size = tokio::select! {
+        let (launch_size, dpi) = tokio::select! {
             biased;
             _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
             size = self.resolve_launch_size(&cfg, &launch, &capture_backend) => size,
@@ -2439,6 +2501,7 @@ impl DaemonCore {
             rust_streamer_bin,
             &cfg,
             &launch_size,
+            dpi,
             benchmark_mode,
             &capture_backend,
             wayland_virtual_source,

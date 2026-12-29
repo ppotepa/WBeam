@@ -50,7 +50,7 @@ public final class LocalVideoState {
         return shownBefore;
     }
 
-    /** Name of the codec this device cannot play, or null. */
+    /** The codec or the picture size that this device cannot play, or null. */
     public String getUnsupportedCodec() {
         return unsupportedCodec;
     }
