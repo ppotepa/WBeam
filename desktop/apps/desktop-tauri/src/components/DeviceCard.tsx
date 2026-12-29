@@ -69,10 +69,10 @@ export function DeviceCard(props: {
         </button>
       </div>
 
-      <div class={`device-state tone-${props.view.tone}`} role="status">
+      <div class={`device-state tone-${props.view.tone}`}>
         <StateIcon tone={props.view.tone} />
         <div>
-          <strong>{props.view.title}</strong>
+          <strong role="status">{props.view.title}</strong>
           <Show when={props.view.detail}><p>{safeUiText(props.view.detail)}</p></Show>
         </div>
       </div>

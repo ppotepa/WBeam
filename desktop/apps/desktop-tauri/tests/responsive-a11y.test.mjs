@@ -53,3 +53,8 @@ test("the touch hint names the control that is really used", () => {
   assert.match(app, /if \(touch && extendBackend === "evdi"\) hints\.push\("Touching the device controls this computer\."\);\s+else if \(touch && canMirror\(\)\) hints\.push\("When you mirror, touching the device controls this computer\."\);/);
 });
 
+test("only the state title announces itself, not the figures that change every second", () => {
+  const card = read("../src/components/DeviceCard.tsx");
+  assert.match(card, /<strong role="status">\{props\.view\.title\}<\/strong>/);
+  assert.equal((card.match(/role="status"/g) || []).length, 1);
+});
