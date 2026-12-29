@@ -258,12 +258,16 @@ evdi_log="$tmp/evdi-steps.log"
   mkdir -p "$tmp/read-only-package" "$tmp/checkout"
   chmod 555 "$tmp/read-only-package"
   eval "$(shell_function wbeam print_control_unreachable_diagnostics)"
-  ROOT_DIR="$tmp/read-only-package"
-  print_control_unreachable_diagnostics > "$tmp/diag-package.out" 2>&1
+  # Root writes into a 555 directory anyway, so the package half runs only when
+  # the directory is really unwritable for this user (CI runs as root).
+  if [[ ! -w "$tmp/read-only-package" ]]; then
+    ROOT_DIR="$tmp/read-only-package"
+    print_control_unreachable_diagnostics > "$tmp/diag-package.out" 2>&1
+    grep -Fq "Diagnostics saved to: $tmp/diag-state/wbeam/logs/wbeam-daemon-status.log" "$tmp/diag-package.out"
+    grep -Fq 'control API unreachable on 127.0.0.1:5001' "$tmp/diag-state/wbeam/logs/wbeam-daemon-status.log"
+    [[ ! -e "$tmp/read-only-package/.logs" ]]
+  fi
   chmod 755 "$tmp/read-only-package"
-  grep -Fq "Diagnostics saved to: $tmp/diag-state/wbeam/logs/wbeam-daemon-status.log" "$tmp/diag-package.out"
-  grep -Fq 'control API unreachable on 127.0.0.1:5001' "$tmp/diag-state/wbeam/logs/wbeam-daemon-status.log"
-  [[ ! -e "$tmp/read-only-package/.logs" ]]
   ROOT_DIR="$tmp/checkout"
   print_control_unreachable_diagnostics > "$tmp/diag-checkout.out" 2>&1
   grep -Fq "Diagnostics saved to: $tmp/checkout/.logs/wbeam-daemon-status.log" "$tmp/diag-checkout.out"

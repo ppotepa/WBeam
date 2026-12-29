@@ -21,7 +21,8 @@ export PATH="$tmp/bin:$PATH" WBEAM_OS_RELEASE_FILE="$tmp/os-release" WBEAM_TEST_
 # the RPM requires, PipeWire's GStreamer source and polkit for pkexec.
 bash "$ROOT_DIR/scripts/fedora-setup.sh" --dry-run --yes --no-android-sdk > "$tmp/base.out"
 for package in gstreamer1-plugins-base gstreamer1-plugins-bad-free pipewire-gstreamer polkit; do
-  grep -Eq "DRY-RUN: sudo dnf install -y .* $package( |\$)" "$tmp/base.out"
+  # As root there is no sudo in front of dnf, so both forms are accepted.
+  grep -Eq "DRY-RUN: (sudo )?dnf install -y .* $package( |\$)" "$tmp/base.out"
 done
 echo '[fedora-setup][PASS] base dry run lists the runtime GStreamer, PipeWire and polkit packages'
 
@@ -31,7 +32,7 @@ nobody_uid="$(getent passwd nobody | cut -d: -f3)"
 bash "$ROOT_DIR/scripts/fedora-setup.sh" --help | grep -Fq -- '--evdi-only'
 env -u SUDO_USER PKEXEC_UID="$nobody_uid" \
   bash "$ROOT_DIR/scripts/fedora-setup.sh" --dry-run --yes --evdi-only > "$tmp/evdi-only.out"
-grep -Fq 'DRY-RUN: sudo dnf install -y akmod-evdi' "$tmp/evdi-only.out"
+grep -Eq 'DRY-RUN: (sudo )?dnf install -y akmod-evdi' "$tmp/evdi-only.out"
 ! grep -Fq 'dnf install -y git' "$tmp/evdi-only.out"
 ! grep -Fq 'gstreamer1-devel' "$tmp/evdi-only.out"
 ! grep -Fq 'c-development' "$tmp/evdi-only.out"
