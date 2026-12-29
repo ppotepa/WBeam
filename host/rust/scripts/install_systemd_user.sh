@@ -42,11 +42,21 @@ USBREV
 chmod +x "$BIN_DIR/wbeam-usb-reverse.sh"
 
 UNIT_FILE="$UNIT_DIR/wbeamd-rust.service"
-sed \
-  -e "s|@ROOT@|$ROOT_DIR|g" \
-  -e "s|wbeam-usb-reverse.sh 5000 5001|wbeam-usb-reverse.sh $STREAM_PORT $CONTROL_PORT|g" \
+# systemd expands % specifiers in every value, and inside a quoted ExecStart word
+# also reads backslash escapes and $ variables. Escape the root for each place.
+systemd_percent() {
+  printf '%s' "$1" | sed -e 's/%/%%/g'
+}
+systemd_quoted() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/$$/g' -e 's/%/%%/g'
+}
+unit="$(<"$UNIT_TEMPLATE")"
+unit="${unit//@ROOT@/"$(systemd_percent "$ROOT_DIR")"}"
+unit="${unit//@ROOT_ARG@/"$(systemd_quoted "$ROOT_DIR")"}"
+printf '%s\n' "$unit" | sed \
+  -e "s|wbeam-usb-reverse.sh\" 5000 5001|wbeam-usb-reverse.sh\" $STREAM_PORT $CONTROL_PORT|g" \
   -e "s|--control-port 5001 --stream-port 5000|--control-port $CONTROL_PORT --stream-port $STREAM_PORT|g" \
-  "$UNIT_TEMPLATE" > "$UNIT_FILE"
+  > "$UNIT_FILE"
 
 echo "[wbeam] reloading user systemd and enabling service..."
 systemctl --user daemon-reload

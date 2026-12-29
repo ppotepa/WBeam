@@ -25,7 +25,7 @@ grep -Fq 'if let Some(path) = requested {' "$main"
 grep -Fq 'Set XDG_STATE_HOME or HOME to an absolute path, or pass --log-dir' "$main"
 grep -Fq 'fn installed_runtime_uses_xdg_state_not_read_only_package_root()' "$main"
 grep -Fq 'fn installed_runtime_without_writable_state_home_fails_clearly()' "$main"
-grep -Fq -- '--root @ROOT@' "$template"
+grep -Fq -- '--root "@ROOT_ARG@"' "$template"
 grep -Fq 'install -m 0644 "${DIST_DIR}/VERSION.txt" "$target/VERSION.txt"' "$package"
 if grep -Fq 'unwrap_or_else(|| root.join("host/rust/logs"))' "$main"; then
   echo "[daemon-log][FAIL] unconditional repo-relative log path returned" >&2
