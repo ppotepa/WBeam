@@ -52,6 +52,7 @@ Under [`app/src/main/java/com/wbeam/`](app/src/main/java/com/wbeam/):
 |---|---|
 | `stream/` | WBTP parsing, H.264/H.265 MediaCodec loops, PNG rendering, reconnects |
 | `api/` | Host HTTP client and status polling |
+| `input/` | Touches sent to the computer, cursor overlay, full-screen mode |
 | `telemetry/`, `hud/` | Metrics delivery and on-device presentation |
 | `startup/`, `ui/` | Connection screen, settings, lifecycle and activity coordinators |
 

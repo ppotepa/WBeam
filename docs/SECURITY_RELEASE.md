@@ -54,6 +54,52 @@ LAN mode adds no authentication, authorization or
 encryption; do not expose these ports to the internet or untrusted peers.
 Authenticated remote access requires protocol and client changes plus testing.
 
+## Touch
+
+A device that may send touches controls the computer, so touch has its own protection
+on top of the listeners:
+
+- For each start the panel makes a new random key. The app gets it with the command
+  that launches it; the streamer reads it from a file in `$XDG_RUNTIME_DIR` that only
+  this user can read. It is never part of the control API, which every app on the
+  device can reach. **Stop** in the panel removes the key; **Disconnect** on the device
+  ends the picture but keeps the key until the next start.
+- The app never sends the key. It signs every message for one connection and one place
+  in it, so another app that answers on our port can't learn the key or make up, change
+  or repeat a touch.
+  The format is in the [wire protocol](telemetry_schema.md#touch-messages).
+- The streamer offers touch only for the display that EVDI adds or for the one that you
+  chose to mirror, and only on loopback. Either way touch can reach the whole desktop, so
+  whoever holds the device can use the computer. The device's card in the panel says so.
+  The panel gives no key to devices older than Android 7 and none over `adb tcpip`,
+  which is not encrypted.
+- A second virtual device is a mouse. It brings the pointer to the display that you touch,
+  and presses the left or right button for the [gestures](../README.md#touch) that need
+  one. Only signed touches move it or press its buttons.
+- Touches are dropped while the desktop does not show the display, because it would
+  spread them over the others.
+- Fingers and buttons are released at once when the connection ends, and after one second
+  of silence.
+  Touch pauses while another user is active at the computer, as long as the access to
+  `/dev/uinput` comes from the rule below and not from a group or a wider file mode.
+
+What it does not protect against:
+
+- **The permission itself.** `/dev/uinput` is opened for the user who is logged in at
+  the computer, by a udev rule with the `uaccess` tag. Every program of that user can
+  then create input devices.
+- **Other people logged in to the same computer.** The adb server listens on loopback
+  without a password, so any local account can control the connected device, and with
+  touch on also the computer through it. Switch touch off on a computer that several
+  people use at the same time.
+- **An untrusted network.** With wireless debugging adb encrypts the connection, but the
+  computer does not check that the device is yours. Somebody in the same network can
+  pose as it when you press Start, receive the key and control the computer. Use a cable
+  or switch touch off there.
+- **A malicious app on the device** that takes over our port after the connection dropped.
+  It can show its own picture and pass real touches on, so a tap lands on something else
+  than what you see. It also sees where you tap. Pressing Start again ends this.
+
 ## Other boundaries
 
 - **Desktop WebView:** the main-window capability grants `core:default`.

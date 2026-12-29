@@ -46,6 +46,8 @@ rejects X11 capture and does not select it as an automatic fallback.
 | [`e2e/`](../e2e/README.md) | VM scenarios and acceptance automation |
 | [`docs/`](README.md) | Setup guides, contracts and release evidence requirements |
 
+### Runtime files
+
 Source runs write CLI/desktop logs under `logs/`, daemon logs under
 `host/rust/logs/`, and resolved configuration under `logs/effective-runtime/`.
 Installed-mode logs/snapshots default to

@@ -111,11 +111,10 @@ with the process; they are not globally unique. Existing files are appended.
   not observations of every pipeline stage.
 
 **Absolute E2E latency is unavailable in the current protocol.** WBTP provides
-an opaque sender PTS, not a clock synchronization exchange. Android maps plausible
-forward PTS deltas onto its own monotonic playback timeline, reanchoring resets,
-large discontinuities and out-of-range values. It never subtracts sender PTS from
-Unix wall time. Both relative GStreamer timestamps and older epoch-based senders
-can therefore play without creating epoch-sized latency or queue estimates.
+an opaque sender PTS, not a clock synchronization exchange. Android does not use it:
+it stamps each frame with its own arrival time. A frame is shown no earlier than its
+timestamp, so a timeline built from the sender's PTS keeps frames waiting whenever the
+first frame of the connection was an old one.
 
 The current client sends `e2e_latency_available=false`. The host clears E2E
 values from older clients without that flag and rejects negative, non-finite,
@@ -130,7 +129,7 @@ sample receives the existing capped 500 ms cost; missing telemetry cannot improv
 a candidate's score. Other observed metrics still distinguish candidates.
 
 Implementation references:
-[playback timestamp mapping](../android/app/src/main/java/com/wbeam/stream/StreamTimestampMapper.java),
+[frame timestamps](../android/app/src/main/java/com/wbeam/stream/ArrivalClock.java),
 [presentation samples](../android/app/src/main/java/com/wbeam/stream/PresentationMetrics.java),
 [framed decoder](../android/app/src/main/java/com/wbeam/stream/FramedVideoDecodeLoop.java),
 and [host aggregation](../host/rust/crates/wbeamd-core/src/lib.rs).
@@ -155,7 +154,7 @@ by **WBTP/1 frames with 22-byte headers**. All multi-byte integers are big-endia
 | 22 | 2 | Reserved, zero |
 
 Codec flags are `0x01` for H.265 and `0x02` for PNG; with neither codec bit set,
-the payload is H.264.
+the payload is H.264. `0x04` means that the host takes [touch messages](#touch-messages).
 Mode bits are `0x10` ultra, `0x20` stable and `0x30` quality. The current Android
 caller requires HELLO version 2; a retained v1 builder is not evidence that the
 current app accepts a v1 greeting.
@@ -178,3 +177,31 @@ identifiers. The shared
 optional CRC32 (`0x01`) and end-of-stream (`0x04`) flags. The production packetizer
 does not emit them, and Android reads the fixed 22-byte header; do not enable
 shared-tool CRC framing against the Android receiver without updating both ends.
+
+### Touch Messages
+
+The app may send these on the same connection when the HELLO has the flag `0x04`.
+
+| Offset | Bytes | Field |
+|---|---|---|
+| 0 | 1 | Type; `1` is touch, `2` is cancelled. The host skips other types |
+| 1 | 2 | Payload length `N` |
+| 3 | N | Payload |
+| 3 + N | 16 | Signature |
+
+The touch payload starts with the time in milliseconds on the clock of the device
+(`u32`, wraps), which the host needs to tell gestures apart. Then it lists every finger
+on the glass, at most ten, five bytes each: id (`u8`), then x and y (`u16`), where 0 is
+the left or top edge of the picture and 65535 the opposite one. An empty list means that
+no finger is down. The app repeats the list every 250 ms while a finger rests; the host
+lifts all fingers after one second without a message.
+
+A cancelled message has no payload. It means that the device took the fingers away, for
+example for a gesture of its own. The host lifts them so that they don't count as a click.
+
+The signature is the first 16 bytes of HMAC-SHA256. Its key is the 32 characters of
+`touch_key`; the data is the HELLO `session_id`, the number of the message in this
+connection starting at zero (both `u64`), and the message without the signature. One
+wrong signature ends touch for the connection, not the picture. See
+[`input/wire.rs`](../host/rust/crates/wbeamd-streamer/src/input/wire.rs) and
+[`TouchMessages.java`](../android/app/src/main/java/com/wbeam/input/TouchMessages.java).

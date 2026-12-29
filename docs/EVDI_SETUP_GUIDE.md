@@ -41,6 +41,8 @@ persistent module loading. Its package coverage is still limited; use
 distro-specific instructions and the runtime probe to verify readiness. See
 [EVDI tools](../scripts/EVDI_TOOLS_README.md).
 
+Touch needs one more permission, which none of these installers grants on its own. See [Touch](../README.md#touch).
+
 ## Build requirements and runtime requirements
 
 | Layer | Required evidence |

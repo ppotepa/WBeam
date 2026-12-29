@@ -76,6 +76,44 @@ device shows:
 
 Size, quality and the way of extending are in **Options** on the device's card.
 
+### Touch
+
+You can use the computer with your fingers:
+
+| On the device | On the computer |
+| --- | --- |
+| Tap, or tap twice | Click, double click |
+| Slide | Scroll. On a title bar: move the window |
+| Tap, then press again and drag | Drag with the left mouse button: select text or files, move things |
+| Tap with two fingers | Click with the right mouse button. In most programs you can also hold one finger |
+| Pinch | Zoom, in programs that can |
+
+A handle at the top edge of the device opens the bar with **Disconnect**.
+
+- The first tap of "tap, then press again" is a real click. To select a link or a file
+  name, begin next to it.
+- GNOME has gestures with three fingers. They don't work on a device that uses three
+  fingers for gestures of its own, as many do. Turn those off in the device's settings,
+  or tap **Activities** in the top bar.
+
+- To use the whole desktop from the device, choose **Mirror a screen**, or extend the
+  desktop with **Options > Make it the main screen**. The second one moves the top bar
+  and the app menu to the device while it is connected. A plain extended display only
+  shows the windows that you drag there.
+- To type, turn on **Settings > Touch > Show the on-screen keyboard**. This is GNOME's
+  own keyboard; it opens when you select a text field.
+- New windows open on the device, because a touch also brings the mouse pointer there.
+- If you keep a change in GNOME's display settings while the device is the main screen,
+  GNOME remembers that too. Change it back there.
+- It works on the GNOME desktop, on Android 7 or newer, over a cable or paired wireless
+  debugging. Extending with touch needs the EVDI driver.
+- It needs a permission once: **Settings > Touch > Allow touch**, or
+  `sudo ./waybeam deps touch install`. The permission belongs to your user account, so
+  afterwards every program that you run can imitate a keyboard and a mouse. Steam sets
+  the same one. `sudo ./waybeam deps touch remove` takes it back.
+- **Options** switches touch off for a device. Do that on Wi-Fi networks you do not
+  trust, or use a cable: see the [security notes](docs/SECURITY_RELEASE.md#touch).
+
 ## Capture paths
 
 | Path | When to use it | Requirements and limits |
@@ -84,8 +122,9 @@ Size, quality and the way of extending are in **Options** on the device's card.
 | **EVDI** (`evdi`) | Create and capture a virtual display | A compatible kernel module and `libevdi`, device permissions and an EVDI-enabled streamer. See the [setup guide](docs/EVDI_SETUP_GUIDE.md) and [compatibility matrix](docs/EVDI_COMPATIBILITY_MATRIX.md). |
 | **X11 — legacy** | Retained implementation and historical diagnostics | Remains in the repository. It is outside the current release UI, automatic selection and supported runtime paths. |
 
-With **Automatic** in Options, Extend desktop uses Wayland Portal where it can add
-a display, and EVDI otherwise. A successful
+With **Automatic** in Options, Extend desktop uses EVDI when it is ready and you want
+touch or the main screen, or when Wayland Portal can't add a display or does not answer.
+Otherwise it uses Wayland Portal. A successful
 dependency check does not prove that capture or Android decoding works; confirm
 an actual moving image on the device.
 
@@ -100,13 +139,13 @@ Run from the repository root:
 | Check daemon and device versions | `./waybeam host status` · `./waybeam version doctor` |
 | Inspect active streams | `./waybeam watch streaming --once` |
 | Check EVDI prerequisites | `./waybeam deps virtual check --json` |
+| Allow or forbid touch | `sudo ./waybeam deps touch install` · `sudo ./waybeam deps touch remove` |
 | Tune encoding profiles | `./waybeam host tuner` |
 | Show all CLI groups | `./waybeam help` |
 
-For a persistent daemon, use `systemctl --user status wbeam-daemon.service`
-and `journalctl --user -u wbeam-daemon.service`. `./waybeam host run` is a separate
-foreground mode. Configuration and log locations are in the
-[repository guide](docs/repo-structure.md).
+For a persistent daemon, use `systemctl --user status wbeam-daemon.service`.
+`./waybeam host run` is a separate foreground mode. Configuration and log locations are
+in the [repository guide](docs/repo-structure.md#runtime-files).
 
 ## Troubleshooting
 
@@ -114,6 +153,7 @@ foreground mode. Configuration and log locations are in the
 | --- | --- |
 | Device missing or unauthorized | Run `adb devices`; unlock the device and accept USB debugging. |
 | Connected, but no image | Check `./waybeam host status`, `./waybeam version doctor` and `./waybeam watch streaming --once`; confirm Portal consent or EVDI readiness. |
+| Touch does nothing | Look in **Settings > Touch** and in the device's **Options**. The reason is in the service's [log file](docs/repo-structure.md#runtime-files), on lines with `wbeam-input`, or, if the panel held touch back, in its `connect` log. |
 | EVDI does not start | Run `bash scripts/evdi-diagnose.sh --verbose`; follow the [EVDI guide](docs/EVDI_SETUP_GUIDE.md). |
 | Encoder or desktop dependencies missing | Follow the distribution prerequisites in the [installer guide](docs/INSTALLER_WIZARD.md) or [Fedora guide](docs/FEDORA_43_SETUP.md). |
 
