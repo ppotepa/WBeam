@@ -346,3 +346,31 @@ test("devices that still need permission are listed separately", async () => {
   assert.deepEqual(session.devices(), []);
   assert.deepEqual(session.unreadyDevices(), [{ serial: "R58M", state: "unauthorized" }]);
 });
+
+test("a stopped device shows its new state before its card is released", async () => {
+  let streamState = "STREAMING";
+  const list = () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState }], error: null });
+  const waiting = [];
+  let slow = false;
+  const session = createSessionManager(api({
+    getDevices: () => {
+      const seen = list();
+      return slow ? new Promise((resolve) => waiting.push(() => resolve(seen))) : Promise.resolve(seen);
+    },
+    disconnectDevice: async () => { streamState = "IDLE"; },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+
+  // A periodic read that began before Stop comes back after it.
+  slow = true;
+  const periodic = session.refreshSnapshot({ silent: true, forceDevices: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(waiting.length, 1);
+  slow = false;
+  await session.disconnectDevice(device);
+  assert.equal(session.devices()[0].streamState, "IDLE");
+  assert.deepEqual(session.deviceActionBusy(), []);
+  waiting[0]();
+  await periodic;
+  assert.equal(session.devices()[0].streamState, "IDLE");
+});

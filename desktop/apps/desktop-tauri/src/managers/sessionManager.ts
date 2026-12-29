@@ -69,6 +69,7 @@ export function createSessionManager(api: HostApiManager) {
   // A manual device action can fetch service/probe concurrently with an
   // earlier background poll. Only the newest response may update each state.
   let serviceStatusRequestId = 0;
+  let devicesRequestId = 0;
   let hostProbeRequestId = 0;
   let nextDevicesPollAt = 0;
   let devicesPollIntervalMs = 5000;
@@ -146,10 +147,13 @@ export function createSessionManager(api: HostApiManager) {
     if (!force && now < nextDevicesPollAt) {
       return false;
     }
+    const requestId = ++devicesRequestId;
     let changed = false;
     if (initial) setLoading(true);
     try {
       const response = await api.getDevices();
+      // A newer read began meanwhile, for example after Stop. It has the last word.
+      if (requestId !== devicesRequestId) return false;
       if (response.error) {
         // The daemon can report an ADB failure as an ordinary HTTP response
         // with devices: []. Do not treat that as a successful empty snapshot.
@@ -191,6 +195,7 @@ export function createSessionManager(api: HostApiManager) {
       }
       nextDevicesPollAt = Date.now() + devicesPollIntervalMs;
     } catch (err) {
+      if (requestId !== devicesRequestId) return false;
       // A transient ADB/API failure must not wipe a previously observed device
       // list or a user-action error. Keep the last successful snapshot marked stale.
       setDevicesRefreshError(`Device refresh failed: ${actionErrorMessage(err)}`);
@@ -321,7 +326,8 @@ export function createSessionManager(api: HostApiManager) {
     setError("");
     try {
       await work();
-      await Promise.all([loadServiceStatus(), loadHostProbe()]);
+      // Until the new state is here, the card would offer the button that was just used.
+      await Promise.all([loadServiceStatus(), loadHostProbe(), loadDevices(false, true)]);
       setUpdatedAt(new Date().toLocaleTimeString());
       return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
