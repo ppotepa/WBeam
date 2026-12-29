@@ -58,18 +58,22 @@ fn parse_outputs(json: &[u8]) -> Result<Vec<KscreenOutput>, String> {
             .and_then(|v| v.as_i64())
             .and_then(|v| i32::try_from(v).ok())
             .unwrap_or(0);
-        let width = item
-            .get("size")
-            .and_then(|v| v.get("width"))
-            .and_then(|v| v.as_i64())
-            .and_then(|v| i32::try_from(v).ok())
-            .unwrap_or(-1);
-        let height = item
-            .get("size")
-            .and_then(|v| v.get("height"))
-            .and_then(|v| v.as_i64())
-            .and_then(|v| i32::try_from(v).ok())
-            .unwrap_or(-1);
+        // `pos` counts in units of the desktop, `size` in pixels of the mode,
+        // which libkscreen has already turned for a rotated output.
+        let scale = item
+            .get("scale")
+            .and_then(Value::as_f64)
+            .filter(|scale| *scale > 0.0)
+            .unwrap_or(1.0);
+        let extent = |side: &str| {
+            item.get("size")
+                .and_then(|v| v.get(side))
+                .and_then(|v| v.as_i64())
+                .and_then(|v| i32::try_from(v).ok())
+                .map_or(-1, |pixels| (f64::from(pixels) / scale).round() as i32)
+        };
+        let width = extent("width");
+        let height = extent("height");
         let replication_source = item
             .get("replicationSource")
             .and_then(|v| v.as_i64())
@@ -355,7 +359,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::*;
 
@@ -439,6 +443,28 @@ fi
             let applied = std::fs::read_to_string(self.dir.join("applied")).unwrap_or_default();
             std::fs::remove_dir_all(&self.dir).unwrap();
             (new, applied.lines().map(str::to_string).collect())
+        }
+    }
+
+    #[test]
+    fn a_scaled_display_takes_up_its_scaled_size() {
+        // A 2560x1600 panel at 160 % ends at 1600, where the new display is.
+        for (scale, edge) in [(json!(1.6), 1600), (json!(1.5), 1707), (json!(0), 2560)] {
+            let output = |id: i64, name: &str, x: i32, scale: &Value| {
+                json!({
+                    "id": id, "name": name, "enabled": true, "connected": true,
+                    "priority": id, "replicationSource": 0, "scale": scale,
+                    "pos": {"x": x, "y": 0}, "size": {"width": 2560, "height": 1600},
+                })
+            };
+            let listing = json!({"outputs": [
+                output(1, "eDP-1", 0, &scale),
+                output(2, "DVI-I-1", edge, &json!(1)),
+            ]});
+            let outputs = parse_outputs(listing.to_string().as_bytes()).unwrap();
+            assert_eq!((outputs[0].width, outputs[0].height > 0), (edge, true), "{scale}");
+            assert!(!covers_another(&outputs, "DVI-I-1"), "{scale}");
+            assert!(build_virtual_extend_commands(&outputs, None).is_empty(), "{scale}");
         }
     }
 
