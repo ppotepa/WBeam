@@ -248,4 +248,21 @@ evdi_log="$tmp/evdi-steps.log"
   grep -Fq 'WARN' "$tmp/evdi-udev-fail.out"
   grep -Fq 'modprobe evdi initial_device_count=4' "$evdi_log"
 )
-echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load'
+# Diagnostics of an installed package: the package directory is read-only for
+# its user, so they go to the user's state directory; a checkout keeps .logs.
+(
+  export HOME="$tmp/diag-home" XDG_STATE_HOME="$tmp/diag-state" CONTROL_PORT=5001
+  mkdir -p "$tmp/read-only-package" "$tmp/checkout"
+  chmod 555 "$tmp/read-only-package"
+  eval "$(shell_function wbeam print_control_unreachable_diagnostics)"
+  ROOT_DIR="$tmp/read-only-package"
+  print_control_unreachable_diagnostics > "$tmp/diag-package.out" 2>&1
+  chmod 755 "$tmp/read-only-package"
+  grep -Fq "Diagnostics saved to: $tmp/diag-state/wbeam/logs/wbeam-daemon-status.log" "$tmp/diag-package.out"
+  grep -Fq 'control API unreachable on 127.0.0.1:5001' "$tmp/diag-state/wbeam/logs/wbeam-daemon-status.log"
+  [[ ! -e "$tmp/read-only-package/.logs" ]]
+  ROOT_DIR="$tmp/checkout"
+  print_control_unreachable_diagnostics > "$tmp/diag-checkout.out" 2>&1
+  grep -Fq "Diagnostics saved to: $tmp/checkout/.logs/wbeam-daemon-status.log" "$tmp/diag-checkout.out"
+)
+echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load, diagnostics location'

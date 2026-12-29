@@ -1011,7 +1011,13 @@ print_control_unreachable_diagnostics() {
   local lines ts diag_dir diag_file
   lines="${WBEAM_DAEMON_LOG_LINES:-40}"
   ts="$(date '+%Y-%m-%d %H:%M:%S %z')"
-  diag_dir="$ROOT_DIR/.logs"
+  # An installed package's directory is read-only for its user: keep the record
+  # in the user's state directory, as the daemon does.
+  if [[ -w "$ROOT_DIR" ]]; then
+    diag_dir="$ROOT_DIR/.logs"
+  else
+    diag_dir="${XDG_STATE_HOME:-$HOME/.local/state}/wbeam/logs"
+  fi
   diag_file="$diag_dir/wbeam-daemon-status.log"
 
   echo "Control API not reachable on 127.0.0.1:${CONTROL_PORT}"
