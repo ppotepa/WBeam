@@ -1547,7 +1547,9 @@ android_ensure_sdk() {
 
   if sdkmanager="$(android_sdkmanager_path "$sdk_root")"; then
     echo "[android] Installing missing Android SDK components into $sdk_root: ${missing[*]}" >&2
-    yes | "$sdkmanager" --sdk_root="$sdk_root" "${missing[@]}"
+    # `yes` always ends with an error, because sdkmanager stops reading. Only
+    # the result of sdkmanager counts.
+    (set +o pipefail; yes | "$sdkmanager" --sdk_root="$sdk_root" "${missing[@]}")
     android_write_local_properties "$sdk_root"
     return 0
   fi
@@ -1581,14 +1583,15 @@ android_select_java_home() {
   done
 
   if command -v java >/dev/null 2>&1; then
-    version="$(java -version 2>&1 | awk -F '[ ".]' '/version/ {print $2; exit}')"
+    version="$(java -version 2>&1 | awk -F '"' '/version/ {split($2, part, "."); print part[1]; exit}')"
     if [[ "$version" =~ ^[0-9]+$ ]] && (( version >= 17 && version <= 21 )); then
       return 1
     fi
     echo "[android] ERROR: Gradle is using unsupported Java $(java -version 2>&1 | head -n 1)." >&2
-    echo "[android] Install Java 21 and retry:" >&2
-    echo "[android]   sudo dnf install -y java-21-openjdk-devel" >&2
-    echo "[android] or set WBEAM_ANDROID_JAVA_HOME=/usr/lib/jvm/java-21-openjdk" >&2
+    echo "[android] Install Java 17 or 21 and retry:" >&2
+    echo "[android]   Fedora:         sudo dnf install -y java-21-openjdk-devel" >&2
+    echo "[android]   Debian, Ubuntu: sudo apt install openjdk-17-jdk" >&2
+    echo "[android] or set WBEAM_ANDROID_JAVA_HOME to the directory of such a Java." >&2
     exit 1
   fi
   return 1

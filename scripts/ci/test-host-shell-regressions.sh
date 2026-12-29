@@ -298,4 +298,39 @@ evdi_log="$tmp/evdi-steps.log"
     systemd-analyze verify "$tmp/wizard-verify/wbeam-wizard-test.service" > "$tmp/wizard-verify.out" 2>&1
   fi
 )
+# The first Android build has only the command-line tools. sdkmanager stops reading
+# the answers early, which must not end the build. Its own failure must.
+sdk="$tmp/sdk"; manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+mkdir -p "$(dirname "$manager")" "$runtime/android"
+cat > "$manager" <<'MOCK'
+#!/bin/sh
+read -r answer
+[ "${WBEAM_TEST_SDK_FAILURE:-0}" = 0 ] || exit 4
+mkdir -p "${1#--sdk_root=}/platform-tools"
+MOCK
+printf '#!/bin/sh\necho gradle >> "$WBEAM_TEST_GRADLE_LOG"\n' > "$runtime/android/gradlew"
+chmod +x "$manager"
+export WBEAM_TEST_GRADLE_LOG="$tmp/gradle.log"
+android_build() { ANDROID_HOME="$sdk" WBEAM_ANDROID_JAVA_HOME="$tmp" "$runtime/wbeam" android build > "$tmp/android.log" 2>&1; }
+android_build || { echo '[host-shell-regressions][FAIL] the first Android build stops after the SDK packages' >&2; tail -5 "$tmp/android.log" >&2; exit 1; }
+[[ -s "$WBEAM_TEST_GRADLE_LOG" ]]
+rm "$WBEAM_TEST_GRADLE_LOG"
+if WBEAM_TEST_SDK_FAILURE=1 android_build; then echo '[host-shell-regressions][FAIL] a failed SDK download is ignored' >&2; exit 1; fi
+[[ ! -e "$WBEAM_TEST_GRADLE_LOG" ]]
+
+# Java from PATH, as on Debian and Ubuntu: 17 to 21 are accepted, others are not.
+(
+  source <(awk '/^android_select_java_home\(\)/,/^}/' "$ROOT_DIR/wbeam" | sed 's#/usr/lib/jvm/#/nonexistent/#')
+  unset WBEAM_ANDROID_JAVA_HOME
+  java() { printf 'openjdk version "%s" 2026-11-17\nOpenJDK Runtime Environment\n' "$version_text" >&2; }
+  for version_text in 17.0.21.1 21.0.5 21; do
+    result="$(android_select_java_home 2>&1)" || true
+    [[ -z "$result" ]] || { echo "[host-shell-regressions][FAIL] Java $version_text is refused: $result" >&2; exit 1; }
+  done
+  for version_text in 1.8.0_402 11.0.25 25.0.1; do
+    result="$(android_select_java_home 2>&1)" || true
+    [[ "$result" == *'unsupported Java'* ]] || { echo "[host-shell-regressions][FAIL] Java $version_text is accepted" >&2; exit 1; }
+  done
+)
+
 echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load, diagnostics location'
