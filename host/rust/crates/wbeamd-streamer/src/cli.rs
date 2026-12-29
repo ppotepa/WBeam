@@ -246,11 +246,11 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         .saturating_mul(fps as u64)
         .saturating_add(defaults.fps as u64 - 1)
         / defaults.fps as u64)
-        .clamp(4_000, 300_000) as u32;
+        .clamp(1_000, 300_000) as u32;
     let bitrate_kbps = args
         .bitrate_kbps
         .unwrap_or(default_scaled_bitrate)
-        .clamp(4_000, 300_000);
+        .clamp(1_000, 300_000);
     let (w, h) = size
         .to_lowercase()
         .split_once('x')
@@ -302,4 +302,29 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
             .unwrap_or(1),
         dpi: args.dpi.unwrap_or(96),
     })
+}
+
+#[cfg(test)]
+mod bitrate_tests {
+    use super::*;
+
+    fn bitrate(args: &[&str]) -> u32 {
+        // Named, so that no desktop session has to be there.
+        let base = ["wbeamd-streamer", "--capture-backend", "evdi"];
+        let args = Args::parse_from(base.iter().chain(args));
+        resolve_profile(&args).unwrap().bitrate_kbps
+    }
+
+    #[test]
+    fn a_chosen_bitrate_down_to_one_megabit_is_kept() {
+        assert_eq!(bitrate(&["--bitrate-kbps", "2000"]), 2_000);
+        assert_eq!(bitrate(&["--bitrate-kbps", "500"]), 1_000);
+    }
+
+    #[test]
+    fn the_automatic_bitrate_follows_the_frame_rate() {
+        for (fps, expected) in [("24", 4_000), ("30", 5_000), ("60", 10_000), ("120", 20_000)] {
+            assert_eq!(bitrate(&["--fps", fps]), expected, "{fps} fps");
+        }
+    }
 }

@@ -528,7 +528,7 @@ pub fn validate_config_with_presets(
     // x265enc rejects values above ~100 Mbps on many hosts; keep config
     // within backend-safe limits to avoid runtime panics on stream start.
     let bitrate_max = bitrate_cap_for_encoder(&cfg.encoder);
-    cfg.bitrate_kbps = cfg.bitrate_kbps.clamp(4_000, bitrate_max);
+    cfg.bitrate_kbps = cfg.bitrate_kbps.clamp(1_000, bitrate_max);
     cfg.debug_fps = cfg.debug_fps.clamp(0, 10);
 
     apply_rawpng_limits(&mut cfg, w, h);
@@ -771,6 +771,19 @@ mod tests {
         };
         let cfg = validate_config(patch, &current).expect("valid config");
         assert_eq!(cfg.bitrate_kbps, 250_000);
+    }
+
+    #[test]
+    fn validate_config_allows_a_bitrate_down_to_one_megabit() {
+        for (asked, expected) in [(2_000, 2_000), (1_000, 1_000), (500, 1_000)] {
+            let patch = ConfigPatch {
+                bitrate_kbps: Some(asked),
+                ..Default::default()
+            };
+            let current = base_config("h264", 10_000);
+            let cfg = validate_config(patch, &current).expect("valid config");
+            assert_eq!(cfg.bitrate_kbps, expected, "asked for {asked}");
+        }
     }
 
     #[test]
