@@ -35,6 +35,8 @@ export type UnreadyDevice = { serial: string; state: string };
 export type StreamStats = {
   state: string;
   presentFps: number;
+  // Whether the app on the device is connected to the stream.
+  clientConnected: boolean;
   clientReporting: boolean;
   framesSent: number;
   bitrateKbps: number;

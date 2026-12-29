@@ -10,6 +10,7 @@ use crate::device_name::device_of;
 pub(crate) struct StreamStats {
     state: String,
     present_fps: f64,
+    client_connected: bool,
     client_reporting: bool,
     frames_sent: u64,
     bitrate_kbps: u64,
@@ -50,6 +51,7 @@ fn parse_stats(json: &Value, serial: &str) -> Option<StreamStats> {
     Some(StreamStats {
         state: text(json, "/state"),
         present_fps: number(json, "/metrics/kpi/present_fps"),
+        client_connected: json.pointer("/metrics/client_connected").and_then(Value::as_bool).unwrap_or(true),
         client_reporting: json.pointer("/metrics/latest_client_metrics").is_some_and(|v| !v.is_null()),
         frames_sent: count(json, "/metrics/transport_runtime/seq"),
         bitrate_kbps: count(json, "/metrics/bitrate_actual_bps") / 1000,
@@ -96,7 +98,7 @@ mod tests {
             "metrics": {
                 "bitrate_actual_bps": 14_200_000u64, "bitrate_estimated": false, "stream_uptime_sec": 12,
                 "kpi": { "present_fps": 59.5, "e2e_latency_available": false, "e2e_latency_ms_p50": 0.0 },
-                "latest_client_metrics": { "present_fps": 59.5 },
+                "client_connected": true, "latest_client_metrics": { "present_fps": 59.5 },
                 "transport_runtime": { "seq": 700 }
             }
         })
@@ -108,7 +110,7 @@ mod tests {
         assert_eq!(stats.size, "2560x1600");
         assert_eq!(stats.bitrate_kbps, 14_200);
         assert_eq!(stats.frames_sent, 700);
-        assert!(stats.client_reporting);
+        assert!(stats.client_connected && stats.client_reporting);
         // Not measured is not zero.
         assert_eq!(stats.latency_ms, None);
     }
@@ -130,6 +132,10 @@ mod tests {
         json["metrics"] = json!({ "latest_client_metrics": null });
         let stats = parse_stats(&json, "tablet").unwrap();
         assert!(!stats.client_reporting);
+        // An older service does not say it. That is no reason to blame the device.
+        assert!(stats.client_connected);
+        json["metrics"]["client_connected"] = json!(false);
+        assert!(!parse_stats(&json, "tablet").unwrap().client_connected);
         assert_eq!((stats.frames_sent, stats.uptime_sec), (0, 0));
     }
 }

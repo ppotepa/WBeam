@@ -347,6 +347,9 @@ pub struct MetricsSnapshot {
     pub queue_limits: QueueLimits,
     pub e2e_schema: E2eTelemetrySchema,
     pub kpi: KpiSnapshot,
+    /// Whether a device is connected to the stream.
+    #[serde(default)]
+    pub client_connected: bool,
     pub latest_client_metrics: Option<ClientMetricsRequest>,
     pub adaptive_level: u8,
     pub adaptive_events: u64,

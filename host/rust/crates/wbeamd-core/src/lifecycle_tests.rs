@@ -933,10 +933,12 @@ async fn a_client_that_left_takes_its_numbers_with_it() {
         ..Default::default()
     };
     session.core.ingest_client_metrics(report).await.unwrap();
-    assert_eq!(session.core.metrics().await.metrics.kpi.present_fps, 60.0);
+    let metrics = session.core.metrics().await.metrics;
+    assert_eq!((metrics.kpi.present_fps, metrics.client_connected), (60.0, true));
 
     session.event("client_disconnected").await;
     let metrics = session.core.metrics().await.metrics;
+    assert!(!metrics.client_connected);
     assert!(metrics.latest_client_metrics.is_none());
     assert_eq!(metrics.kpi.present_fps, 0.0);
     session.core.stop().await.unwrap();

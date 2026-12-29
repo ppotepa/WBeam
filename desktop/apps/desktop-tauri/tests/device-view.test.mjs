@@ -54,9 +54,14 @@ test("a stream without frames is not called working", () => {
   const noFrames = view({ stats: stats({ ...silent, uptimeSec: 14 }) }, live);
   assert.equal(noFrames.stage, "no-picture");
   assert.match(noFrames.detail, /Display settings/);
-  const noClient = view({ stats: stats({ clientReporting: false }) }, live);
-  assert.equal(noClient.stage, "no-picture");
-  assert.equal(noClient.detail, "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.");
+  // Not connected at all, as on a locked tablet, or connected and silent.
+  const locked = { ...silent, uptimeSec: 14, clientConnected: false };
+  for (const numbers of [locked, { clientReporting: false }]) {
+    const noClient = view({ stats: stats(numbers) }, live);
+    assert.equal(noClient.stage, "no-picture");
+    assert.equal(noClient.title, "The device is not showing the picture");
+    assert.equal(noClient.detail, "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.");
+  }
 });
 
 test("a start without a picture says what to check", () => {

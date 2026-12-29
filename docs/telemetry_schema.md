@@ -71,6 +71,7 @@ sampling rate.
 | `host_name`, `uptime`, `last_error` | Host name, integer uptime seconds and error string (empty when clear) |
 | `target_serial`, `stream_port`, `control_port` | Session routing; `target_serial` is optional |
 | `metrics.kpi` | FPS, nullable observed `frametime_ms_p95`, decode/render durations, E2E values and `e2e_latency_available` |
+| `metrics.client_connected` | Whether a device is connected to the stream |
 | `metrics.latest_client_metrics` | Most recent accepted client payload, or `null` |
 | `metrics.frame_in`, `metrics.frame_out`, `metrics.frame_counts_estimated` | Frame-total estimates derived from rates and uptime; the flag identifies estimates |
 | `metrics.bitrate_actual_bps`, `metrics.bitrate_estimated` | Client/streamer observed bitrate, or a configured target marked as estimated |

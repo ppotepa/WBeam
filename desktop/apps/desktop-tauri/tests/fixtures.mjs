@@ -12,7 +12,7 @@ export const probe = (captureMode = "wayland_portal", availableBackends = ["wayl
 });
 
 export const stats = (over = {}) => ({
-  state: "STREAMING", presentFps: 59.6, clientReporting: true, framesSent: 900, bitrateKbps: 14200,
+  state: "STREAMING", presentFps: 59.6, clientConnected: true, clientReporting: true, framesSent: 900, bitrateKbps: 14200,
   bitrateEstimated: false, latencyMs: null, size: "2560x1600", encoder: "h264", backend: "evdi",
   uptimeSec: 60, lastError: "", ...over,
 });

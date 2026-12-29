@@ -62,7 +62,8 @@ function liveView(stats: StreamStats | null | undefined, use: SessionUse | null 
   if (!stats || (stats.uptimeSec < FIRST_PICTURE_GRACE_SEC && !stats.clientReporting)) {
     return { stage: "live", tone: "ok", title: "Connected", detail: "Waiting for the first picture." };
   }
-  if (stats.framesSent === 0 && !(stats.presentFps > 0)) {
+  // Frames are only counted for a connected device.
+  if (stats.clientConnected !== false && stats.framesSent === 0 && !(stats.presentFps > 0)) {
     return {
       stage: "no-picture",
       tone: "warn",

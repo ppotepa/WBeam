@@ -1187,6 +1187,7 @@ impl DaemonCore {
         };
 
         metrics.stream_uptime_sec = stream_uptime;
+        metrics.client_connected = inner.client_connected;
         metrics.kpi.target_fps = inner.active_config.fps;
         metrics.adaptive_level = inner.adaptation_level;
 
