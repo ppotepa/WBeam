@@ -185,12 +185,16 @@ connection or changing bind settings.
    ```bash
    sudo rm -f /etc/modules-load.d/wbeam-evdi.conf /etc/modprobe.d/wbeam-evdi.conf \
      /etc/udev/rules.d/70-wbeam-evdi.rules \
-     /etc/modules-load.d/wbeam-touch.conf /etc/udev/rules.d/70-wbeam-touch.rules
+     /etc/modules-load.d/wbeam-touch.conf /etc/udev/rules.d/70-wbeam-touch.rules \
+     /etc/ld.so.conf.d/displaylink-evdi.conf
    sudo udevadm control --reload-rules
+   sudo ldconfig
    ```
 
-   `sudo wbeam deps touch remove` removes the two touch files on its own. The EVDI
-   module stays loaded until the next restart. Packages that the installer added, such
+   The last file exists only on Fedora, and only when setup found the DisplayLink
+   `libevdi.so` in `/usr/libexec/displaylink` and the linker did not already know
+   `libevdi`. The `rm` is harmless when the file is absent. The EVDI module stays
+   loaded until the next restart. Packages that the installer added, such
    as `evdi-dkms`, stay installed; remove them with your package manager if you no
    longer need them.
 
