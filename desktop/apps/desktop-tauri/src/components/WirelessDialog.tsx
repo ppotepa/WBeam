@@ -50,7 +50,7 @@ export function WirelessDialog(props: {
     <AccessibleDialog label="Connect over Wi-Fi" onClose={() => { if (!busy()) props.onClose(); }}>
       <section class="dialog">
         <h2>Connect over Wi-Fi</h2>
-<div class="dialog-body">
+        <div class="dialog-body">
           <form onSubmit={pair}>
             <h3>1. Pair, only the first time</h3>
             <p class="hint">On the device, open Wireless debugging and tap “Pair device with pairing code”.</p>
@@ -78,7 +78,7 @@ export function WirelessDialog(props: {
             </button>
           </form>
 
-          <form onSubmit={connect}>
+          <form id="wireless-connect" onSubmit={connect}>
             <h3>2. Connect</h3>
             <p class="hint">Use the address from the main Wireless debugging screen. Its port differs from the pairing one.</p>
             <div class="fields">
@@ -91,15 +91,15 @@ export function WirelessDialog(props: {
               </label>
             </div>
             <Show when={error()?.step === "connect"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
-            <div class="dialog-actions">
-              <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>Close</button>
-              <button class="btn primary" type="submit" disabled={!!busy() || !isWirelessAddress(address())}>
-                <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
-                Connect
-              </button>
-            </div>
           </form>
-</div>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>Close</button>
+          <button class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !isWirelessAddress(address())}>
+            <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
+            Connect
+          </button>
+        </div>
       </section>
     </AccessibleDialog>
   );

@@ -25,16 +25,19 @@ test("all dialogs use modal focus/escape management", () => {
   assert.match(dialog, /dialog\.showModal\(\)/);
   assert.match(dialog, /dialog\.addEventListener\("cancel", onCancel\)/);
   assert.match(dialog, /previousFocus\?\.focus\(\)/);
-  // Settings starts with a button that stops the service.
-  assert.match(read("../src/components/SettingsDialog.tsx"), /<h2 tabindex="-1" data-initial-focus>/);
+  // Settings focuses its body; the first button there stops the service.
+  const settings = read("../src/components/SettingsDialog.tsx");
+  assert.match(settings, /<div class="dialog-body" tabindex="-1" data-initial-focus>/);
+  assert.doesNotMatch(settings, /<h2[^>]*data-initial-focus/);
+  assert.match(css, /\.dialog-body:focus, \.dialog-body:focus-visible \{ outline: none; \}/);
 });
 
 test("a long dialog shows that it scrolls and keeps its buttons in view", () => {
   assert.match(css, /::-webkit-scrollbar-thumb \{/);
   assert.match(css, /\.dialog-body \{[^}]*overflow-y: auto/);
-  for (const name of ["OptionsDialog", "SettingsDialog"]) {
+  for (const name of ["OptionsDialog", "SettingsDialog", "WirelessDialog"]) {
     const source = read(`../src/components/${name}.tsx`);
-    const [, afterBody] = source.split(/^ {8}<div class="dialog-body">$/m);
+    const [, afterBody] = source.split(/^ {8}<div class="dialog-body"[^\n]*>$/m);
     // The body ends before the buttons; a notice may sit between, outside the scroll.
     assert.match(afterBody, /^ {8}<\/div>\r?\n(?: {8}<Show .*\r?\n)? {8}<div class="dialog-actions">$/m, name);
   }
@@ -57,4 +60,10 @@ test("only the state title announces itself, not the figures that change every s
   const card = read("../src/components/DeviceCard.tsx");
   assert.match(card, /<strong role="status">\{props\.view\.title\}<\/strong>/);
   assert.equal((card.match(/role="status"/g) || []).length, 1);
+});
+
+test("the wireless Connect button sits outside the body and submits its form", () => {
+  const wireless = read("../src/components/WirelessDialog.tsx");
+  assert.match(wireless, /<form id="wireless-connect" onSubmit=\{connect\}>/);
+  assert.match(wireless, /<button class="btn primary" type="submit" form="wireless-connect"/);
 });

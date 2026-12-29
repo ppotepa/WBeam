@@ -165,9 +165,9 @@ export function SettingsDialog(props: {
   return (
     <AccessibleDialog label="Settings" onClose={close}>
       <div class="dialog">
-        {/* The first button stops the service, so it must not get the focus. */}
-        <h2 tabindex="-1" data-initial-focus>Settings</h2>
-        <div class="dialog-body">
+        <h2>Settings</h2>
+        {/* The first button stops the service, so the body takes the focus instead. */}
+        <div class="dialog-body" tabindex="-1" data-initial-focus>
           <Show when={props.error}><p class="notice bad" role="alert">{safeUiText(props.error)}</p></Show>
           {props.serviceControls}
           <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />

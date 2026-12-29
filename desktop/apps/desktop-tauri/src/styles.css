@@ -55,6 +55,7 @@ svg { flex: none; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 [data-initial-focus]:focus { outline: none; }
+.dialog-body:focus, .dialog-body:focus-visible { outline: none; }
 
 /* The desktop's own scrollbar is a thin line that hides itself, and then nothing
    says that there is more below. */
