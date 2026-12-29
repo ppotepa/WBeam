@@ -75,6 +75,25 @@ WBEAM_TEST_NO_DRM=1 evdi_setup_main --skip-diagnostic > "$tmp/no-drm.log" 2>&1 |
 [[ "$status" -ne 0 ]]
 grep -Fq 'no EVDI DRM card exists' "$tmp/no-drm.log"
 
+# The two installers that go their own way write the same configuration.
+(
+  with_sudo() { "$@"; }
+  source "$ROOT_DIR/scripts/evdi-compat.sh"
+  load_evdi_at_every_start "$tmp/fedora"
+)
+grep -Fxq evdi "$tmp/fedora/modules-load.d/wbeam-evdi.conf"
+grep -Fxq 'options evdi initial_device_count=4' "$tmp/fedora/modprobe.d/wbeam-evdi.conf"
+for installer in fedora-setup virtual-deps-install; do
+  grep -Eq '^ *load_evdi_at_every_start ' "$ROOT_DIR/scripts/$installer.sh"
+  # The call alone proves nothing: the script has to load the function as well.
+  (
+    SCRIPT_DIR="$ROOT_DIR/scripts"
+    unset -f load_evdi_at_every_start
+    eval "$(grep -E '^source .*/evdi-compat\.sh"$' "$ROOT_DIR/scripts/$installer.sh")"
+    declare -F load_evdi_at_every_start > /dev/null
+  )
+done
+
 # The existing interactive wizard keeps consent and delegates to safe setup.
 : > "$WBEAM_TEST_COMMAND_LOG"
 status=0

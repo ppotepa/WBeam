@@ -140,7 +140,9 @@ cat > "$tmp/adb/adb" <<'MOCK'
 #!/bin/sh
 case "$1:$3" in
   devices:*) echo "List of devices attached"; cat "$WBEAM_TEST_DEVICES"; echo ;;
-  *:shell) cat >/dev/null ;; # like the real one, takes whatever is on stdin
+  *:shell)
+    cat >/dev/null # like the real one, takes whatever is on stdin
+    case "$5:$2" in ro.serialno:X1) echo X1 ;; ro.serialno:*) echo SAME ;; esac ;;
 esac
 MOCK
 chmod +x "$tmp/adb/adb"
@@ -155,6 +157,7 @@ shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on
   eval "$(shell_function devtool adb_connected_serials)"
   eval "$(shell_function redeploy-local adb_connected_serials_retry)"
   eval "$(shell_function scripts/install-wizard.sh adb_rows)"
+  eval "$(shell_function scripts/install-wizard.sh one_connection_per_device)"
   eval "$(shell_function scripts/install-wizard.sh select_adb_device)"
 
   : > "$WBEAM_TEST_DEVICES"
@@ -176,5 +179,17 @@ shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on
   ANDROID_SERIAL="$wifi" SELECTED_ANDROID_SERIAL=""
   select_adb_device
   [[ "$SELECTED_ANDROID_SERIAL" == "$wifi" ]]
+
+  # One device over a cable and over Wi-Fi is not a choice.
+  is_interactive() { return 1; }
+  err() { :; }
+  printf 'X1\tdevice\n' >> "$WBEAM_TEST_DEVICES"
+  ANDROID_SERIAL=""
+  if select_adb_device; then exit 1; fi
+  printf '%s\tdevice\nUSB2\tdevice\n' "$wifi" > "$WBEAM_TEST_DEVICES"
+  SELECTED_ANDROID_SERIAL=""
+  select_adb_device
+  [[ "$SELECTED_ANDROID_SERIAL" == "$wifi" ]]
+  [[ "$(printf 'emulator-5554\nemulator-5556\n' | one_connection_per_device | wc -l)" -eq 2 ]]
 )
 echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists'

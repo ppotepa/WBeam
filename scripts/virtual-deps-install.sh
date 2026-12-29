@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/evdi-compat.sh
+source "$SCRIPT_DIR/evdi-compat.sh"
+
+# Debian leaves modprobe out of the path of ordinary users.
+PATH="$PATH:/usr/sbin:/sbin"
 
 DRY_RUN=0
 YES=0
@@ -145,6 +150,8 @@ if ! command_exists modprobe; then
   echo "[virtual-deps] ERROR: modprobe not found; EVDI is not ready." >&2
   exit 1
 fi
+load_evdi_at_every_start ||
+  echo "[virtual-deps] WARN: EVDI will not load by itself after a restart." >&2
 if ! with_sudo modprobe evdi initial_device_count=4 && ! with_sudo modprobe evdi; then
   echo "[virtual-deps] ERROR: EVDI module failed to load. Check Secure Boot, DKMS and kernel headers." >&2
   exit 1

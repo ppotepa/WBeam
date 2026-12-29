@@ -8,6 +8,7 @@ and Android device.
 | Configuration | Evidence recorded here | Status |
 | --- | --- | --- |
 | Fedora 43 / kernel 6.19.11 / GCC 15 | Historical report [#96](https://github.com/ppotepa/WBeam/issues/96): DKMS sign-compare failure and separate missing `-levdi` link failure. | Reported failure; reproduction and a working driver/kernel pair still need linked evidence. |
+| Fedora 43 / kernel 7.3.6-100.fc43 / GCC 15.3.1 / EVDI 1.15.1 (DKMS) | 2026-12-29, virtual machine without Secure Boot, GNOME 49, SELinux enforcing: `./install-waybeam --backend evdi` builds and loads the module, it loads again after a restart, and an Android 16 tablet shows the extended display and takes touches. | Works in this test. The 30-minute soak and a computer with a real graphics card are still open. |
 | Fedora 43 / another kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 | Ubuntu 24.04 / actual running kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 

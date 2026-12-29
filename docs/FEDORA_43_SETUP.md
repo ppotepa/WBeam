@@ -74,7 +74,8 @@ repository exists for a particular Fedora version.
 The helper checks the running kernel's build tree, builds a missing module via
 DKMS, checks signing, adds the user to `video`, and attempts to load EVDI. The
 DisplayLink library directory `/usr/libexec/displaylink` is registered when
-needed. Package installation or `modinfo` success alone does not prove capture
+needed. It also makes EVDI load at every start, because the DisplayLink package
+loads it only for a plugged-in dock. Package installation or `modinfo` success alone does not prove capture
 works; finish with a real Android stream.
 
 ### Kernel or Secure Boot stops
@@ -101,6 +102,17 @@ Kernel API/compiler failures, including the reported Fedora 43 kernel
 6.19.11/GCC 15 `-Werror=sign-compare` failure, are separate from missing
 `libevdi.so` linker errors. Follow the [compatibility matrix](EVDI_COMPATIBILITY_MATRIX.md)
 to collect evidence for the exact driver/kernel pair.
+
+## Touch
+
+Touch works when you mirror a screen, and when you extend the desktop with EVDI. It
+needs a permission once: **Settings > Touch > Allow touch**, or in a terminal:
+
+```bash
+sudo ./waybeam deps touch install
+```
+
+It works with SELinux in enforcing mode.
 
 ## Development loop
 
@@ -136,6 +148,8 @@ authorized device is connected, so inspect its output.
 | Tauri native dependency errors | Rerun the helper for WebKit/AppIndicator dependencies, then launch `./desktop.sh`. |
 | No H.264 encoder | Check `openh264enc`, `x264enc`, `nvh264enc` individually with `gst-inspect-1.0`; rerun the helper to install the Fedora OpenH264 fallback. |
 | EVDI module or library failure | Use the [EVDI setup guide](EVDI_SETUP_GUIDE.md#diagnostics); separate module build/load, runtime library and source linker failures. |
+| The picture on the device is dark | GNOME dims all screens behind its first-start "Welcome to Fedora" window. Close that window on the computer. |
+| The panel shows a smaller size than the device's screen has | Some devices can't play video as large as their screen. WayBeam then sends the largest size of the same shape, and the device enlarges it; the daemon's log says "the device cannot play the wanted size". |
 | Android install is blocked | Accept USB debugging and the device's install-via-USB permission, then rerun `./waybeam device setup`. |
 
 H.265 is optional. When a requested H.265 encoder is unavailable, the streamer

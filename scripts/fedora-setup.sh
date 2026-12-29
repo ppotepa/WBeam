@@ -12,6 +12,8 @@ ANDROID_SDK_ROOT_ARG="${WBEAM_ANDROID_SDK_ROOT:-${ANDROID_HOME:-${ANDROID_SDK_RO
 ANDROID_CMDLINE_TOOLS_URL="${WBEAM_ANDROID_CMDLINE_TOOLS_URL:-https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip}"
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+# shellcheck source=scripts/evdi-compat.sh
+source "$ROOT_DIR/scripts/evdi-compat.sh"
 
 usage() {
   cat <<'USAGE'
@@ -692,6 +694,7 @@ if [[ "$WITH_EVDI" -eq 1 ]]; then
   ensure_dkms_mok_enrolled
 
   if [[ "$LOAD_EVDI" -eq 1 ]]; then
+    load_evdi_at_every_start || echo "[fedora-setup] WARN: EVDI will not load by itself after a restart." >&2
     with_sudo modprobe evdi initial_device_count=4 || {
       echo "[fedora-setup] WARN: evdi module did not load." >&2
       echo "[fedora-setup] Check Secure Boot, dkms/akmods status, and kernel-devel matching uname -r." >&2

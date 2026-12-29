@@ -63,46 +63,6 @@ evdi_install_packages() {
   esac
 }
 
-evdi_write_file() {
-  local path="$1" contents="$2" temporary
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[evdi-setup] DRY-RUN: write %s\n%s\n' "$path" "$contents"
-    return 0
-  fi
-  mkdir -p "$(dirname "$path")" || return 1
-  temporary="$(mktemp "${path}.XXXXXX")" || return 1
-  if ! printf '%s\n' "$contents" > "$temporary" || ! chmod 0644 "$temporary"; then
-    rm -f "$temporary"
-    return 1
-  fi
-  mv -f "$temporary" "$path"
-}
-
-evdi_write_configuration() {
-  local config_root="${1:-/etc}" old_rule old_line filtered
-  old_rule="$config_root/udev/rules.d/50-evdi.rules"
-  old_line='KERNEL=="card[0-9]*", SUBSYSTEM=="drm", ATTRS{vendor}=="0x1d0f", MODE="0666"'
-  # Remove only the unsafe line emitted by earlier versions. Preserve unrelated
-  # administrator rules and keep a backup of the legacy file when migrating it.
-  if [[ -f "$old_rule" ]] && grep -Fqx "$old_line" "$old_rule"; then
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-      printf '[evdi-setup] DRY-RUN: remove legacy world-writable rule from %s\n' "$old_rule"
-    else
-      if [[ ! -e "$old_rule.wbeam-backup" ]]; then
-        cp -p "$old_rule" "$old_rule.wbeam-backup" || return 1
-      fi
-      filtered="$(awk -v unsafe="$old_line" '$0 != unsafe' "$old_rule")" || return 1
-      evdi_write_file "$old_rule" "$filtered" || return 1
-    fi
-  fi
-  evdi_write_file "$config_root/modprobe.d/wbeam-evdi.conf" \
-    $'# Managed by WayBeam EVDI setup\noptions evdi initial_device_count=4' || return 1
-  evdi_write_file "$config_root/modules-load.d/wbeam-evdi.conf" \
-    $'# Managed by WayBeam EVDI setup\nevdi' || return 1
-  evdi_write_file "$config_root/udev/rules.d/70-wbeam-evdi.rules" \
-    $'# Managed by WayBeam EVDI setup; match EVDI ancestry, never a physical GPU\nSUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="evdi*", GROUP="video", MODE="0660", TAG+="uaccess"' || return 1
-}
-
 evdi_setup_main() {
   local DRY_RUN=0 skip_diagnostic=0 distro=unknown version=unknown manager kernel
   local target_user group_changed=0 card

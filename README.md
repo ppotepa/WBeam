@@ -92,6 +92,8 @@ A handle at the top edge of the device opens the bar with **Disconnect**.
 
 - The first tap of "tap, then press again" is a real click. To select a link or a file
   name, begin next to it.
+- GNOME's own programs, such as Text Editor, show a blue handle where you tapped, and
+  pressing there again moves the handle. To select text in them, slide sideways.
 - GNOME has gestures with three fingers. They don't work on a device that uses three
   fingers for gestures of its own, as many do. Turn those off in the device's settings,
   or tap **Activities** in the top bar.
