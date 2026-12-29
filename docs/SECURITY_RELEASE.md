@@ -24,6 +24,9 @@ request with an `Origin` header, a `Sec-Fetch-Site` other than `none` or
 IP address nor `localhost` gets `403`. Programs on the same computer
 can still call the API, because they send none of these headers.
 
+An Android app built with a host name in `WBEAM_ANDROID_HOST` gets `403` too, because
+a web page can use such a name as well. Build it with the computer's IP address.
+
 ### Explicit trusted-network access
 
 The API includes unauthenticated session operations such as `/v1/start`,
