@@ -524,6 +524,15 @@ impl SessionRegistry {
         self.default_core.clone()
     }
 
+    /// Whether requests still reach this session. A stop takes it out, and so
+    /// does a start of the same device elsewhere.
+    pub(crate) async fn holds(&self, core: &Arc<DaemonCore>) -> bool {
+        let guard = self.sessions.lock().await;
+        let mut registered = guard.by_serial.values().chain(guard.by_port.values());
+        Arc::ptr_eq(core, &self.default_core)
+            || registered.any(|entry| Arc::ptr_eq(&entry.core, core))
+    }
+
     pub(crate) async fn forget_core(&self, core: &Arc<DaemonCore>) {
         if Arc::ptr_eq(core, &self.default_core) {
             return;

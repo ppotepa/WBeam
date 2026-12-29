@@ -158,7 +158,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("wbeam-routes-test-{}", std::process::id()));
         let core = Arc::new(DaemonCore::new(root.clone(), 7100, 7101));
         let sessions = Arc::new(SessionRegistry::new(root, 7100, 7101, core));
-        let router = build_router(AppState { sessions });
+        let router = build_router(AppState {
+            sessions,
+            kscreen: Default::default(),
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await });

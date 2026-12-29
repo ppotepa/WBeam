@@ -4,11 +4,13 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
-use tracing::info;
+use tracing::{info, warn};
 
 /// kscreen-doctor answers at once, or it hangs.
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
@@ -242,6 +244,9 @@ pub(crate) struct Kscreen {
     /// The program and what goes before its arguments.
     command: Vec<OsString>,
     time_limit: Duration,
+    /// Starts take turns: a display that appears can only be told to be one's
+    /// own while no other start adds one.
+    turn: Arc<Mutex<()>>,
 }
 
 impl Default for Kscreen {
@@ -249,8 +254,16 @@ impl Default for Kscreen {
         Self {
             command: vec!["kscreen-doctor".into()],
             time_limit: ANSWER_WITHIN,
+            turn: Arc::default(),
         }
     }
+}
+
+/// The displays that KDE has before a start, to tell the new one apart.
+pub(crate) struct Before {
+    pub(crate) outputs: HashSet<String>,
+    /// Kept until the new display is found, or given up on.
+    _turn: OwnedMutexGuard<()>,
 }
 
 /// What to do with the display that a start added.
@@ -284,6 +297,47 @@ impl Kscreen {
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )))
+    }
+
+    /// A stand-in for kscreen-doctor.
+    #[cfg(test)]
+    pub(crate) fn running(command: Vec<OsString>) -> Self {
+        Self {
+            command,
+            time_limit: Duration::from_secs(5),
+            turn: Arc::default(),
+        }
+    }
+
+    /// None where kscreen-doctor does not answer, as on other desktops, which
+    /// arrange their displays themselves.
+    pub(crate) async fn before_start(&self) -> Option<Before> {
+        // Asked first without the turn: elsewhere nothing has to wait for it.
+        self.connected_names().await?;
+        let turn = self.turn.clone().lock_owned().await;
+        let outputs = self.connected_names().await?;
+        Some(Before {
+            outputs,
+            _turn: turn,
+        })
+    }
+
+    async fn connected_names(&self) -> Option<HashSet<String>> {
+        match self.outputs().await {
+            Ok(outputs) => Some(
+                outputs
+                    .into_iter()
+                    .filter(|output| output.connected)
+                    .map(|output| output.name)
+                    .collect(),
+            ),
+            // Not KDE.
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => {
+                warn!(error = %err, "cannot read the displays; their layout is left as it is");
+                None
+            }
+        }
     }
 
     pub(crate) async fn outputs(&self) -> io::Result<Vec<KscreenOutput>> {
@@ -424,6 +478,7 @@ fi
             let kscreen = Kscreen {
                 command: vec!["sh".into(), dir.join("kscreen-doctor").into()],
                 time_limit: Duration::from_secs(5),
+                turn: Arc::default(),
             };
             let before = before.iter().map(|(name, ..)| name.to_string()).collect();
             Self {
@@ -466,6 +521,17 @@ fi
             assert!(!covers_another(&outputs, "DVI-I-1"), "{scale}");
             assert!(build_virtual_extend_commands(&outputs, None).is_empty(), "{scale}");
         }
+    }
+
+    #[tokio::test]
+    async fn without_kde_nothing_waits_for_the_turn() {
+        let desktop = Desktop::new("no-kde", &[LAPTOP], &[LAPTOP]);
+        let turn = desktop.kscreen.before_start().await;
+        assert!(turn.is_some());
+        std::fs::write(desktop.dir.join("kscreen-doctor"), "exit 1\n").unwrap();
+        let asked = tokio::time::timeout(Duration::from_secs(2), desktop.kscreen.before_start());
+        assert!(asked.await.expect("waited for the turn").is_none());
+        std::fs::remove_dir_all(&desktop.dir).unwrap();
     }
 
     #[tokio::test]

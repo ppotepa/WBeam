@@ -2,6 +2,7 @@
 //! with a stub streamer and a stub adb.
 
 use std::os::unix::fs::PermissionsExt;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -70,6 +71,7 @@ fn new_state() -> AppState {
             CONTROL_PORT,
             core,
         )),
+        kscreen: Arc::default(),
     }
 }
 
@@ -600,4 +602,74 @@ async fn a_start_under_a_new_name_replaces_the_stream_of_the_device() {
         assert!(Arc::ptr_eq(&registered(&state, &before).await.unwrap(), &new));
         stop(&state, session(&after, next_port)).await;
     }
+}
+
+/// A KDE whose displays are the laptop's and one for every streamer that was
+/// launched on one of `ports`.
+fn on_kde(name: &str, ports: [u16; 2]) -> AppState {
+    let dir = stub_dir();
+    let script = dir.join(format!("kscreen-{name}"));
+    let output = |name: &str| {
+        format!(
+            r#"{{"id":1,"name":"{name}","enabled":true,"connected":true,"pos":{{"x":0,"y":0}},"size":{{"width":1920,"height":1080}}}}"#
+        )
+    };
+    let mut body = format!(
+        "[ \"$1\" = \"-j\" ] || exit 0\nprintf '{{\"outputs\":[%s' '{}'\n",
+        output("eDP-1")
+    );
+    for port in ports {
+        body.push_str(&format!(
+            "[ -e '{}/args-{port}' ] && printf ',%s' '{}'\n",
+            dir.display(),
+            output(&format!("DVI-I-{port}"))
+        ));
+    }
+    body.push_str("printf ']}'\n");
+    std::fs::write(&script, body).unwrap();
+    let mut state = new_state();
+    // Through sh: a file written a moment ago may not start by itself.
+    state.kscreen = Arc::new(Kscreen::running(vec!["sh".into(), script.into()]));
+    state
+}
+
+#[tokio::test]
+async fn two_starts_at_once_each_get_their_own_display() {
+    let state = on_kde("pair", [7401, 7402]);
+    let both = [("TESTPADfirst", 7401), ("TESTPADsecond", 7402)];
+    tokio::join!(
+        start(&state, synthetic(both[0].0, both[0].1), json!({})),
+        start(&state, synthetic(both[1].0, both[1].1), json!({})),
+    );
+    let expected: HashMap<String, String> = both
+        .iter()
+        .map(|(serial, port)| (serial.to_string(), format!("DVI-I-{port}")))
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while *state.sessions.portal_output_by_serial.lock().await != expected {
+        let mapped = state.sessions.portal_output_by_serial.lock().await.clone();
+        assert!(Instant::now() < deadline, "{mapped:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for (serial, port) in both {
+        stop(&state, session(serial, port)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_while_a_start_waits_for_its_turn_wins() {
+    let state = on_kde("stopped", [7411, 7412]);
+    let turn = state.kscreen.before_start().await.unwrap();
+    // The answer does not wait for the turn.
+    let asked = Instant::now();
+    let (status, _) = start(&state, synthetic("TESTPADqueued", 7411), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(asked.elapsed() < Duration::from_secs(3));
+    // Long enough for a streamer that was started after all to say so.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop(&state, session("TESTPADqueued", 7411)).await;
+    drop(turn);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(launches(7411), Vec::<String>::new());
+    assert!(registered(&state, "TESTPADqueued").await.is_none());
 }

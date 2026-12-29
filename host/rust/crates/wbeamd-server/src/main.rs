@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +18,7 @@ use wbeamd_api::{
 use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
-use server::kscreen_layout::{Arrange, Kscreen};
+use server::kscreen_layout::{Arrange, Before, Kscreen};
 use server::routes::build_router;
 use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
@@ -255,6 +254,7 @@ mod daemon_log_appender_tests {
 #[derive(Clone)]
 struct AppState {
     sessions: Arc<SessionRegistry>,
+    kscreen: Arc<Kscreen>,
 }
 
 #[tokio::main]
@@ -336,7 +336,10 @@ async fn main() {
         args.control_port,
         core.clone(),
     ));
-    let app_state = AppState { sessions };
+    let app_state = AppState {
+        sessions,
+        kscreen: Arc::default(),
+    };
 
     let app = build_router(app_state.clone());
 
@@ -625,7 +628,16 @@ async fn start_session(
         };
         let is_wayland_portal = backend == "wayland_portal";
         let is_evdi = backend == "evdi";
-        let outputs_before = outputs_before_start(is_wayland_portal, is_evdi).await;
+        let stopping = core.status().await.base.state == "STOPPING";
+        let displays = if is_wayland_portal || is_evdi {
+            state.kscreen.before_start().await
+        } else {
+            None
+        };
+        // Stopped, or replaced by a newer start, while it waited for its turn.
+        if displays.is_some() && !stopping && !state.sessions.holds(&core).await {
+            return Ok(core.status().await);
+        }
         let result = run_start_with_portal_gate(
             &state,
             &core,
@@ -641,7 +653,7 @@ async fn start_session(
                     post_start_output_layout(
                         &state,
                         query.serial.as_deref(),
-                        outputs_before.as_ref(),
+                        displays,
                         is_wayland_portal,
                     )
                     .await;
@@ -651,29 +663,6 @@ async fn start_session(
             // A stop closed this session after the lookup; start a fresh one.
             Err(CoreError::SessionClosed) => state.sessions.forget_core(&core).await,
             Err(err) => return Err((core, err)),
-        }
-    }
-}
-
-/// The displays that KDE has before a start, to tell the new one apart.
-/// None on other desktops, which arrange their displays themselves.
-async fn outputs_before_start(is_wayland_portal: bool, is_evdi: bool) -> Option<HashSet<String>> {
-    if !is_wayland_portal && !is_evdi {
-        return None;
-    }
-    match Kscreen::default().outputs().await {
-        Ok(outputs) => Some(
-            outputs
-                .into_iter()
-                .filter(|output| output.connected)
-                .map(|output| output.name)
-                .collect(),
-        ),
-        // Not KDE.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => {
-            warn!(error = %err, "cannot read the displays; their layout is left as it is");
-            None
         }
     }
 }
@@ -697,10 +686,10 @@ async fn run_start_with_portal_gate(
 async fn post_start_output_layout(
     state: &AppState,
     serial: Option<&str>,
-    outputs_before: Option<&HashSet<String>>,
+    displays: Option<Before>,
     is_wayland_portal: bool,
 ) {
-    let Some(before) = outputs_before else {
+    let Some(displays) = displays else {
         return;
     };
     let arrange = if is_wayland_portal {
@@ -713,8 +702,11 @@ async fn post_start_output_layout(
     } else {
         Arrange::Extend
     };
-    let kscreen = Kscreen::default();
-    let Some(output) = kscreen.wait_for_new_output(before, NEW_OUTPUT_WAIT).await else {
+    let kscreen = &state.kscreen;
+    let Some(output) = kscreen
+        .wait_for_new_output(&displays.outputs, NEW_OUTPUT_WAIT)
+        .await
+    else {
         info!("no single new display appeared; the layout is left as it is");
         return;
     };
