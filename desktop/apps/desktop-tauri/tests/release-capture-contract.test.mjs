@@ -38,10 +38,11 @@ test("streamer Auto does not fall back to DISPLAY/X11 and CLI hides legacy optio
   assert.match(capture, /PreparedCapture::X11 => backend::x11::build_source\(\)/);
 });
 
-test("Connect UI asks the EVDI-only doctor and Auto resolves to profile namespace", () => {
-  assert.match(app, /api\.getEvdiDepsDoctor\(\)/);
-  assert.doesNotMatch(app, /api\.getVirtualDoctor\(/);
-  assert.match(app, /const concreteBackendChosen = \(\) => selectedCaptureBackend\(\) !== null/);
-  assert.doesNotMatch(app, /Select a specific backend \(not Auto\) to use profiles/);
-  assert.match(app, /void refreshConnectDialogDoctor\(\)/);
+test("starting asks the EVDI-only doctor, never the legacy X11 one", () => {
+  const launcher = read("../src/managers/sessionLauncher.ts");
+  const client = read("../src/managers/hostApiManager.ts");
+  assert.match(launcher, /api\.getEvdiDepsDoctor\(\)/);
+  assert.doesNotMatch(client, /invoke<[^>]*>\("virtual_doctor"/);
+  // Every start goes through the launcher and its checks.
+  assert.doesNotMatch(app, /session\.connectDevice\(/);
 });

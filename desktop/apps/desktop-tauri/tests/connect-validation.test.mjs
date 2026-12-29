@@ -40,22 +40,10 @@ test("no backend/codec or invalid manual values cannot connect", () => {
   assert.equal(errors.length, 4);
 });
 
-test("connect dialog invalidates stale profile and doctor requests", () => {
-  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.match(app, /requestId !== profilesRequestId/);
-  assert.match(app, /requestId === connectDialogRequestId/);
-  assert.match(app, /session\.devices\(\)\.find\(\(candidate\) => candidate\.serial === selectedDevice\.serial\)/);
-  assert.match(app, /connectFormErrors\(\)\.length > 0/);
-});
-
-test("Auto loads profiles from resolved EVDI/Portal backend and rejects stale answers", () => {
-  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-  const from = app.indexOf("  async function refreshTrainedProfiles(): Promise<void> {");
-  const to = app.indexOf("  function openConnectDialog(", from);
-  assert.ok(from >= 0 && to > from);
-  const fetchProfiles = app.slice(from, to);
-  assert.match(fetchProfiles, /const backend = selectedCaptureBackend\(\);/);
-  assert.doesNotMatch(fetchProfiles, /backend === "auto"/);
-  assert.match(fetchProfiles, /api\.listTrainedProfiles\(backend\)/);
-  assert.equal((fetchProfiles.match(/selectedCaptureBackend\(\) !== backend/g) || []).length, 2);
+test("profiles come from the real capture method and late answers are dropped", () => {
+  const dialog = readFileSync(new URL("../src/components/OptionsDialog.tsx", import.meta.url), "utf8");
+  assert.match(dialog, /const backend = \(\) => resolveExtendBackend\(options\(\)\.backend, props\.probe\)/);
+  assert.match(dialog, /props\.loadProfiles\(current\)/);
+  assert.equal((dialog.match(/if \(id === request\)/g) || []).length, 2);
+  assert.match(dialog, /disabled=\{problems\(\)\.length > 0\}/);
 });

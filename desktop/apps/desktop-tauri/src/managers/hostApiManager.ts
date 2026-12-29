@@ -5,6 +5,7 @@ import type {
   DevicesBasicResponse,
   HostProbeBrief,
   ServiceStatus,
+  StreamStats,
   TrainedProfile,
   VirtualDepsInstallStatus,
   VirtualDoctor,
@@ -88,7 +89,7 @@ export class HostApiManager {
 
   async connectDevice(
     device: DeviceBasic,
-    displayMode: "virtual_monitor" | "virtual_mirror" | "duplicate",
+    displayMode: "virtual_monitor" | "duplicate",
     connectConfig?: ConnectSessionConfig,
   ): Promise<void> {
     try {
@@ -116,19 +117,6 @@ export class HostApiManager {
   async getEvdiDepsDoctor(): Promise<VirtualDoctor> {
     try {
       return await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
-    } catch (err) {
-      throw new Error(normalizeApiError(err));
-    }
-  }
-
-  async getVirtualDoctor(device?: DeviceBasic): Promise<VirtualDoctor> {
-    try {
-      const params = device ? { serial: device.serial, streamPort: device.streamPort } : {};
-      return await withTimeout(
-        invoke<VirtualDoctor>("virtual_doctor", params),
-        2500,
-        "virtual_doctor",
-      );
     } catch (err) {
       throw new Error(normalizeApiError(err));
     }
@@ -180,5 +168,27 @@ export class HostApiManager {
     } catch (err) {
       throw new Error(normalizeApiError(err));
     }
+  }
+
+  async getStreamStats(device: DeviceBasic): Promise<StreamStats | null> {
+    return withTimeout(
+      invoke<StreamStats | null>("device_stream_stats", { serial: device.serial, streamPort: device.streamPort }),
+      2000,
+      "device_stream_stats",
+    );
+  }
+
+  // Copying the package over Wi-Fi can take a while; the native side has its
+  // own, slightly shorter limit and reports the real reason.
+  async installApp(device: DeviceBasic): Promise<string> {
+    return withTimeout(invoke<string>("device_install_app", { serial: device.serial }), 190_000, "device_install_app");
+  }
+
+  async pairDevice(address: string, code: string): Promise<string> {
+    return withTimeout(invoke<string>("adb_pair_device", { address, code }), 25_000, "adb_pair_device");
+  }
+
+  async connectWireless(address: string): Promise<string> {
+    return withTimeout(invoke<string>("adb_connect_device", { address }), 20_000, "adb_connect_device");
   }
 }

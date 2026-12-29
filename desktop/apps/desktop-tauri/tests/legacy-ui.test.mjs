@@ -1,28 +1,34 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { loadModule } from "./load-module.mjs";
 
-const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const app = read("../src/App.tsx");
+const card = read("../src/components/DeviceCard.tsx");
+const dialog = read("../src/components/OptionsDialog.tsx");
+const settings = read("../src/components/SettingsDialog.tsx");
 const native = readFileSync(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
 
-test("only supported backends are offered in the Connect dropdown", () => {
-  const options = [...app.matchAll(/<option value="([^"]+)">/g)].map((m) => m[1]);
-  const backends = options.filter((value) => ["auto", "evdi", "wayland_portal", "x11", "x11_gst"].includes(value));
-  assert.deepEqual(backends, ["auto", "evdi", "wayland_portal"]);
-  assert.doesNotMatch(app, /Enable multiple virtual monitors via EVDI \(X11 backend\)/);
+test("only supported backends are offered", () => {
+  const options = [...dialog.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(options, ["auto", "evdi", "wayland_portal"]);
 });
 
-test("legacy diagnostics have presentation guards", () => {
-  assert.match(app, /function safeUiText\(/);
+test("legacy capture names never reach the screen", async () => {
+  const { safeUiText, captureLabel, isSupportedCaptureMode } = await loadModule("../src/managers/uiText.ts");
+  for (const text of ["x11_gst failed", "Xorg session", "xrandr missing"]) {
+    assert.doesNotMatch(safeUiText(text), /x11|xorg|xrandr/i);
+  }
+  assert.equal(safeUiText("start refused"), "start refused");
+  assert.equal(captureLabel("x11_gst"), "none");
+  assert.deepEqual(["x11_gst", "evdi", "wayland_portal", "unsupported_host"].filter(isSupportedCaptureMode), ["evdi", "wayland_portal"]);
+  // Free text from the daemon or the driver check passes the filter.
   assert.match(app, /\{safeUiText\(session\.error\(\)\)\}/);
-  assert.match(app, /default=\{supportedCaptureLabel\(session\.hostProbe\(\)\.captureMode\)\}/);
-  assert.match(app, /availableBackends\.filter\(isSupportedCaptureMode\)\.map\(supportedCaptureLabel\)/);
-  assert.match(app, /availableBackends\.some\(isSupportedCaptureMode\)/);
-  assert.match(app, /mode === "unsupported_host" \|\| !mode/);
-  assert.match(app, /\{safeUiText\(doctor\.installHint\)\}/);
-  assert.match(app, /\{safeUiText\(d\(\)\.installHint\)\}/);
-  assert.doesNotMatch(app, /Host detected: \$\{session\.hostProbe\(\)\.captureMode\}/);
-  assert.doesNotMatch(app, /simulated monitor space on X11/);
+  assert.match(card, /\{safeUiText\(props\.error\)\}/);
+  assert.match(card, /\{safeUiText\(props\.view\.detail\)\}/);
+  assert.match(settings, /availableBackends\.filter\(isSupportedCaptureMode\)\.map\(captureLabel\)/);
+  assert.match(settings, /safeUiText\(doctor\(\)\?\.installHint \?\? ""\)/);
 });
 
 test("legacy notice implementation is retained but not registered in app builder", () => {

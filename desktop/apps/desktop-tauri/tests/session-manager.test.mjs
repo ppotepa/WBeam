@@ -254,3 +254,95 @@ test("service action cannot be overwritten by an older pending poll", async () =
   await background;
   assert.equal(session.service().summary, "stopped by user");
 });
+
+test("a failed check before connecting reports the reason and sends nothing", async () => {
+  let sent = 0;
+  const session = createSessionManager(api({ connectDevice: async () => { sent += 1; } }));
+  await session.refreshSnapshot({ forceDevices: true });
+  const result = await session.connectDevice(device, "virtual_monitor", undefined, async () => {
+    assert.deepEqual(session.deviceActionBusy(), ["usb-1:connect"]);
+    throw new Error("driver missing");
+  });
+  assert.equal(result.error, "driver missing");
+  assert.equal(sent, 0);
+  assert.deepEqual(session.deviceActionBusy(), []);
+});
+
+test("installing the app refreshes the device and keeps a failure visible", async () => {
+  let installed = false;
+  let fail = true;
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, apkInstalled: installed }], error: null }),
+    installApp: async () => { if (fail) throw new Error("blocked by the device"); installed = true; },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.equal((await session.installApp(device)).ok, false);
+  assert.equal(session.deviceActionErrors()[device.serial], "blocked by the device");
+  fail = false;
+  assert.equal((await session.installApp(device)).ok, true);
+  assert.equal(session.deviceActionErrors()[device.serial], undefined);
+  assert.equal(session.devices()[0].apkInstalled, true);
+});
+
+test("live numbers are read only for running streams and never raise an error", async () => {
+  let streamState = "IDLE";
+  let broken = false;
+  const asked = [];
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState }], error: null }),
+    getStreamStats: async (d) => { asked.push(d.serial); if (broken) throw new Error("no answer"); return { framesSent: 5 }; },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(asked, []);
+  streamState = "STREAMING";
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.equal(session.streamStats()[device.serial].framesSent, 5);
+  broken = true;
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(session.streamStats(), {});
+  assert.equal(session.refreshError(), "");
+});
+
+test("a start counts as slow only while the same start goes on", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  let streamState = "STARTING";
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState }], error: null }),
+  }));
+  const after = async (ms) => { t.mock.timers.tick(ms); await session.refreshSnapshot({ forceDevices: true }); return session.slowStarts(); };
+  assert.deepEqual(await after(0), []);
+  assert.deepEqual(await after(9_000), []);
+  assert.deepEqual(await after(1_500), [device.serial]);
+  streamState = "STREAMING";
+  assert.deepEqual(await after(1_000), []);
+  streamState = "STARTING";
+  assert.deepEqual(await after(1_000), []);
+});
+
+test("the reason of a failed start is read until the session is stopped", async () => {
+  const asked = [];
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: "IDLE" }], error: null }),
+    getStreamStats: async (d) => { asked.push(d.serial); return { lastError: "no permission" }; },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(asked, []);
+  await session.connectDevice(device, "virtual_monitor");
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.equal(session.streamStats()[device.serial].lastError, "no permission");
+  await session.disconnectDevice(device);
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(session.streamStats(), {});
+});
+
+test("devices that still need permission are listed separately", async () => {
+  const session = createSessionManager(api({
+    getDevices: async () => ({
+      hostApkVersion: "1", daemonApkVersion: "1", devices: [], error: null,
+      unreadyDevices: [{ serial: "R58M", state: "unauthorized" }],
+    }),
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(session.devices(), []);
+  assert.deepEqual(session.unreadyDevices(), [{ serial: "R58M", state: "unauthorized" }]);
+});

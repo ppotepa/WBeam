@@ -19,7 +19,7 @@ export function AccessibleDialog(props: {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.addEventListener("cancel", onCancel);
     if (!dialog.open) dialog.showModal();
-    const initial = dialog.querySelector<HTMLElement>("button:not(:disabled), select:not(:disabled), input:not(:disabled)");
+    const initial = dialog.querySelector<HTMLElement>("[data-initial-focus]") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), select:not(:disabled), input:not(:disabled)");
     initial?.focus();
   });
 

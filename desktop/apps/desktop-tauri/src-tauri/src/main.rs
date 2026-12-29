@@ -2,17 +2,21 @@
 
 mod adb;
 mod branding;
+mod device_setup;
 mod profiles;
 mod process_timeout;
 mod service;
+mod stream_stats;
 mod virtual_monitor;
 
-use crate::adb::{adb_cmd, adb_prepare_connect, list_devices_basic, resolve_stream_port_for_serial};
+use crate::adb::{adb_prepare_connect, launch_app, list_devices_basic, resolve_stream_port_for_serial};
+use crate::device_setup::{adb_connect_device, adb_pair_device, device_install_app};
 use crate::profiles::{find_trained_profile, list_trained_profiles, migrate_legacy_profiles_once};
 use crate::service::{
     service_install, service_ready_for_device_actions, service_start, service_status, service_stop,
     service_uninstall,
 };
+use crate::stream_stats::device_stream_stats;
 use crate::virtual_monitor::{
     evdi_deps_check, virtual_doctor, virtual_install_deps_start, virtual_install_deps_status,
 };
@@ -40,16 +44,18 @@ struct HostProbeBrief {
     supported: bool,
     available_backends: Vec<String>,
     evdi_available: bool,
+    // Unknown for an older service or while the portal has not answered.
+    portal_can_extend: Option<bool>,
 }
 
 static DEVICE_ACTIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
-struct DeviceActionGuard {
+pub(crate) struct DeviceActionGuard {
     serial: String,
 }
 
 impl DeviceActionGuard {
-    fn acquire(serial: &str) -> Result<Self, String> {
+    pub(crate) fn acquire(serial: &str) -> Result<Self, String> {
         let mut active = DEVICE_ACTIONS.get_or_init(|| Mutex::new(HashSet::new()))
             .lock().map_err(|_| "device action lock poisoned".to_string())?;
         if !active.insert(serial.to_string()) {
@@ -61,6 +67,8 @@ impl DeviceActionGuard {
 
 impl Drop for DeviceActionGuard {
     fn drop(&mut self) {
+        // Whatever the action did, an earlier device list is out of date.
+        crate::adb::invalidate_devices_cache();
         if let Some(actions) = DEVICE_ACTIONS.get() {
             if let Ok(mut active) = actions.lock() {
                 active.remove(&self.serial);
@@ -594,6 +602,7 @@ async fn host_probe_brief() -> HostProbeBrief {
                 supported: false,
                 available_backends: Vec::new(),
                 evdi_available: false,
+            portal_can_extend: None,
             }
         }
     }
@@ -618,6 +627,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             supported: false,
             available_backends: Vec::new(),
             evdi_available: false,
+            portal_can_extend: None,
         };
     };
 
@@ -632,6 +642,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             supported: false,
             available_backends: Vec::new(),
             evdi_available: false,
+            portal_can_extend: None,
         };
     }
 
@@ -678,6 +689,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             .unwrap_or(false),
         available_backends,
         evdi_available: json.get("evdi_available").and_then(|v| v.as_bool()).unwrap_or(false),
+        portal_can_extend: json.get("portal_can_extend").and_then(|v| v.as_bool()),
     };
     ui_service_log(
         "host_probe_brief",
@@ -734,6 +746,7 @@ mod capture_backend_policy_tests {
             supported: true,
             available_backends: available.iter().map(|v| (*v).into()).collect(),
             evdi_available: available.contains(&"evdi"),
+            portal_can_extend: None,
         }
     }
 
@@ -968,7 +981,6 @@ fn device_connect_blocking(
     connect_manual_bitrate_kbps: Option<u32>,
 ) -> Result<String, String> {
     service_ready_for_device_actions()?;
-    crate::adb::invalidate_devices_cache();
     let mut effective_stream_port = resolve_stream_port_for_serial(&serial, stream_port);
     if effective_stream_port != stream_port {
         ui_service_log(
@@ -1074,7 +1086,6 @@ async fn device_disconnect(serial: String, stream_port: u16) -> Result<String, S
 
 fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String, String> {
     service_ready_for_device_actions()?;
-    crate::adb::invalidate_devices_cache();
     let effective_stream_port = resolve_stream_port_for_serial(&serial, stream_port);
     ui_service_log(
         "device_disconnect",
@@ -1099,7 +1110,7 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
         }
     }
     if res.is_ok() {
-        let _ = adb_cmd(&["-s", &serial, "shell", "am", "start", "-n", "com.wbeam/.MainActivity"]);
+        let _ = launch_app(&serial, effective_stream_port);
     }
     match &res {
         Ok(_) => ui_service_log(
@@ -1241,6 +1252,10 @@ fn main() {
             virtual_install_deps_status,
             device_connect,
             device_disconnect,
+            device_install_app,
+            device_stream_stats,
+            adb_pair_device,
+            adb_connect_device,
             service_install,
             service_uninstall,
             service_start,

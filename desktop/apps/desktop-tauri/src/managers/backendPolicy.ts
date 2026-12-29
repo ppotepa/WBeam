@@ -2,7 +2,9 @@ import type { CaptureBackend, HostProbeBrief } from "../types";
 
 export type SupportedCaptureBackend = Exclude<CaptureBackend, "auto">;
 
-type ProbeCapabilities = Pick<HostProbeBrief, "reachable" | "supported" | "captureMode" | "availableBackends">;
+export type ProbeCapabilities = Pick<
+  HostProbeBrief, "reachable" | "supported" | "captureMode" | "availableBackends" | "portalCanExtend"
+>;
 
 // Legacy paths can remain in the daemon; the release UI only uses these
 // two concrete, advertised backends.
@@ -26,4 +28,15 @@ export function resolveSupportedBackend(
   if (available.has("evdi")) return "evdi";
   if (available.has("wayland_portal")) return "wayland_portal";
   return null;
+}
+
+// Every desktop can share a screen it already has. Some, like GNOME 43, can't
+// add a display that way, and then only the driver can extend the desktop.
+export function resolveExtendBackend(
+  requested: CaptureBackend | "",
+  probe: ProbeCapabilities,
+): SupportedCaptureBackend | null {
+  const backend = resolveSupportedBackend(requested, probe);
+  if (backend !== "wayland_portal" || probe.portalCanExtend !== false) return backend;
+  return requested === "auto" ? resolveSupportedBackend("evdi", probe) : null;
 }

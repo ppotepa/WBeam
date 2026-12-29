@@ -1,7 +1,9 @@
 import { createMemo, createSignal } from "solid-js";
 import { HostApiManager } from "./hostApiManager";
 import { createRefreshCoordinator } from "./refreshCoordinator";
-import type { ConnectSessionConfig, DeviceBasic, HostProbeBrief, ServiceStatus } from "../types";
+import type {
+  CaptureBackend, ConnectSessionConfig, DeviceBasic, HostProbeBrief, ServiceStatus, StreamStats, UnreadyDevice,
+} from "../types";
 
 const EMPTY_PROBE: HostProbeBrief = {
   reachable: false,
@@ -14,13 +16,22 @@ const EMPTY_PROBE: HostProbeBrief = {
   evdiAvailable: false,
 };
 
+type DeviceActionName = "connect" | "disconnect" | "install";
+type DisplayMode = "virtual_monitor" | "duplicate";
+
 export type DeviceActionResult =
-  | { ok: true; serial: string; action: "connect" | "disconnect"; state: "accepted" }
-  | { ok: false; serial: string; action: "connect" | "disconnect"; state: "failed"; error: string };
+  | { ok: true; serial: string; action: DeviceActionName; state: "accepted" }
+  | { ok: false; serial: string; action: DeviceActionName; state: "failed"; error: string };
+
+// What was last asked for on a device; the daemon does not report it back.
+export type StartedSession = { displayMode: DisplayMode; backend?: CaptureBackend };
 
 function actionErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+// A new display normally shows its first picture within a second or two.
+const SLOW_START_MS = 10_000;
 
 export function createSessionManager(api: HostApiManager) {
   const [devices, setDevices] = createSignal<DeviceBasic[]>([]);
@@ -46,6 +57,11 @@ export function createSessionManager(api: HostApiManager) {
   const [deviceActionBusy, setDeviceActionBusy] = createSignal<string[]>([]);
   const [hostProbe, setHostProbe] = createSignal<HostProbeBrief>(EMPTY_PROBE);
   const [refreshInFlight, setRefreshInFlight] = createSignal(false);
+  const [unreadyDevices, setUnreadyDevices] = createSignal<UnreadyDevice[]>([]);
+  const [streamStats, setStreamStats] = createSignal<Record<string, StreamStats>>({});
+  const [startedSessions, setStartedSessions] = createSignal<Record<string, StartedSession>>({});
+  const [slowStarts, setSlowStarts] = createSignal<string[]>([]);
+  const startingSince = new Map<string, number>();
   let lastDevicesKey = "";
   let lastServiceKey = "";
   let lastProbeKey = "";
@@ -72,8 +88,6 @@ export function createSessionManager(api: HostApiManager) {
     });
   }
 
-  const tabletCount = createMemo(() => devices().filter((d) => d.deviceClass === "Tablet").length);
-  const phoneCount = createMemo(() => devices().filter((d) => d.deviceClass === "Phone").length);
   const serviceState = createMemo<"running" | "stopped" | "missing">(() => {
     if (!service().installed) return "missing";
     if (!service().active) return "stopped";
@@ -146,6 +160,11 @@ export function createSessionManager(api: HostApiManager) {
         return false;
       }
       const nextDevices = response.devices || [];
+      const nextUnready = response.unreadyDevices ?? [];
+      if (JSON.stringify(nextUnready) !== JSON.stringify(unreadyDevices())) {
+        setUnreadyDevices(nextUnready);
+        changed = true;
+      }
       const nextDevicesKey = JSON.stringify(nextDevices);
       if (nextDevicesKey !== lastDevicesKey) {
         setDevices(nextDevices);
@@ -184,12 +203,44 @@ export function createSessionManager(api: HostApiManager) {
     return changed;
   }
 
+  // Live numbers are extra information: a failed read leaves the card without
+  // them and is never reported as an error of the stream itself.
+  async function loadStreamStats(): Promise<void> {
+    // A start that failed leaves the daemon idle, with the reason in its error.
+    const targets = devices().filter((d) => d.streamState === "STREAMING" || d.streamState === "ERROR"
+      || (d.streamState === "IDLE" && startedSessions()[d.serial] !== undefined));
+    if (targets.length === 0) {
+      if (Object.keys(streamStats()).length > 0) setStreamStats({});
+      return;
+    }
+    const entries = await Promise.all(targets.map(async (device) => {
+      try {
+        return [device.serial, await api.getStreamStats(device)] as const;
+      } catch {
+        return [device.serial, null] as const;
+      }
+    }));
+    const next: Record<string, StreamStats> = {};
+    for (const [serial, stats] of entries) if (stats) next[serial] = stats;
+    setStreamStats(next);
+  }
+
+  function noteSlowStarts(): void {
+    const starting = devices().filter((d) => d.streamState === "STARTING").map((d) => d.serial);
+    for (const serial of startingSince.keys()) if (!starting.includes(serial)) startingSince.delete(serial);
+    for (const serial of starting) if (!startingSince.has(serial)) startingSince.set(serial, Date.now());
+    const slow = starting.filter((serial) => Date.now() - (startingSince.get(serial) ?? 0) >= SLOW_START_MS);
+    if (slow.join("\n") !== slowStarts().join("\n")) setSlowStarts(slow);
+  }
+
   const refreshCoordinator = createRefreshCoordinator(
     async ({ forceDevices }) => {
       const [serviceChanged, probeChanged] = await Promise.all([loadServiceStatus(), loadHostProbe()]);
       // Keep ADB devices visible when the host service is stopped. Periodic
       // reads retain adaptive backoff; queued user/visibility reads can force.
       const devicesChanged = await loadDevices(loading(), forceDevices);
+      noteSlowStarts();
+      await loadStreamStats();
       if (serviceChanged || probeChanged || devicesChanged) {
         setUpdatedAt(new Date().toLocaleTimeString());
       }
@@ -256,53 +307,61 @@ export function createSessionManager(api: HostApiManager) {
     }
   }
 
-  async function connectDevice(
-    device: DeviceBasic,
-    displayMode: "virtual_monitor" | "virtual_mirror" | "duplicate",
-    connectConfig?: ConnectSessionConfig,
+  // One action per device at a time; its outcome stays on the device's card.
+  async function runDeviceAction(
+    device: DeviceBasic, action: DeviceActionName, work: () => Promise<unknown>,
   ): Promise<DeviceActionResult> {
-    const key = `${device.serial}:connect`;
-    if (deviceActionBusy().some((entry) => entry.startsWith(`${device.serial}:`))) {
-      return { ok: false, serial: device.serial, action: "connect", state: "failed", error: "Device action already in progress" };
+    const { serial } = device;
+    const key = `${serial}:${action}`;
+    if (deviceActionBusy().some((entry) => entry.startsWith(`${serial}:`))) {
+      return { ok: false, serial, action, state: "failed", error: "Device action already in progress" };
     }
     setDeviceActionBusy((prev) => [...prev, key]);
-    setDeviceActionError(device.serial, "");
+    setDeviceActionError(serial, "");
     setError("");
     try {
-      // A resolved API request means accepted, NOT confirmed STREAMING.
-      await api.connectDevice(device, displayMode, connectConfig);
+      await work();
       await Promise.all([loadServiceStatus(), loadHostProbe()]);
       setUpdatedAt(new Date().toLocaleTimeString());
-      return { ok: true, serial: device.serial, action: "connect", state: "accepted" };
+      return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
       const message = actionErrorMessage(err);
-      setDeviceActionError(device.serial, message);
-      return { ok: false, serial: device.serial, action: "connect", state: "failed", error: message };
+      setDeviceActionError(serial, message);
+      return { ok: false, serial, action, state: "failed", error: message };
     } finally {
       setDeviceActionBusy((prev) => prev.filter((entry) => entry !== key));
     }
   }
 
+  // `prepare` runs while the device is already marked busy, so slow checks
+  // cannot be started twice. Success means accepted, NOT confirmed STREAMING.
+  async function connectDevice(
+    device: DeviceBasic,
+    displayMode: DisplayMode,
+    connectConfig?: ConnectSessionConfig | (() => ConnectSessionConfig),
+    prepare?: () => Promise<void>,
+  ): Promise<DeviceActionResult> {
+    return runDeviceAction(device, "connect", async () => {
+      await prepare?.();
+      const config = typeof connectConfig === "function" ? connectConfig() : connectConfig;
+      setStartedSessions((prev) => ({
+        ...prev, [device.serial]: { displayMode, backend: config?.captureBackend },
+      }));
+      await api.connectDevice(device, displayMode, config);
+    });
+  }
+
   async function disconnectDevice(device: DeviceBasic): Promise<DeviceActionResult> {
-    const key = `${device.serial}:disconnect`;
-    if (deviceActionBusy().some((entry) => entry.startsWith(`${device.serial}:`))) {
-      return { ok: false, serial: device.serial, action: "disconnect", state: "failed", error: "Device action already in progress" };
-    }
-    setDeviceActionBusy((prev) => [...prev, key]);
-    setDeviceActionError(device.serial, "");
-    setError("");
-    try {
+    return runDeviceAction(device, "disconnect", async () => {
       await api.disconnectDevice(device);
-      await Promise.all([loadServiceStatus(), loadHostProbe()]);
-      setUpdatedAt(new Date().toLocaleTimeString());
-      return { ok: true, serial: device.serial, action: "disconnect", state: "accepted" };
-    } catch (err) {
-      const message = actionErrorMessage(err);
-      setDeviceActionError(device.serial, message);
-      return { ok: false, serial: device.serial, action: "disconnect", state: "failed", error: message };
-    } finally {
-      setDeviceActionBusy((prev) => prev.filter((entry) => entry !== key));
-    }
+      setStartedSessions(({ [device.serial]: _stopped, ...rest }) => rest);
+    });
+  }
+
+  async function installApp(device: DeviceBasic): Promise<DeviceActionResult> {
+    const result = await runDeviceAction(device, "install", () => api.installApp(device));
+    await refreshSnapshot({ silent: true, forceDevices: true });
+    return result;
   }
 
   return {
@@ -321,14 +380,18 @@ export function createSessionManager(api: HostApiManager) {
     deviceActionBusy,
     hostProbe,
     refreshInFlight,
-    tabletCount,
-    phoneCount,
     serviceState,
     refreshSnapshot,
     callServiceAction,
     upgradeService,
     connectDevice,
     disconnectDevice,
+    installApp,
+    unreadyDevices,
+    streamStats,
+    startedSessions,
+    slowStarts,
+    setDeviceActionError,
     setError,
   };
 }

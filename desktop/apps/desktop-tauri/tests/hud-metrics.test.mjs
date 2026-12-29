@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadTypeScriptModule } from "./app-functions.mjs";
+import { loadModule } from "./load-module.mjs";
 
-const { parseHud, parseHudSeries } = await loadTypeScriptModule("../src/app-hud.ts");
+const { parseHud, parseHudSeries } = await loadModule("../src/app-hud.ts");
 const trial = (latency, availability = "") =>
   `[t1] score=1.0 present=30.0 recv=30.0 e2e95=${latency} drops/s=0.0 ${availability}`;
 

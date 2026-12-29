@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +35,16 @@ pub(crate) struct DevicesBasicResponse {
     host_apk_version: String,
     daemon_apk_version: String,
     devices: Vec<DeviceBasic>,
+    unready_devices: Vec<UnreadyDevice>,
     error: Option<String>,
+}
+
+/// Seen by adb but not usable yet, usually because the person still has to
+/// tap Allow on the device.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct UnreadyDevice {
+    serial: String,
+    state: String,
 }
 
 #[derive(Clone, Debug)]
@@ -78,17 +87,49 @@ static DEVICE_STATIC_CACHE: OnceLock<Mutex<HashMap<String, StaticDeviceInfo>>> =
 /// Short-lived cache for the full device list response.
 /// Avoids calling `adb devices` + per-device probes on every frontend poll tick.
 const DEVICES_BASIC_CACHE_TTL_MS: u128 = 2_000;
-static DEVICES_BASIC_CACHE: OnceLock<Mutex<Option<(u128, DevicesBasicResponse)>>> =
-    OnceLock::new();
+static DEVICES_BASIC_CACHE: Mutex<DevicesCache> = Mutex::new(DevicesCache {
+    generation: 0,
+    entry: None,
+});
 
-fn devices_basic_cache() -> &'static Mutex<Option<(u128, DevicesBasicResponse)>> {
-    DEVICES_BASIC_CACHE.get_or_init(|| Mutex::new(None))
+struct DevicesCache {
+    /// Grows with every change made by the panel. A scan that began before
+    /// the change must not be kept, it still describes the old state.
+    generation: u64,
+    entry: Option<(u128, DevicesBasicResponse)>,
+}
+
+impl DevicesCache {
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.entry = None;
+    }
+
+    fn get(&self, now: u128) -> Option<&DevicesBasicResponse> {
+        let (stored_at, response) = self.entry.as_ref()?;
+        (now.saturating_sub(*stored_at) < DEVICES_BASIC_CACHE_TTL_MS).then_some(response)
+    }
+
+    fn store(&mut self, scanned_generation: u64, now: u128, response: DevicesBasicResponse) {
+        if scanned_generation == self.generation {
+            self.entry = Some((now, response));
+        }
+    }
+}
+
+fn devices_cache() -> MutexGuard<'static, DevicesCache> {
+    DEVICES_BASIC_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Invalidate the devices cache so the next call re-probes ADB.
 pub(crate) fn invalidate_devices_cache() {
-    if let Ok(mut c) = devices_basic_cache().lock() {
-        *c = None;
+    devices_cache().invalidate();
+}
+
+/// Forget what is known about the app on one device, after installing it.
+pub(crate) fn forget_device_snapshot(serial: &str) {
+    if let Ok(mut cache) = device_snapshot_cache().lock() {
+        cache.remove(serial);
     }
 }
 
@@ -194,22 +235,30 @@ pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
     snap
 }
 
-pub(crate) fn adb_devices() -> Result<Vec<String>, String> {
-    let output = adb_cmd(&["devices"])?;
-    let mut serials = Vec::new();
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of devices") {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let serial = parts.next().unwrap_or_default();
-        let state = parts.next().unwrap_or_default();
-        if !serial.is_empty() && state == "device" {
-            serials.push(serial.to_string());
+fn adb_devices() -> Result<(Vec<String>, Vec<UnreadyDevice>), String> {
+    let mut ready = Vec::new();
+    let mut unready = Vec::new();
+    for (serial, state) in parse_adb_devices(&adb_cmd(&["devices"])?) {
+        if state == "device" {
+            ready.push(serial);
+        } else {
+            unready.push(UnreadyDevice { serial, state });
         }
     }
-    Ok(serials)
+    Ok((ready, unready))
+}
+
+// Rows are "<serial>\t<state>". The serial itself can contain spaces: adb
+// names a second Wi-Fi connection "adb-XXXX (2)._adb-tls-connect._tcp".
+fn parse_adb_devices(output: &str) -> Vec<(String, String)> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("List of devices") && !line.starts_with('*'))
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(serial, state)| (serial.trim().to_string(), state.trim().to_string()))
+        .filter(|(serial, state)| !serial.is_empty() && !state.is_empty())
+        .collect()
 }
 
 pub(crate) fn adb_getprop(serial: &str, key: &str) -> Option<String> {
@@ -491,17 +540,21 @@ pub(crate) fn load_device_port_map() -> HashMap<String, u16> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let mut parts = trimmed.split_whitespace();
-        let serial = parts.next().unwrap_or_default().trim();
-        let port_s = parts.next().unwrap_or_default().trim();
-        if serial.is_empty() {
-            continue;
-        }
-        if let Ok(port) = port_s.parse::<u16>() {
-            map.insert(serial.to_string(), port);
+        if let Some((serial, port)) = parse_port_row(trimmed) {
+            map.insert(serial, port);
         }
     }
     map
+}
+
+// "<serial> <port>", split at the last space because serials can contain some.
+fn parse_port_row(row: &str) -> Option<(String, u16)> {
+    let (serial, port) = row.rsplit_once(char::is_whitespace)?;
+    let serial = serial.trim();
+    if serial.is_empty() {
+        return None;
+    }
+    Some((serial.to_string(), port.parse().ok()?))
 }
 
 pub(crate) fn save_device_port_map(map: &HashMap<String, u16>) -> Result<(), String> {
@@ -659,6 +712,20 @@ fn log_reverse_result(serial: &str, stream_port: u16, success_msg: String, failu
     }
 }
 
+/// Open the app and tell it which session is its own. One package serves every
+/// device and connection, so the identity can't be baked in at build time.
+pub(crate) fn launch_app(serial: &str, stream_port: u16) -> Result<String, String> {
+    adb_cmd(&["-s", serial, "shell", &launch_command(serial, stream_port)])
+}
+
+// adb passes the text to a shell on the device, so the serial must be quoted.
+fn launch_command(serial: &str, stream_port: u16) -> String {
+    let quoted = serial.replace('\'', r"'\''");
+    format!(
+        "am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
+    )
+}
+
 pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16) -> Result<(), String> {
     const LEGACY_DEVICE_STREAM_PORT: u16 = 5002;
     let control_port = crate::wbeam_control_port();
@@ -772,16 +839,7 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16) -> Result<(), 
         }
     }
 
-    let launch = adb_cmd(&[
-        "-s",
-        serial,
-        "shell",
-        "am",
-        "start",
-        "-n",
-        "com.wbeam/.MainActivity",
-    ])
-    .map_err(|e| {
+    let launch = launch_app(serial, stream_port).map_err(|e| {
         let msg = format!("adb launch failed: {e}");
         crate::connect_log(serial, stream_port, &msg);
         msg
@@ -801,16 +859,6 @@ pub(crate) fn adb_api_level(serial: &str) -> Option<u32> {
     adb_cmd(&["-s", serial, "shell", "getprop", "ro.build.version.sdk"])
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-}
-
-fn cached_devices_basic_response(now: u128) -> Option<DevicesBasicResponse> {
-    let guard = devices_basic_cache().lock().ok()?;
-    let (ts, cached) = guard.as_ref()?;
-    if now.saturating_sub(*ts) < DEVICES_BASIC_CACHE_TTL_MS {
-        crate::ui_service_log("list_devices_basic", "cache-hit", "");
-        return Some(cached.clone());
-    }
-    None
 }
 
 fn remove_stale_port_map_entries(
@@ -877,14 +925,19 @@ pub(crate) async fn list_devices_basic() -> DevicesBasicResponse {
             host_apk_version: String::new(),
             daemon_apk_version: String::new(),
             devices: Vec::new(),
+            unready_devices: Vec::new(),
             error: Some(format!("Device scan worker failed: {err}")),
         },
     }
 }
 
 pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
-    let now = now_epoch_ms();
-    if let Some(cached) = cached_devices_basic_response(now) {
+    let (cached, generation) = {
+        let cache = devices_cache();
+        (cache.get(now_epoch_ms()).cloned(), cache.generation)
+    };
+    if let Some(cached) = cached {
+        crate::ui_service_log("list_devices_basic", "cache-hit", "");
         return cached;
     }
 
@@ -906,7 +959,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
     let mut port_map_changed = false;
     let mut used_ports = HashSet::new();
 
-    let serials = match adb_devices() {
+    let (serials, unready_devices) = match adb_devices() {
         Ok(v) => v,
         Err(err) => {
             crate::ui_service_log("list_devices_basic", "error", &err);
@@ -914,6 +967,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
                 host_apk_version,
                 daemon_apk_version,
                 devices: Vec::new(),
+                unready_devices: Vec::new(),
                 error: Some(err),
             };
         }
@@ -965,6 +1019,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         host_apk_version,
         daemon_apk_version,
         devices,
+        unready_devices,
         error: None,
     };
     if port_map_changed {
@@ -975,8 +1030,64 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         "ok",
         &format!("devices={}", response.devices.len()),
     );
-    if let Ok(mut guard) = devices_basic_cache().lock() {
-        *guard = Some((now_epoch_ms(), response.clone()));
-    }
+    devices_cache().store(generation, now_epoch_ms(), response.clone());
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIFI_SERIAL: &str = "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp";
+
+    #[test]
+    fn a_scan_from_before_an_action_is_not_kept() {
+        let response = || DevicesBasicResponse {
+            host_apk_version: String::new(),
+            daemon_apk_version: String::new(),
+            devices: Vec::new(),
+            unready_devices: Vec::new(),
+            error: None,
+        };
+        let mut cache = DevicesCache { generation: 0, entry: None };
+        let scan = cache.generation;
+        cache.store(scan, 1_000, response());
+        assert!(cache.get(1_500).is_some());
+        assert!(cache.get(1_000 + DEVICES_BASIC_CACHE_TTL_MS).is_none());
+
+        let scan = cache.generation;
+        cache.invalidate();
+        cache.store(scan, 1_600, response());
+        assert!(cache.get(1_700).is_none());
+        cache.store(cache.generation, 1_800, response());
+        assert!(cache.get(1_900).is_some());
+    }
+
+    #[test]
+    fn device_rows_split_at_the_tab() {
+        let rows = parse_adb_devices(&format!(
+            "* daemon started successfully\nList of devices attached\n{WIFI_SERIAL}\tdevice\nR58M\tunauthorized\nX1\tno permissions (user in plugdev group); see [http://developer.android.com]\n\n"
+        ));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], (WIFI_SERIAL.to_string(), "device".to_string()));
+        assert_eq!(rows[1], ("R58M".to_string(), "unauthorized".to_string()));
+        assert!(rows[2].1.starts_with("no permissions"));
+    }
+
+    #[test]
+    fn port_rows_keep_serials_with_spaces() {
+        assert_eq!(parse_port_row(&format!("{WIFI_SERIAL} 5002")), Some((WIFI_SERIAL.to_string(), 5002)));
+        assert_eq!(parse_port_row("R58M 5003"), Some(("R58M".to_string(), 5003)));
+        assert_eq!(parse_port_row("5003"), None);
+        assert_eq!(parse_port_row("R58M port"), None);
+    }
+
+    #[test]
+    fn launch_command_quotes_the_serial_for_the_device_shell() {
+        assert_eq!(
+            launch_command(WIFI_SERIAL, 5002),
+            format!("am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
+        );
+        assert!(launch_command("a';reboot", 1).contains(r"'a'\'';reboot'"));
+    }
 }

@@ -22,7 +22,26 @@ export type DevicesBasicResponse = {
   hostApkVersion: string;
   daemonApkVersion: string;
   devices: DeviceBasic[];
+  unreadyDevices?: UnreadyDevice[];
   error: string | null;
+};
+
+// Seen by adb but not usable yet: "unauthorized", "offline", "no permissions"...
+export type UnreadyDevice = { serial: string; state: string };
+
+export type StreamStats = {
+  state: string;
+  presentFps: number;
+  clientReporting: boolean;
+  framesSent: number;
+  bitrateKbps: number;
+  bitrateEstimated: boolean;
+  latencyMs: number | null;
+  size: string;
+  encoder: string;
+  backend: string;
+  uptimeSec: number;
+  lastError: string;
 };
 
 export type ServiceStatus = {
@@ -42,6 +61,8 @@ export type HostProbeBrief = {
   supported: boolean;
   availableBackends: string[];
   evdiAvailable: boolean;
+  // Whether desktop screen sharing can add a display. Missing or null: unknown.
+  portalCanExtend?: boolean | null;
 };
 
 export type VirtualDoctor = {
@@ -67,6 +88,10 @@ export type ConnectEncoderMode = "h264" | "h265" | "rawpng";
 export type CaptureBackend = "auto" | "wayland_portal" | "evdi";
 
 export type QualityMode = "adaptive" | "manual" | "profile";
+
+// What the device is used for. "extend" adds a display, "mirror" shows one
+// that already exists.
+export type SessionUse = "extend" | "mirror";
 
 export type ConnectSessionConfig = {
   encoder?: "h264" | "h265" | "rawpng";
