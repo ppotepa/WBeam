@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { CaptureBackend, ConnectEncoderMode, DeviceBasic, HostProbeBrief, QualityMode, TrainedProfile } from "../types";
 import encoderOptions from "../config/connect-encoder-options.json";
 import { resolveExtendBackend, type SupportedCaptureBackend } from "../managers/backendPolicy";
@@ -30,7 +30,7 @@ export function OptionsDialog(props: {
   const [profileError, setProfileError] = createSignal("");
   const patch = (next: Partial<SessionOptions>) => setOptions((prev) => ({ ...prev, ...next }));
   // Profiles belong to a concrete capture method, never to "auto".
-  const backend = () => resolveUseBackend("extend", options(), props.probe);
+  const backend = createMemo(() => resolveUseBackend("extend", options(), props.probe));
   const usable = (id: SupportedCaptureBackend) => resolveExtendBackend(id, props.probe) !== null;
   let request = 0;
 
@@ -187,9 +187,8 @@ export function OptionsDialog(props: {
               </span>
             </label>
           </fieldset>
-
-          <Show when={problems().length > 0}><p class="notice warn" role="status">{problems()[0]}</p></Show>
         </div>
+        <Show when={problems().length > 0}><p class="notice warn dialog-notice" role="status">{problems()[0]}</p></Show>
         <div class="dialog-actions">
           <button class="btn quiet" type="button" onClick={() => setOptions({ ...DEFAULT_SESSION_OPTIONS })}>Reset</button>
           <span class="spacer" />

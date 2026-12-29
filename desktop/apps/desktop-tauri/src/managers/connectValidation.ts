@@ -15,17 +15,17 @@ export type ConnectFormInput = {
 // Backend availability is resolved by backendPolicy and rechecked in native Tauri.
 export function validateConnectForm(input: ConnectFormInput): string[] {
   const errors: string[] = [];
-  if (!input.captureBackend) errors.push("Select a supported capture backend (EVDI or Wayland Portal).");
-  if (!input.encoder) errors.push("Choose a codec before connecting.");
+  if (!input.captureBackend) errors.push("Select a supported way of capturing the screen (EVDI or Wayland Portal).");
+  if (!input.encoder) errors.push("Choose a video format before connecting.");
   if (input.qualityMode === "profile") {
     if (!input.profileKey) {
-      errors.push("Select a trained profile before connecting.");
+      errors.push("Select a saved profile before connecting.");
     } else {
       const profile = input.profiles.find((item) => item.key === input.profileKey);
       if (!profile) errors.push("The selected profile is no longer available.");
       else {
-        if (profile.backend !== input.captureBackend) errors.push("The selected profile belongs to a different backend.");
-        if (profile.encoder !== input.encoder) errors.push("The selected profile does not match the codec.");
+        if (profile.backend !== input.captureBackend) errors.push("The selected profile belongs to a different way of capturing the screen.");
+        if (profile.encoder !== input.encoder) errors.push("The selected profile does not match the video format.");
       }
     }
   }

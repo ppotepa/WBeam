@@ -35,8 +35,8 @@ test("a long dialog shows that it scrolls and keeps its buttons in view", () => 
   for (const name of ["OptionsDialog", "SettingsDialog"]) {
     const source = read(`../src/components/${name}.tsx`);
     const [, afterBody] = source.split(/^ {8}<div class="dialog-body">$/m);
-    // The body ends before the buttons.
-    assert.match(afterBody, /^ {8}<\/div>\r?\n {8}<div class="dialog-actions">$/m, name);
+    // The body ends before the buttons; a notice may sit between, outside the scroll.
+    assert.match(afterBody, /^ {8}<\/div>\r?\n(?: {8}<Show .*\r?\n)? {8}<div class="dialog-actions">$/m, name);
   }
 });
 

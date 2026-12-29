@@ -25,14 +25,14 @@ test("valid manual and adaptive configurations", () => {
 });
 
 test("profile mode blocks when profile missing or stale", () => {
-  assert.match(validateConnectForm({ ...base, qualityMode: "profile" }).join(" "), /Select a trained profile/);
+  assert.match(validateConnectForm({ ...base, qualityMode: "profile" }).join(" "), /Select a saved profile/);
   assert.match(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "missing" }).join(" "), /no longer available/);
   assert.deepEqual(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "p1" }), []);
 });
 
 test("wrong codec/backend in profile is rejected", () => {
-  assert.match(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "p1", encoder: "h265" }).join(" "), /codec/);
-  assert.match(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "p1", captureBackend: "wayland_portal" }).join(" "), /different backend/);
+  assert.match(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "p1", encoder: "h265" }).join(" "), /video format/);
+  assert.match(validateConnectForm({ ...base, qualityMode: "profile", profileKey: "p1", captureBackend: "wayland_portal" }).join(" "), /different way of capturing the screen/);
 });
 
 test("no backend/codec or invalid manual values cannot connect", () => {
@@ -42,7 +42,7 @@ test("no backend/codec or invalid manual values cannot connect", () => {
 
 test("profiles come from the real capture method and late answers are dropped", () => {
   const dialog = readFileSync(new URL("../src/components/OptionsDialog.tsx", import.meta.url), "utf8");
-  assert.match(dialog, /const backend = \(\) => resolveUseBackend\(\"extend\", options\(\), props\.probe\)/);
+  assert.match(dialog, /const backend = createMemo\(\(\) => resolveUseBackend\("extend", options\(\), props\.probe\)\);/);
   assert.match(dialog, /props\.loadProfiles\(current\)/);
   assert.equal((dialog.match(/if \(id === request\)/g) || []).length, 2);
   assert.match(dialog, /disabled=\{problems\(\)\.length > 0\}/);
