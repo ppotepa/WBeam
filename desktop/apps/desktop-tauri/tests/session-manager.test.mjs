@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 
-const source = readFileSync(new URL("../src/managers/sessionManager.ts", import.meta.url), "utf8");
 // A small synchronous signal harness tests state transitions without a DOM.
 // Production Solid primitives are not modified, and the API is fully mocked.
 const shim = `
@@ -13,17 +12,18 @@ function createSignal(initial) {
 }
 function createMemo(compute) { return compute; }
 `;
-const compiled = ts.transpileModule(source, {
+// Every module the session manager uses is inlined; their relative imports are dropped.
+const inline = (file) => ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const coordinatorSource = readFileSync(new URL("../src/managers/refreshCoordinator.ts", import.meta.url), "utf8");
-const coordinatorCode = ts.transpileModule(coordinatorSource, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const code = compiled
-  .replace('import { createMemo, createSignal } from "solid-js";', "")
-  .replace('import { createRefreshCoordinator } from "./refreshCoordinator";', "");
-const { createSessionManager } = await import(`data:text/javascript;base64,${Buffer.from(shim + coordinatorCode + code).toString("base64")}`);
+}).outputText.replace(/^import .*from "[^"]+";$/gm, "");
+const code = [
+  shim,
+  inline("../src/managers/uiText.ts"),
+  inline("../src/managers/deviceView.ts"),
+  inline("../src/managers/refreshCoordinator.ts"),
+  inline("../src/managers/sessionManager.ts"),
+].join("\n");
+const { createSessionManager } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 
 const device = { serial: "usb-1", deviceClass: "Phone", streamState: "IDLE" };
 const service = { available: true, installed: true, active: true, enabled: true, summary: "running" };
@@ -373,4 +373,52 @@ test("a stopped device shows its new state before its card is released", async (
   waiting[0]();
   await periodic;
   assert.equal(session.devices()[0].streamState, "IDLE");
+});
+
+test("a start that timed out leaves the card once the device shows STREAMING", async () => {
+  let state = "IDLE";
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: state }], error: null }),
+    connectDevice: async () => { throw new Error("device_connect timeout after 45000ms"); },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.equal((await session.connectDevice(device, "virtual_monitor")).ok, false);
+  assert.equal(session.deviceActionErrors()[device.serial], "device_connect timeout after 45000ms");
+  state = "STREAMING";
+  await session.refreshSnapshot({ silent: true, forceDevices: true });
+  assert.equal(session.deviceActionErrors()[device.serial], undefined);
+});
+
+test("an error the launcher sets on a streaming device is removed by the next list", async () => {
+  let state = "IDLE";
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: state }], error: null }),
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  session.setDeviceActionError(device.serial, "The device list is out of date.");
+  state = "STREAMING";
+  await session.refreshSnapshot({ silent: true, forceDevices: true });
+  assert.equal(session.deviceActionErrors()[device.serial], undefined);
+});
+
+test("a failed disconnect stays on the card while the device is still streaming", async () => {
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: "STREAMING" }], error: null }),
+    disconnectDevice: async () => { throw new Error("device_disconnect timeout after 8000ms"); },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.equal((await session.disconnectDevice(device)).ok, false);
+  await session.refreshSnapshot({ silent: true, forceDevices: true });
+  assert.equal(session.deviceActionErrors()[device.serial], "device_disconnect timeout after 8000ms");
+});
+
+test("a failed install stays on the card while the device is streaming", async () => {
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: "STREAMING" }], error: null }),
+    installApp: async () => { throw new Error("install failed"); },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  await session.installApp(device);
+  await session.refreshSnapshot({ silent: true, forceDevices: true });
+  assert.equal(session.deviceActionErrors()[device.serial], "install failed");
 });

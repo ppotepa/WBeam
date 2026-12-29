@@ -1,5 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 import { HostApiManager } from "./hostApiManager";
+import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
 import type {
   CaptureBackend, ConnectSessionConfig, DeviceBasic, HostProbeBrief, ServiceStatus, StreamStats, UnreadyDevice,
@@ -80,7 +81,12 @@ export function createSessionManager(api: HostApiManager) {
     [serviceRefreshError(), devicesRefreshError()].filter(Boolean).join(" · "),
   );
 
-  function setDeviceActionError(serial: string, message: string): void {
+  // Which action caused each error. The launcher's own refusals count as connect.
+  const errorSources = new Map<string, DeviceActionName>();
+
+  function setDeviceActionError(serial: string, message: string, source: DeviceActionName = "connect"): void {
+    if (message) errorSources.set(serial, source);
+    else errorSources.delete(serial);
     setDeviceActionErrors((prev) => {
       const next = { ...prev };
       if (message) next[serial] = message;
@@ -142,6 +148,16 @@ export function createSessionManager(api: HostApiManager) {
     }
   }
 
+  // A start that failed late (for example by timeout) is over once the picture runs.
+  // Errors of disconnect and install still describe something that went wrong.
+  function clearStartErrorsOfStreaming(list: DeviceBasic[]): void {
+    for (const device of list) {
+      if (isStreaming(device.streamState) && errorSources.get(device.serial) === "connect") {
+        setDeviceActionError(device.serial, "");
+      }
+    }
+  }
+
   async function loadDevices(initial = false, force = false): Promise<boolean> {
     const now = Date.now();
     if (!force && now < nextDevicesPollAt) {
@@ -164,6 +180,7 @@ export function createSessionManager(api: HostApiManager) {
         return false;
       }
       const nextDevices = response.devices || [];
+      clearStartErrorsOfStreaming(nextDevices);
       const nextUnready = response.unreadyDevices ?? [];
       if (JSON.stringify(nextUnready) !== JSON.stringify(unreadyDevices())) {
         setUnreadyDevices(nextUnready);
@@ -332,7 +349,7 @@ export function createSessionManager(api: HostApiManager) {
       return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
       const message = actionErrorMessage(err);
-      setDeviceActionError(serial, message);
+      setDeviceActionError(serial, message, action);
       return { ok: false, serial, action, state: "failed", error: message };
     } finally {
       setDeviceActionBusy((prev) => prev.filter((entry) => entry !== key));
