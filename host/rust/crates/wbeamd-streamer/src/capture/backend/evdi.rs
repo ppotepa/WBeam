@@ -61,6 +61,42 @@ const MODE_LIMIT: Duration = Duration::from_secs(4);
 
 // ─── Dynamic EDID generation ────────────────────────────────────────────────
 
+/// The timing descriptor counts the pixel clock in 16 bits of 10 kHz.
+const MAX_PIXEL_CLOCK_HZ: u64 = 0xFFFF * 10_000;
+
+struct Timing {
+    h_blank: u32,
+    v_blank: u32,
+    h_sync_offset: u32,
+    /// Lower than asked for when no pixel clock is high enough.
+    fps: u32,
+}
+
+fn timing(width: u32, height: u32, fps: u32) -> Timing {
+    let fastest = |h_blank: u32, v_blank: u32| {
+        (MAX_PIXEL_CLOCK_HZ / u64::from((width + h_blank) * (height + v_blank))) as u32
+    };
+    // Typical blanking for a flat-panel display. GNOME remembers display
+    // layouts by EDID, so every mode that fits this way keeps it.
+    let typical = Timing {
+        h_blank: if width > 1920 { 280 } else { 160 },
+        v_blank: if height > 1080 { 60 } else { 45 },
+        h_sync_offset: 48,
+        fps,
+    };
+    if fps <= fastest(typical.h_blank, typical.v_blank) {
+        return typical;
+    }
+    // A virtual display has no beam to fly back, so little blanking is enough.
+    let (h_blank, v_blank) = (80, 23);
+    Timing {
+        h_blank,
+        v_blank,
+        h_sync_offset: 8,
+        fps: fps.min(fastest(h_blank, v_blank)),
+    }
+}
+
 /// Build a minimal 128-byte EDID block advertising `width`×`height` @ `fps` Hz.
 /// The EDID is a base block only (no extensions) with a single Detailed Timing
 /// Descriptor.  This is enough for EVDI to expose the desired mode to the
@@ -116,11 +152,12 @@ fn generate_edid(width: i32, height: i32, fps: i32, serial: u32, dpi: u32) -> [u
     // ── Detailed Timing Descriptor (18 bytes at offset 54) ──────────────
     let w = width as u32;
     let h = height as u32;
-    let f = fps as u32;
-
-    // Typical blanking for a flat-panel display
-    let h_blank: u32 = if w > 1920 { 280 } else { 160 };
-    let v_blank: u32 = if h > 1080 { 60 } else { 45 };
+    let Timing {
+        h_blank,
+        v_blank,
+        h_sync_offset,
+        fps: f,
+    } = timing(w, h, fps as u32);
 
     let h_total = w + h_blank;
     let v_total = h + v_blank;
@@ -128,7 +165,6 @@ fn generate_edid(width: i32, height: i32, fps: i32, serial: u32, dpi: u32) -> [u
     let pixel_clock_10k = pixel_clock_khz / 10;
 
     // Sync pulse / porch (reasonable defaults)
-    let h_sync_offset: u32 = 48;
     let h_sync_width: u32 = 32;
     let v_sync_offset: u32 = 3;
     let v_sync_width: u32 = 5;
@@ -179,11 +215,12 @@ fn generate_edid(width: i32, height: i32, fps: i32, serial: u32, dpi: u32) -> [u
     range_desc[2] = 0x00;
     range_desc[3] = 0xFD; // tag: range limits
     range_desc[4] = 0x00;
+    let byte = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
     range_desc[5] = 50;  // min V Hz
-    range_desc[6] = (fps.max(60) as u8).min(120).max(60); // max V Hz
+    range_desc[6] = fps.clamp(60, 120) as u8; // max V Hz
     range_desc[7] = 30;  // min H kHz
-    range_desc[8] = ((pixel_clock_khz / h_total + 5) as u8).max(70); // max H kHz
-    range_desc[9] = ((pixel_clock_10k / 1000 + 1) as u8).max(15); // max pixel clock / 10 MHz
+    range_desc[8] = byte(pixel_clock_khz / h_total + 5).max(70); // max H kHz
+    range_desc[9] = byte(pixel_clock_10k / 1000 + 1).max(15); // max pixel clock / 10 MHz
     range_desc[10] = 0x00; // GTF
     for b in &mut range_desc[11..18] {
         *b = 0x0A;
@@ -872,6 +909,13 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
     let frame_size = width as usize * height as usize * BYTES_PER_PIXEL;
     let frame_duration_ns = 1_000_000_000u64 / fps as u64;
 
+    let refresh = timing(width as u32, height as u32, fps).fps;
+    if refresh < fps {
+        eprintln!(
+            "[wbeam-evdi] {fps} Hz is too fast for a {width}×{height} display; it runs at {refresh} Hz"
+        );
+    }
+
     // ── 1. Plug the display into a device that the desktop uses ─────────────
     let edid = generate_edid(width, height, fps as i32, cfg.display_id, cfg.dpi);
     let mut refused = Vec::new();
@@ -949,6 +993,37 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
 mod tests {
     use super::*;
 
+    /// GNOME remembers display layouts by EDID: a mode that always fitted keeps
+    /// every byte.
+    #[rustfmt::skip]
+    const EDID_1920X1080_60: [u8; 128] = [
+        0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x5c, 0x2d, 0x01, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x01, 0x23, 0x01, 0x03, 0x80, 0x32, 0x1c, 0x78,
+        0x0a, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, 0x00,
+        0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xd8, 0x36, 0x80, 0xa0, 0x70, 0x38,
+        0x2d, 0x40, 0x30, 0x20, 0x35, 0x00, 0xfc, 0x1d, 0x11, 0x00, 0x00, 0x18,
+        0x00, 0x00, 0x00, 0xfc, 0x00, 0x57, 0x61, 0x79, 0x42, 0x65, 0x61, 0x6d,
+        0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x32,
+        0x3c, 0x1e, 0x48, 0x0f, 0x00, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x33,
+    ];
+    #[rustfmt::skip]
+    const EDID_2304X1440_60: [u8; 128] = [
+        0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x5c, 0x2d, 0x01, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x01, 0x23, 0x01, 0x03, 0x80, 0x14, 0x0c, 0x78,
+        0x0a, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, 0x00,
+        0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xd8, 0x5a, 0x00, 0x18, 0x91, 0xa0,
+        0x3c, 0x50, 0x30, 0x20, 0x35, 0x00, 0xcb, 0x7f, 0x00, 0x00, 0x00, 0x18,
+        0x00, 0x00, 0x00, 0xfc, 0x00, 0x57, 0x61, 0x79, 0x42, 0x65, 0x61, 0x6d,
+        0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x32,
+        0x3c, 0x1e, 0x5f, 0x18, 0x00, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a,
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d,
+    ];
+
     #[test]
     fn a_device_that_the_desktop_cannot_take_is_avoided() {
         assert_eq!(preferred(&[0, 2, 3], |_| true), Some(0));
@@ -986,6 +1061,64 @@ mod tests {
         assert_eq!(sizes(2304, 1440, 288), ((20, 12), (203, 127)));
         assert_eq!(sizes(1920, 1080, 96), ((50, 28), (508, 285)));
         assert_eq!(sizes(3840, 2160, 30), ((255, 182), (3251, 1828)));
+    }
+
+    #[test]
+    fn a_mode_that_fits_keeps_its_edid() {
+        assert_eq!(generate_edid(1920, 1080, 60, 1, 96), EDID_1920X1080_60);
+        assert_eq!(generate_edid(2304, 1440, 60, 1, 288), EDID_2304X1440_60);
+    }
+
+    /// Width, height and refresh of the preferred mode, as the kernel reads it.
+    fn preferred_mode(edid: &[u8; 128]) -> (u32, u32, f64) {
+        let dtd: Vec<u32> = edid[54..72].iter().map(|byte| u32::from(*byte)).collect();
+        let clock_hz = f64::from(dtd[0] | dtd[1] << 8) * 10_000.0;
+        let width = dtd[2] | (dtd[4] >> 4) << 8;
+        let h_blank = dtd[3] | (dtd[4] & 0x0f) << 8;
+        let height = dtd[5] | (dtd[7] >> 4) << 8;
+        let v_blank = dtd[6] | (dtd[7] & 0x0f) << 8;
+        // The sync pulse has to end within the blanking.
+        assert!(dtd[8] + dtd[9] < h_blank);
+        assert!((dtd[10] >> 4) + (dtd[10] & 0x0f) < v_blank);
+        let total = f64::from((width + h_blank) * (height + v_blank));
+        (width, height, clock_hz / total)
+    }
+
+    #[test]
+    fn every_size_gets_its_mode_at_a_refresh_that_fits() {
+        // The last two columns: the refresh asked for and the one that fits.
+        for (width, height, fps, refresh) in [
+            (1920, 1080, 60, 60),
+            (1920, 1080, 120, 120),
+            (2304, 1440, 60, 60),
+            (2304, 1440, 120, 120),
+            (2560, 1600, 60, 60),
+            (2560, 1600, 120, 120),
+            (2960, 1848, 60, 60),
+            (2960, 1848, 120, 115),
+            (3000, 2120, 60, 60),
+            (3000, 2120, 120, 99),
+            (3840, 2160, 60, 60),
+            (3840, 2160, 120, 76),
+        ] {
+            let edid = generate_edid(width, height, fps, 1, 200);
+            let (decoded_width, decoded_height, decoded_refresh) = preferred_mode(&edid);
+            let mode = format!("{width}x{height}@{fps}: {decoded_refresh:.2} Hz");
+            let decoded = (decoded_width as i32, decoded_height as i32);
+            assert_eq!(decoded, (width, height), "{mode}");
+            assert!((decoded_refresh - f64::from(refresh)).abs() < 1.0, "{mode}");
+            // The driver refuses a mode faster than the one asked for.
+            assert!(decoded_refresh <= f64::from(fps), "{mode}");
+            let checksum = edid.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
+            assert_eq!(checksum, 0, "{mode}");
+        }
+    }
+
+    #[test]
+    fn range_limits_that_do_not_fit_a_byte_stay_at_its_end() {
+        // 2183 lines at 76 Hz are 165 kHz; 1125 lines at 240 Hz are 270 kHz.
+        assert_eq!(generate_edid(3840, 2160, 120, 1, 200)[98], 170);
+        assert_eq!(generate_edid(1920, 1080, 240, 1, 96)[98], 255);
     }
 
     #[test]
