@@ -22,15 +22,14 @@ Usage:
   ./redeploy-local [--host-restart] [--no-host-build] [--no-android] [--no-desktop-build] [--no-desktop-start] [--no-auto-deps]
 
 Flow (default):
-  1) stop host daemon processes
-  2) remove desktop user service unit
-  3) choose shared build revision (reuse current when rebuild is not required)
-  4) build host (release)
-  5) (optional) start host debug daemon in background
-  6) rebuild desktop app bundle
-  7) deploy Android APK to all connected ADB devices (force install)
-  8) run version doctor
-  9) launch desktop UI (after APK deploy)
+  1) choose shared build revision (reuse current when rebuild is not required)
+  2) build host (release); a failed build stops here and changes nothing running
+  3) stop host daemon processes and remove desktop user service unit
+  4) (optional) start host debug daemon in background
+  5) rebuild desktop app bundle
+  6) deploy Android APK to all connected ADB devices (force install)
+  7) run version doctor
+  8) launch desktop UI (after APK deploy)
 
 Notes:
   - Service is intentionally removed here; desktop UI should own service lifecycle.
@@ -540,6 +539,21 @@ if [[ ! -x "$ROOT_DIR/wbeam" ]]; then
   exit 1
 fi
 
+resolve_build_rev
+echo "[redeploy-local] build_rev=$BUILD_REV"
+
+ensure_host_build_deps
+ensure_android_build_deps
+
+if [[ "$HOST_BUILD" -eq 1 ]]; then
+  echo "[redeploy-local] host build (release)"
+  WBEAM_BUILD_REV="$BUILD_REV" ./wbeam host build
+else
+  echo "[redeploy-local] host build skipped (--no-host-build)"
+fi
+
+# Only a finished build replaces the running daemon and its service, so a failed
+# build leaves the user with the service they had.
 echo "[redeploy-local] host stop"
 ./wbeam host down || true
 
@@ -556,19 +570,6 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
 else
   echo "[redeploy-local] WARN: systemctl not found; service cleanup skipped"
-fi
-
-resolve_build_rev
-echo "[redeploy-local] build_rev=$BUILD_REV"
-
-ensure_host_build_deps
-ensure_android_build_deps
-
-if [[ "$HOST_BUILD" -eq 1 ]]; then
-  echo "[redeploy-local] host build (release)"
-  WBEAM_BUILD_REV="$BUILD_REV" ./wbeam host build
-else
-  echo "[redeploy-local] host build skipped (--no-host-build)"
 fi
 
 if [[ "$HOST_RESTART" -eq 1 ]]; then
