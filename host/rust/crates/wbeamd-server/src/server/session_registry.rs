@@ -5,7 +5,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tracing::info;
-use wbeamd_core::DaemonCore;
+use wbeamd_api::{ActiveConfig, ConfigPatch};
+use wbeamd_core::{CoreError, DaemonCore, LaunchRequest};
 
 #[derive(Clone)]
 pub(crate) struct SessionCore {
@@ -92,6 +93,8 @@ impl SessionRegistry {
         }
     }
 
+    /// Session for a /start: creates one, or moves the serial to the
+    /// requested port. Everything else must use `find_session`.
     pub(crate) async fn resolve_core(
         &self,
         serial: Option<&str>,
@@ -135,9 +138,12 @@ impl SessionRegistry {
             }
         }
 
+        let mut previous_launch = None;
         if let Some(existing) = mismatched {
-            self.release_mismatched_serial_core(normalized, requested_stream_port, existing)
-                .await;
+            previous_launch = Some(
+                self.release_mismatched_serial_core(normalized, requested_stream_port, existing)
+                    .await,
+            );
         }
 
         let mut guard = self.sessions.lock().await;
@@ -155,7 +161,11 @@ impl SessionRegistry {
             return core;
         }
 
-        self.create_serial_core(&mut guard, normalized, requested_stream_port)
+        let core = self.create_serial_core(&mut guard, normalized, requested_stream_port);
+        if let Some(launch) = previous_launch {
+            core.adopt_launch_request(launch).await;
+        }
+        core
     }
 
     async fn resolve_core_without_serial(
@@ -261,7 +271,7 @@ impl SessionRegistry {
         normalized: &str,
         requested_stream_port: Option<u16>,
         existing: SessionCore,
-    ) {
+    ) -> LaunchRequest {
         info!(
             serial = normalized,
             from_stream_port = existing.stream_port,
@@ -269,7 +279,9 @@ impl SessionRegistry {
             "releasing mismatched daemon session core for serial"
         );
         self.forget_core(&existing.core).await;
-        let _ = existing.core.stop().await;
+        let launch = existing.core.launch_request().await;
+        let _ = existing.core.close().await;
+        launch
     }
 
     fn bind_serial_to_requested_port(
@@ -319,6 +331,54 @@ impl SessionRegistry {
             stream_port, "created daemon session core"
         );
         core
+    }
+
+    /// Session that a request about an existing session refers to.
+    ///
+    /// Never creates, rebinds or stops one. A known serial decides alone,
+    /// because the port baked into the Android build may differ from the one
+    /// the host uses. A serial without a session is looked up by port, but only
+    /// among live streams: the app may have been built with the USB serial of a
+    /// device that is now connected as `adb-..._adb-tls-connect._tcp`.
+    pub(crate) async fn find_session(
+        &self,
+        serial: Option<&str>,
+        requested_stream_port: Option<u16>,
+    ) -> Option<Arc<DaemonCore>> {
+        let Some(serial) = Self::serial_key(serial) else {
+            return self
+                .resolve_core_readonly_without_serial(
+                    self.normalize_requested_port(requested_stream_port),
+                )
+                .await;
+        };
+        let port = self.normalize_requested_port(requested_stream_port);
+        let by_port = {
+            let guard = self.sessions.lock().await;
+            if let Some(existing) = guard.by_serial.get(serial) {
+                return Some(existing.core.clone());
+            }
+            self.lookup_by_port_or_default(&guard, port?)?
+        };
+        by_port.is_live().await.then_some(by_port)
+    }
+
+    /// Store a config for a device without a session; its next /start uses it.
+    pub(crate) fn save_config_for_next_start(
+        &self,
+        serial: Option<&str>,
+        requested_stream_port: Option<u16>,
+        patch: ConfigPatch,
+    ) -> Result<ActiveConfig, CoreError> {
+        let label = match Self::serial_key(serial) {
+            Some(serial) => format!("serial-{serial}"),
+            None => format!(
+                "port-{}",
+                self.normalize_requested_port(requested_stream_port)
+                    .unwrap_or(self.base_stream_port)
+            ),
+        };
+        DaemonCore::save_config_for_next_start(&self.root, &label, patch)
     }
 
     // NOSONAR S3776 - Session lookup logic requires nested conditionals

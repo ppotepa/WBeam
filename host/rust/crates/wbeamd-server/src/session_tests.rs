@@ -1,0 +1,381 @@
+//! What each endpoint may do to a session, driven through the real handlers
+//! with a stub streamer and a stub adb.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+
+use super::*;
+
+const CONTROL_PORT: u16 = 7001;
+const BASE_STREAM_PORT: u16 = 7000;
+
+/// Streams nothing: reports that it streams, records its arguments, waits.
+const STUB_STREAMER: &str = r#"#!/bin/sh
+args="$*"
+while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
+echo "$args" >> "$(dirname "$0")/args-$port"
+echo 'WBEAM_EVENT:{"event":"streaming_started","backend":"stub","port":0}'
+exec sleep 30
+"#;
+
+/// `adb -s <WxH>[-slow] shell wm size` reports that size, late when asked to.
+const STUB_ADB: &str = r#"#!/bin/sh
+case "$*" in
+  *"wm size"*)
+    case "$2" in *-slow) sleep 3;; esac
+    echo "Physical size: ${2%-slow}";;
+esac
+"#;
+
+fn stub_dir() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("wbeam-server-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in [
+            ("streamer", STUB_STREAMER),
+            ("adb", STUB_ADB),
+            // Never touch the display layout of the machine running the tests.
+            ("kscreen-doctor", "#!/bin/sh\nexit 1\n"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+        std::env::set_var("XDG_STATE_HOME", dir.join("state"));
+        std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
+        std::env::set_var("XDG_SESSION_TYPE", "wayland");
+        std::env::set_var("WBEAM_RUST_STREAMER_BIN", dir.join("streamer"));
+        dir
+    })
+}
+
+fn new_state() -> AppState {
+    let root = stub_dir().join("root");
+    let core = Arc::new(DaemonCore::new(root.clone(), BASE_STREAM_PORT, CONTROL_PORT));
+    AppState {
+        sessions: Arc::new(SessionRegistry::new(
+            root,
+            BASE_STREAM_PORT,
+            CONTROL_PORT,
+            core,
+        )),
+    }
+}
+
+fn session(serial: &str, port: u16) -> SessionQuery {
+    SessionQuery {
+        serial: Some(serial.to_string()),
+        stream_port: Some(port),
+        ..Default::default()
+    }
+}
+
+/// A start that needs no display backend on the machine running the tests.
+fn synthetic(serial: &str, port: u16) -> SessionQuery {
+    SessionQuery {
+        display_mode: Some("benchmark_game".to_string()),
+        ..session(serial, port)
+    }
+}
+
+async fn read(response: impl IntoResponse) -> (StatusCode, Value) {
+    let response = response.into_response();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+async fn start(state: &AppState, query: SessionQuery, patch: Value) -> (StatusCode, Value) {
+    let patch = serde_json::from_value(patch).unwrap();
+    read(post_start(State(state.clone()), Query(query), Some(Json(patch))).await).await
+}
+
+async fn stop(state: &AppState, query: SessionQuery) -> (StatusCode, Value) {
+    read(post_stop(State(state.clone()), Query(query)).await).await
+}
+
+async fn apply(state: &AppState, query: SessionQuery, patch: Value) -> (StatusCode, Value) {
+    let patch = serde_json::from_value(patch).unwrap();
+    read(post_apply(State(state.clone()), Query(query), Some(Json(patch))).await).await
+}
+
+async fn report(state: &AppState, query: SessionQuery) -> (StatusCode, Value) {
+    let sample = ClientMetricsRequest {
+        recv_fps: 60.0,
+        present_fps: 60.0,
+        ..Default::default()
+    };
+    read(post_client_metrics(State(state.clone()), Query(query), Some(Json(sample))).await).await
+}
+
+/// Registered session of `serial`, without any fallback by port.
+async fn registered(state: &AppState, serial: &str) -> Option<Arc<DaemonCore>> {
+    state
+        .sessions
+        .resolve_core_readonly(Some(serial), None)
+        .await
+}
+
+async fn wait_for(state: &AppState, serial: &str, expected: &str) -> Value {
+    // Generous: only a failing test waits this long, also on a busy machine.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut last = Value::Null;
+        if let Some(core) = registered(state, serial).await {
+            last = serde_json::to_value(core.health().await).unwrap();
+            if last["state"] == expected {
+                return last;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{serial} never reached {expected}: {last}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn launches(port: u16) -> Vec<String> {
+    std::fs::read_to_string(stub_dir().join(format!("args-{port}")))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test]
+async fn reports_naming_another_port_leave_the_session_running() {
+    let state = new_state();
+    let (status, _) = start(&state, synthetic("dev-a", 7101), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let before = wait_for(&state, "dev-a", "STREAMING").await;
+
+    // The port baked into the Android build differs from the host's.
+    let (status, metrics) = report(&state, session("dev-a", 7199)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metrics["run_id"], before["run_id"]);
+    let tuning = TuningStatusPatch {
+        phase: Some("probe".to_string()),
+        ..Default::default()
+    };
+    let (status, _) = read(
+        post_tuning(
+            State(state.clone()),
+            Query(session("dev-a", 7199)),
+            Some(Json(tuning)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = apply(&state, session("dev-a", 7199), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let after = wait_for(&state, "dev-a", "STREAMING").await;
+    assert_eq!(after["run_id"], before["run_id"]);
+    assert_eq!(after["stream_port"], 7101);
+    assert_eq!(launches(7101).len(), 1);
+    stop(&state, session("dev-a", 7101)).await;
+}
+
+#[tokio::test]
+async fn late_reports_do_not_bring_a_stopped_session_back() {
+    let state = new_state();
+    start(&state, synthetic("dev-b", 7111), json!({})).await;
+    wait_for(&state, "dev-b", "STREAMING").await;
+    stop(&state, session("dev-b", 7111)).await;
+    assert!(registered(&state, "dev-b").await.is_none());
+
+    let (status, metrics) = report(&state, session("dev-b", 7111)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metrics["state"], "IDLE");
+    let (status, tuning) = read(
+        post_tuning(
+            State(state.clone()),
+            Query(session("dev-b", 7111)),
+            Some(Json(TuningStatusPatch::default())),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tuning["state"], "IDLE");
+    assert!(registered(&state, "dev-b").await.is_none());
+}
+
+#[tokio::test]
+async fn apply_without_a_session_is_kept_for_the_next_start() {
+    let state = new_state();
+    let (status, resp) = apply(&state, session("dev-c", 7121), json!({"fps": 37})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["state"], "IDLE");
+    assert_eq!(resp["active_config"]["fps"], 37);
+    assert!(registered(&state, "dev-c").await.is_none());
+
+    let (status, resp) = apply(&state, session("dev-c", 7121), json!({"encoder": "vp9"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+
+    // The Android app starts with an empty body right after /apply.
+    start(&state, synthetic("dev-c", 7121), json!({})).await;
+    wait_for(&state, "dev-c", "STREAMING").await;
+    assert!(launches(7121)[0].contains("--fps 37"));
+    stop(&state, session("dev-c", 7121)).await;
+}
+
+#[tokio::test]
+async fn a_report_with_an_unknown_serial_reaches_the_live_stream_on_its_port() {
+    let state = new_state();
+    let wireless = "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp";
+    start(&state, synthetic(wireless, 7131), json!({})).await;
+    wait_for(&state, wireless, "STREAMING").await;
+
+    report(&state, session("TESTPAD1", 7131)).await;
+    let core = registered(&state, wireless).await.unwrap();
+    assert!(core.metrics().await.metrics.latest_client_metrics.is_some());
+    assert!(registered(&state, "TESTPAD1").await.is_none());
+
+    stop(&state, session(wireless, 7131)).await;
+    let (_, metrics) = report(&state, session("TESTPAD1", 7131)).await;
+    assert_eq!(metrics["action"], "ignored:no-session");
+}
+
+#[tokio::test]
+async fn start_without_a_backend_keeps_the_one_in_use() {
+    let state = new_state();
+    let evdi = SessionQuery {
+        capture_backend: Some("evdi".to_string()),
+        ..synthetic("dev-d", 7141)
+    };
+    start(&state, evdi, json!({})).await;
+    wait_for(&state, "dev-d", "STREAMING").await;
+
+    // What the Android app sends: no backend, no mode, then changed settings.
+    start(&state, session("dev-d", 7141), json!({})).await;
+    apply(&state, session("dev-d", 7141), json!({"fps": 41})).await;
+    wait_for(&state, "dev-d", "STREAMING").await;
+
+    let launches = launches(7141);
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    for launch in &launches {
+        assert!(launch.contains("--capture-backend evdi"), "{launch}");
+        assert!(launch.contains("--benchmark-game"), "{launch}");
+    }
+    stop(&state, session("dev-d", 7141)).await;
+}
+
+#[tokio::test]
+async fn moving_a_session_to_another_port_keeps_its_backend() {
+    let state = new_state();
+    let evdi = SessionQuery {
+        capture_backend: Some("evdi".to_string()),
+        ..synthetic("dev-e", 7151)
+    };
+    start(&state, evdi, json!({})).await;
+    wait_for(&state, "dev-e", "STREAMING").await;
+
+    start(&state, session("dev-e", 7152), json!({})).await;
+    let health = wait_for(&state, "dev-e", "STREAMING").await;
+    assert_eq!(health["stream_port"], 7152);
+    let launch = &launches(7152)[0];
+    assert!(launch.contains("--capture-backend evdi"), "{launch}");
+    assert!(launch.contains("--benchmark-game"), "{launch}");
+    stop(&state, session("dev-e", 7152)).await;
+}
+
+#[tokio::test]
+async fn an_unknown_backend_is_refused_before_it_touches_a_session() {
+    let state = new_state();
+    let bogus = |port| SessionQuery {
+        capture_backend: Some("foo".to_string()),
+        ..synthetic("dev-f", port)
+    };
+    let (status, resp) = start(&state, bogus(7161), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(resp["error"].as_str().unwrap().contains("'foo'"), "{resp}");
+    assert!(registered(&state, "dev-f").await.is_none());
+
+    start(&state, synthetic("dev-f", 7161), json!({})).await;
+    let before = wait_for(&state, "dev-f", "STREAMING").await;
+    let (status, _) = start(&state, bogus(7162), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let after = wait_for(&state, "dev-f", "STREAMING").await;
+    assert_eq!(after["run_id"], before["run_id"]);
+    stop(&state, session("dev-f", 7161)).await;
+}
+
+#[tokio::test]
+async fn a_slow_adb_neither_delays_the_answer_nor_loses_the_start() {
+    let state = new_state();
+    let serial = "1600x2560-slow";
+    let virtual_monitor = SessionQuery {
+        display_mode: Some("virtual_monitor".to_string()),
+        ..session(serial, 7171)
+    };
+    let asked_at = Instant::now();
+    let (status, resp) = start(&state, virtual_monitor, json!({})).await;
+    // adb takes 3 s here.
+    assert!(asked_at.elapsed() < Duration::from_millis(2500));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["state"], "STARTING");
+
+    wait_for(&state, serial, "STREAMING").await;
+    assert!(launches(7171)[0].contains("--size 2560x1600"));
+    stop(&state, session(serial, 7171)).await;
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_does_not_cut_a_restart_in_half() {
+    let state = new_state();
+    start(&state, synthetic("dev-g", 7181), json!({})).await;
+    let before = wait_for(&state, "dev-g", "STREAMING").await;
+
+    // Killing the old streamer takes 300 ms; the client leaves earlier.
+    let request = apply(&state, session("dev-g", 7181), json!({"fps": 43}));
+    assert!(tokio::time::timeout(Duration::from_millis(100), request)
+        .await
+        .is_err());
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let health = wait_for(&state, "dev-g", "STREAMING").await;
+        if health["run_id"] != before["run_id"] {
+            assert_eq!(health["stream_process_alive"], true);
+            break;
+        }
+        assert!(Instant::now() < deadline, "restart was lost: {health}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(launches(7181).last().unwrap().contains("--fps 43"));
+    stop(&state, session("dev-g", 7181)).await;
+}
+
+#[tokio::test]
+async fn a_start_that_loses_the_race_with_stop_gets_a_registered_session() {
+    let state = new_state();
+    start(&state, synthetic("dev-h", 7191), json!({})).await;
+    wait_for(&state, "dev-h", "STREAMING").await;
+    // A stop closed the session but has not removed it from the registry yet.
+    let closed = registered(&state, "dev-h").await.unwrap();
+    closed.close().await.unwrap();
+
+    let (status, _) = start(&state, synthetic("dev-h", 7191), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    wait_for(&state, "dev-h", "STREAMING").await;
+    let current = registered(&state, "dev-h").await.unwrap();
+    assert!(!Arc::ptr_eq(&current, &closed));
+    stop(&state, session("dev-h", 7191)).await;
+    assert!(registered(&state, "dev-h").await.is_none());
+}

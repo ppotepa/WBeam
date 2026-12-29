@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
@@ -11,8 +12,10 @@ use clap::Parser;
 use serde::Deserialize;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
-use wbeamd_api::{ClientMetricsRequest, ConfigPatch, TuningStatusPatch};
-use wbeamd_core::DaemonCore;
+use wbeamd_api::{
+    ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse, TuningStatusPatch,
+};
+use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
 use server::kscreen_layout;
@@ -21,6 +24,13 @@ use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
 };
 use server::session_registry::{SessionQuery, SessionRegistry};
+
+#[cfg(all(test, unix))]
+mod session_tests;
+
+/// How long a lifecycle request waits before it answers with the current
+/// status. The transition continues; the Android client gives up after 1.5 s.
+const TRANSITION_RESPONSE_BUDGET: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Parser)]
 #[command(name = "wbeamd-rust", about = "WayBeam host daemon in Rust")]
@@ -432,61 +442,158 @@ async fn get_virtual_doctor(
     Json(core.virtual_doctor().await)
 }
 
+/// Wait briefly for a transition that runs in its own task, so that neither a
+/// slow adb nor an impatient client leaves it half done.
+async fn within_response_budget<T: Send + 'static>(
+    transition: impl std::future::Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let task = tokio::spawn(transition);
+    match tokio::time::timeout(TRANSITION_RESPONSE_BUDGET, task).await {
+        Ok(Ok(result)) => Some(result),
+        Ok(Err(err)) => {
+            error!(error = %err, "session transition task failed");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Answer for a device that has no session: the usual shape, state IDLE.
+async fn sessionless_status(state: &AppState, query: &SessionQuery) -> StatusResponse {
+    let mut resp = state.sessions.default_core().status().await;
+    resp.base.state = "IDLE".to_string();
+    resp.base.effective_runtime_config = None;
+    resp.base.run_id = 0;
+    resp.base.last_error = String::new();
+    resp.base.target_serial = query
+        .serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(port) = query.stream_port.filter(|port| *port > 0) {
+        resp.base.stream_port = port;
+    }
+    resp
+}
+
+/// Current status of the session the query names, for a transition that is
+/// still running when the response is due.
+async fn pending_status(
+    state: &AppState,
+    query: &SessionQuery,
+    state_without_session: &str,
+) -> StatusResponse {
+    match state
+        .sessions
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await
+    {
+        Some(core) => core.status().await,
+        None => {
+            let mut resp = sessionless_status(state, query).await;
+            resp.base.state = state_without_session.to_string();
+            resp
+        }
+    }
+}
+
+async fn session_error_response(
+    state: &AppState,
+    query: &SessionQuery,
+    err: CoreError,
+) -> axum::response::Response {
+    let core = state
+        .sessions
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await
+        .unwrap_or_else(|| state.sessions.default_core());
+    core_error_response(core, err).await
+}
+
 async fn post_start(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
     body: Option<Json<ConfigPatch>>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state.sessions.resolve_core(serial, query.stream_port).await;
-    apply_start_overrides(&core, &query, serial).await;
     let patch = body.map(|Json(v)| v).unwrap_or_default();
-    let host_probe = core.host_probe().await;
-    let selected_backend = selected_capture_backend(&query, host_probe.capture_mode.as_str());
-    let is_wayland_portal = selected_backend == "wayland_portal";
-    let is_evdi = selected_backend == "evdi";
-    let pre_enabled_outputs = pre_enabled_outputs_for_backend(is_wayland_portal, is_evdi);
-    let start_result = run_start_with_portal_gate(&state, &core, patch, is_wayland_portal).await;
-    match start_result {
-        Ok(resp) => {
-            // Run layout configuration in background — don't block the HTTP response.
-            let state_bg = state.clone();
-            let serial_bg = serial.map(|s| s.to_string());
-            tokio::spawn(async move {
-                post_start_output_layout(
-                    &state_bg,
-                    serial_bg.as_deref(),
-                    pre_enabled_outputs.as_ref(),
-                    is_wayland_portal,
-                    is_evdi,
-                )
-                .await;
-            });
+    let overrides = StartOverrides {
+        display_mode: query.display_mode.clone(),
+        capture_backend: query.capture_backend.clone(),
+    };
+    // Before a session is created or moved to another port.
+    if let Err(err) = overrides.validate() {
+        return session_error_response(&state, &query, err).await;
+    }
+    info!(
+        serial = query.serial.as_deref().unwrap_or("default"),
+        stream_port = query.stream_port.unwrap_or(0),
+        display_mode = query.display_mode.as_deref().unwrap_or("-"),
+        capture_backend = query.capture_backend.as_deref().unwrap_or("-"),
+        size = patch.size.as_deref().unwrap_or("-"),
+        "start requested"
+    );
+
+    let started = within_response_budget(start_session(
+        state.clone(),
+        query.clone(),
+        patch,
+        overrides,
+    ))
+    .await;
+    match started {
+        Some(Ok(resp)) => (StatusCode::OK, Json(resp)).into_response(),
+        Some(Err((core, err))) => core_error_response(core, err).await,
+        None => {
+            let resp = pending_status(&state, &query, "STARTING").await;
             (StatusCode::OK, Json(resp)).into_response()
         }
-        Err(err) => core_error_response(core, err).await,
     }
 }
 
-async fn apply_start_overrides(core: &Arc<DaemonCore>, query: &SessionQuery, serial: Option<&str>) {
-    if query.display_mode.is_some() {
-        tracing::info!(
-            serial = serial.unwrap_or("default"),
-            stream_port = query.stream_port.unwrap_or(0),
-            display_mode = query.display_mode.as_deref().unwrap_or(""),
-            "start: display_mode override"
-        );
-        core.set_display_mode(query.display_mode.as_deref()).await;
-    }
-    if let Some(ref backend) = query.capture_backend {
-        tracing::info!(
-            serial = serial.unwrap_or("default"),
-            capture_backend = backend.as_str(),
-            "start: capture_backend override"
-        );
-        core.set_capture_backend(Some(backend.as_str())).await;
-    } else {
-        core.set_capture_backend(None).await;
+async fn start_session(
+    state: AppState,
+    query: SessionQuery,
+    patch: ConfigPatch,
+    overrides: StartOverrides,
+) -> Result<StatusResponse, (Arc<DaemonCore>, CoreError)> {
+    let serial = query.serial.as_deref();
+    loop {
+        let core = state.sessions.resolve_core(serial, query.stream_port).await;
+        let backend = match core.planned_capture_backend(&overrides).await {
+            Ok(backend) => backend,
+            Err(err) => return Err((core, err)),
+        };
+        let is_wayland_portal = backend == "wayland_portal";
+        let is_evdi = backend == "evdi";
+        let pre_enabled_outputs = pre_enabled_outputs_for_backend(is_wayland_portal, is_evdi);
+        let result = run_start_with_portal_gate(
+            &state,
+            &core,
+            patch.clone(),
+            overrides.clone(),
+            is_wayland_portal,
+        )
+        .await;
+        match result {
+            Ok(resp) => {
+                // Run layout configuration in background — don't block the HTTP response.
+                tokio::spawn(async move {
+                    post_start_output_layout(
+                        &state,
+                        query.serial.as_deref(),
+                        pre_enabled_outputs.as_ref(),
+                        is_wayland_portal,
+                        is_evdi,
+                    )
+                    .await;
+                });
+                return Ok(resp);
+            }
+            // A stop closed this session after the lookup; start a fresh one.
+            Err(CoreError::SessionClosed) => state.sessions.forget_core(&core).await,
+            Err(err) => return Err((core, err)),
+        }
     }
 }
 
@@ -505,22 +612,15 @@ async fn run_start_with_portal_gate(
     state: &AppState,
     core: &Arc<DaemonCore>,
     patch: ConfigPatch,
+    overrides: StartOverrides,
     is_wayland_portal: bool,
-) -> Result<wbeamd_api::StatusResponse, wbeamd_core::CoreError> {
+) -> Result<StatusResponse, CoreError> {
     if is_wayland_portal {
         let _guard = state.sessions.portal_start_gate.lock().await;
-        core.start(patch).await
+        core.start_with(patch, overrides).await
     } else {
-        core.start(patch).await
+        core.start_with(patch, overrides).await
     }
-}
-
-fn selected_capture_backend<'a>(query: &'a SessionQuery, probe_backend: &'a str) -> &'a str {
-    query
-        .capture_backend
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or(probe_backend)
 }
 
 async fn post_start_output_layout(
@@ -550,22 +650,30 @@ async fn post_stop(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let maybe_core = state
+    let Some(core) = state
         .sessions
-        .resolve_core_readonly(serial, query.stream_port)
-        .await;
-    if maybe_core.is_none() && serial.map(|s| !s.trim().is_empty()).unwrap_or(false) {
-        let resp = state.sessions.default_core().status().await;
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await
+    else {
+        let resp = sessionless_status(&state, &query).await;
         return (StatusCode::OK, Json(resp)).into_response();
-    }
-    let core = maybe_core.unwrap_or_else(|| state.sessions.default_core());
-    match core.stop().await {
-        Ok(resp) => {
-            state.sessions.forget_core(&core).await;
-            (StatusCode::OK, Json(resp)).into_response()
+    };
+    let sessions = state.sessions.clone();
+    let stopping = core.clone();
+    let stopped = within_response_budget(async move {
+        // The default session lives as long as the daemon.
+        if Arc::ptr_eq(&stopping, &sessions.default_core()) {
+            return stopping.stop().await;
         }
-        Err(err) => core_error_response(core, err).await,
+        let result = stopping.close().await;
+        sessions.forget_core(&stopping).await;
+        result
+    })
+    .await;
+    match stopped {
+        Some(Ok(resp)) => (StatusCode::OK, Json(resp)).into_response(),
+        Some(Err(err)) => core_error_response(core, err).await,
+        None => (StatusCode::OK, Json(core.status().await)).into_response(),
     }
 }
 
@@ -574,12 +682,37 @@ async fn post_apply(
     Query(query): Query<SessionQuery>,
     body: Option<Json<ConfigPatch>>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state.sessions.resolve_core(serial, query.stream_port).await;
     let patch = body.map(|Json(v)| v).unwrap_or_default();
-    match core.apply(patch).await {
-        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        Err(err) => core_error_response(core, err).await,
+    let core = state
+        .sessions
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await;
+    if let Some(core) = core {
+        let applying = core.clone();
+        let session_patch = patch.clone();
+        let applied =
+            within_response_budget(async move { applying.apply(session_patch).await }).await;
+        match applied {
+            Some(Ok(resp)) => return (StatusCode::OK, Json(resp)).into_response(),
+            Some(Err(CoreError::SessionClosed)) => {}
+            Some(Err(err)) => return core_error_response(core, err).await,
+            None => return (StatusCode::OK, Json(core.status().await)).into_response(),
+        }
+    }
+
+    // The Android app sends its settings with /apply right before /start, so
+    // keep them for that start instead of opening a session here.
+    match state.sessions.save_config_for_next_start(
+        query.serial.as_deref(),
+        query.stream_port,
+        patch,
+    ) {
+        Ok(cfg) => {
+            let mut resp = sessionless_status(&state, &query).await;
+            resp.base.active_config = cfg;
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(err) => core_error_response(state.sessions.default_core(), err).await,
     }
 }
 
@@ -588,10 +721,15 @@ async fn post_tuning(
     Query(query): Query<SessionQuery>,
     body: Option<Json<TuningStatusPatch>>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state.sessions.resolve_core(serial, query.stream_port).await;
     let patch = body.map(|Json(v)| v).unwrap_or_default();
-    let resp = core.update_tuning_status(patch).await;
+    let resp = match state
+        .sessions
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await
+    {
+        Some(core) => core.update_tuning_status(patch).await,
+        None => sessionless_status(&state, &query).await,
+    };
     (StatusCode::OK, Json(resp)).into_response()
 }
 
@@ -600,9 +738,20 @@ async fn post_client_metrics(
     Query(query): Query<SessionQuery>,
     body: Option<Json<ClientMetricsRequest>>,
 ) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state.sessions.resolve_core(serial, query.stream_port).await;
     let payload = body.map(|Json(v)| v).unwrap_or_default();
+    let Some(core) = state
+        .sessions
+        .find_session(query.serial.as_deref(), query.stream_port)
+        .await
+    else {
+        // A report can arrive after its session was stopped. That is normal.
+        let resp = ClientMetricsResponse {
+            base: sessionless_status(&state, &query).await.base,
+            ok: true,
+            action: "ignored:no-session".to_string(),
+        };
+        return (StatusCode::OK, Json(resp)).into_response();
+    };
     match core.ingest_client_metrics(payload).await {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => core_error_response(core, err).await,

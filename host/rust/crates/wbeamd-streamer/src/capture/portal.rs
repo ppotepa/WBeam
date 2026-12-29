@@ -4,11 +4,12 @@
 //! and returns the PipeWire file descriptor + node ID needed to build the
 //! GStreamer source element.
 
-use std::os::unix::io::{FromRawFd, OwnedFd};
+use std::os::unix::io::OwnedFd;
 use std::path::Path;
 
-use anyhow::{Context, Result};
-use ashpd::desktop::screencast::{PersistMode, Screencast, SourceType};
+use anyhow::{anyhow, bail, Context, Result};
+use ashpd::desktop::screencast::{Screencast, SourceType};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::WindowIdentifier;
 
 use crate::cli::{ResolvedConfig, WaylandSourceType};
@@ -28,54 +29,36 @@ pub struct PortalStream {
 /// Open a screencasting portal session and return the PipeWire stream handle.
 pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream> {
     let proxy = Screencast::new().await?;
-    let session = proxy.create_session().await?;
     let source_type = match cfg.wayland_source_type {
         WaylandSourceType::Monitor => SourceType::Monitor,
         WaylandSourceType::Virtual => SourceType::Virtual,
     };
-    let persist_mode = match cfg.portal_persist_mode {
-        1 => PersistMode::Application,
-        2 => PersistMode::ExplicitlyRevoked,
-        _ => PersistMode::DoNot,
-    };
+    // A portal that lacks the source closes the session, and the next call
+    // would then fail with an unrelated "Invalid session".
+    if let Ok(available) = proxy.available_source_types().await {
+        if !available.contains(source_type) {
+            bail!(missing_source_message(source_type));
+        }
+    }
     let restore_token = cfg
         .restore_token_file
         .as_deref()
         .and_then(read_restore_token_file);
 
-    let select_with_token = async {
-        proxy
-            .select_sources(
-                &session,
-                cfg.cursor_mode,
-                source_type.into(),
-                false, // multiple=false: single monitor, no extra allocations
-                restore_token.as_deref(),
-                persist_mode,
-            )
-            .await
-    };
-
-    if let Err(err) = select_with_token.await {
-        if restore_token.is_some() {
+    let session = match open_session(&proxy, cfg, source_type, restore_token.as_deref()).await {
+        Err(err) if restore_token.is_some() => {
             eprintln!("[wbeam] restore-token select failed, retrying without token: {err}");
-            proxy
-                .select_sources(
-                    &session,
-                    cfg.cursor_mode,
-                    source_type.into(),
-                    false,
-                    None,
-                    persist_mode,
-                )
-                .await?;
-        } else {
-            return Err(err.into());
+            // The failed attempt closed its session.
+            open_session(&proxy, cfg, source_type, None).await
         }
-    }
+        result => result,
+    }?;
 
-    let start = proxy.start(&session, &WindowIdentifier::default()).await?;
-    let results = start.response()?;
+    let results = proxy
+        .start(&session, &WindowIdentifier::default())
+        .await?
+        .response()
+        .map_err(readable)?;
     if let Some(token) = results.restore_token() {
         if let Some(path) = cfg.restore_token_file.as_deref() {
             if let Err(err) = write_restore_token_file(path, token) {
@@ -90,12 +73,59 @@ pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream>
         .context("Portal returned no streams")?
         .pipe_wire_node_id();
 
-    // The portal hands us ownership of the fd; wrap in OwnedFd for RAII cleanup.
-    // SAFETY: the returned i32 is a freshly-opened, uniquely-owned file descriptor.
-    let raw = proxy.open_pipe_wire_remote(&session).await?;
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // The portal hands us ownership of the fd; `OwnedFd` closes it on drop.
+    let fd = proxy.open_pipe_wire_remote(&session).await?;
 
     Ok(PortalStream { fd, node_id })
+}
+
+async fn open_session<'a>(
+    proxy: &Screencast<'a>,
+    cfg: &ResolvedConfig,
+    source_type: SourceType,
+    restore_token: Option<&str>,
+) -> Result<Session<'a, Screencast<'a>>> {
+    let persist_mode = match cfg.portal_persist_mode {
+        1 => PersistMode::Application,
+        2 => PersistMode::ExplicitlyRevoked,
+        _ => PersistMode::DoNot,
+    };
+    let session = proxy.create_session().await?;
+    proxy
+        .select_sources(
+            &session,
+            cfg.cursor_mode,
+            source_type.into(),
+            false, // multiple=false: single monitor, no extra allocations
+            restore_token,
+            persist_mode,
+        )
+        .await?
+        .response()
+        .map_err(readable)?;
+    Ok(session)
+}
+
+fn missing_source_message(source_type: SourceType) -> &'static str {
+    match source_type {
+        SourceType::Virtual => {
+            "This desktop's screen sharing can't add a display. Use the EVDI driver, or mirror a screen."
+        }
+        _ => "This desktop's screen sharing can't show a whole screen.",
+    }
+}
+
+/// The panel shows this text, so it names what happened on the desktop.
+fn readable(err: ashpd::Error) -> anyhow::Error {
+    match err {
+        ashpd::Error::Response(ResponseError::Cancelled) => {
+            anyhow!("Screen sharing was cancelled in the desktop's permission window.")
+        }
+        ashpd::Error::Response(ResponseError::Other) => {
+            anyhow!("The desktop refused to share the screen.")
+        }
+        other => other.into(),
+    }
 }
 
 fn read_restore_token_file(path: &str) -> Option<String> {

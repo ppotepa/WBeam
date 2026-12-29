@@ -209,7 +209,8 @@ fn configure_videorate(rate: &gst::Element, fps: u32, drop_only: bool) {
 
 fn configure_parse(parse: &gst::Element) {
     parse.set_property("disable-passthrough", true);
-    parse.set_property("config-interval", 60i32);
+    // Parameter sets with every keyframe: a new client starts at the cached one.
+    parse.set_property("config-interval", -1i32);
 }
 
 fn configure_encoder_path(
@@ -298,6 +299,37 @@ fn attach_fps_probe(sink: &gst::Element) -> Arc<AtomicU64> {
     fps_counter
 }
 
+/// Ask the encoder upstream of `sink_pad` for an IDR frame.
+///
+/// The request travels upstream, so it is pushed out of the sink pad. Sending
+/// it to that pad is the downstream direction, which GStreamer refuses.
+fn push_keyframe_request(sink_pad: &gst::Pad) -> bool {
+    sink_pad.push_event(
+        gst_video::UpstreamForceKeyUnitEvent::builder()
+            .all_headers(true)
+            .build(),
+    )
+}
+
+/// Ask for an IDR frame, so that a new client can decode from the start.
+pub fn request_keyframe(sink: &impl IsA<gst::Element>) -> bool {
+    sink.static_pad("sink")
+        .is_some_and(|pad| push_keyframe_request(&pad))
+}
+
+/// Call `callback` once, when the first encoded frame reaches the sink.
+pub fn on_first_encoded_frame(
+    sink: &impl IsA<gst::Element>,
+    callback: impl Fn() + Send + Sync + 'static,
+) {
+    if let Some(pad) = sink.static_pad("sink") {
+        let _ = pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            callback();
+            gst::PadProbeReturn::Remove
+        });
+    }
+}
+
 fn attach_wake_discont_force_key_probe(
     elements: &PipelineElements,
     runtime: &PipelineRuntime,
@@ -313,7 +345,8 @@ fn attach_wake_discont_force_key_probe(
         return;
     };
 
-    let min_interval = Duration::from_millis(80);
+    // x264enc does not limit the rate of requests itself, see encode/h264.rs.
+    let min_interval = Duration::from_secs(1);
     let last_request_at = Arc::new(Mutex::new(Instant::now() - min_interval));
     let encoder_backend = runtime.encoder_name.to_string();
     let capture_backend = runtime.capture_backend_name.to_string();
@@ -332,10 +365,7 @@ fn attach_wake_discont_force_key_probe(
             }
         }
         if should_request {
-            let event = gst_video::UpstreamForceKeyUnitEvent::builder()
-                .all_headers(true)
-                .build();
-            let sent = upstream_event_pad.send_event(event);
+            let sent = push_keyframe_request(&upstream_event_pad);
             println!(
                 "[wbeam] wake-discont => force-key-unit request sent={} encoder={} capture={}",
                 sent, encoder_backend, capture_backend
@@ -346,13 +376,6 @@ fn attach_wake_discont_force_key_probe(
 }
 
 fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
-    if cfg.encoder == "h265" && !runtime.hevc {
-        eprintln!(
-            "[wbeam] WARN: H.265 encoder unavailable (nvh265enc/x265enc); falling back to H.264 backend={}",
-            runtime.encoder_name
-        );
-    }
-
     if runtime.mode_png {
         println!(
             "[wbeam] encoder-select requested={} backend={} raw_format={} fps={} bitrate={}kbps",
@@ -532,6 +555,246 @@ mod tests {
 
         let caps_without_rate = raw_caps(&cfg, &test_runtime(true, false, false));
         assert!(!caps_without_rate.to_string().contains("framerate="));
+    }
+
+    /// One white BGRx frame without a pixel aspect ratio, as EVDI delivers it,
+    /// through the converter, the scaler and the raw caps of `cfg`. Returns the
+    /// luma plane and its stride.
+    fn scale_white_frame(source: (i32, i32), cfg: &ResolvedConfig) -> (Vec<u8>, usize) {
+        let runtime = test_runtime(false, false, false);
+        let src = build_element("appsrc", "src").unwrap();
+        let convert = build_element("videoconvert", "conv").unwrap();
+        let scale = create_scale_element(cfg).unwrap();
+        let caps = build_element("capsfilter", "caps1").unwrap();
+        caps.set_property("caps", raw_caps(cfg, &runtime));
+        let sink = build_element("appsink", "sink").unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline
+            .add_many([&src, &convert, &scale, &caps, &sink])
+            .unwrap();
+        gst::Element::link_many([&src, &convert, &scale, &caps, &sink]).unwrap();
+
+        let appsrc = src.dynamic_cast::<gst_app::AppSrc>().unwrap();
+        appsrc.set_format(gst::Format::Time);
+        appsrc.set_caps(Some(
+            &gst::Caps::builder("video/x-raw")
+                .field("format", "BGRx")
+                .field("width", source.0)
+                .field("height", source.1)
+                .field("framerate", gst::Fraction::new(60, 1))
+                .build(),
+        ));
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let white = vec![255u8; (source.0 * source.1 * 4) as usize];
+        appsrc.push_buffer(gst::Buffer::from_slice(white)).unwrap();
+        let sample = sink
+            .dynamic_cast::<gst_app::AppSink>()
+            .unwrap()
+            .try_pull_sample(gst::ClockTime::from_seconds(5))
+            .expect("raw caps did not negotiate");
+        pipeline.set_state(gst::State::Null).unwrap();
+
+        let info = gst_video::VideoInfo::from_caps(sample.caps().unwrap()).unwrap();
+        assert_eq!((info.width(), info.height()), (cfg.width, cfg.height));
+        assert_eq!(info.par(), gst::Fraction::new(1, 1));
+        let buffer = sample.buffer().unwrap().map_readable().unwrap();
+        (buffer.as_slice().to_vec(), info.stride()[0] as usize)
+    }
+
+    #[test]
+    fn a_source_of_another_shape_gets_borders_instead_of_being_squashed() {
+        init_gst();
+        if gst::ElementFactory::find("videoscale").is_none() {
+            eprintln!("skipped: gstreamer1.0-plugins-base is not installed");
+            return;
+        }
+        let portrait = ResolvedConfig {
+            width: 800,
+            height: 1280,
+            ..test_config()
+        };
+        let (luma, stride) = scale_white_frame((1280, 800), &portrait);
+        // 1280x800 fits as 800x500, with 390 black lines above and below.
+        let is_white = |x: usize, y: usize| luma[y * stride + x] > 200;
+        assert!(!is_white(400, 380));
+        assert!(is_white(400, 400));
+        assert!(is_white(5, 640) && is_white(795, 640));
+        assert!(is_white(400, 880));
+        assert!(!is_white(400, 900));
+
+        // The usual case, source and output alike, is left untouched. It also
+        // has to negotiate without a scaler.
+        for skip_videoscale in [false, true] {
+            let same = ResolvedConfig {
+                skip_videoscale,
+                ..test_config()
+            };
+            let (luma, stride) = scale_white_frame((1280, 800), &same);
+            for (x, y) in [(0, 0), (1279, 0), (0, 799), (1279, 799)] {
+                assert!(luma[y * stride + x] > 200, "border at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyframe_request_travels_upstream_to_the_encoder() {
+        init_gst();
+        let src = build_element("fakesrc", "src").unwrap();
+        src.set_property("is-live", true);
+        let encoder = build_element("identity", "enc").unwrap();
+        let sink = build_element("fakesink", "sink").unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&src, &encoder, &sink]).unwrap();
+        gst::Element::link_many([&src, &encoder, &sink]).unwrap();
+
+        let requests = Arc::new(AtomicU64::new(0));
+        let seen = requests.clone();
+        let encoder_src = encoder.static_pad("src").unwrap();
+        encoder_src.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+            if info
+                .event()
+                .is_some_and(|event| gst_video::ForceKeyUnitEvent::is(event))
+            {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            gst::PadProbeReturn::Ok
+        });
+        pipeline.set_state(gst::State::Playing).unwrap();
+        request_keyframe(&sink);
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn x264_honours_every_keyframe_request() {
+        assert_honours_every_keyframe_request("x264enc", "x264", "h264parse");
+    }
+
+    #[test]
+    fn x265_honours_every_keyframe_request() {
+        assert_honours_every_keyframe_request("x265enc", "x265", "h265parse");
+    }
+
+    fn assert_honours_every_keyframe_request(factory: &str, backend: &str, parser: &str) {
+        // The wake probe always asks for one with the first frame.
+        let requests = [0, 2, 5, 6];
+        let Some(frames) = encode((factory, backend, parser), 600, &requests) else {
+            return;
+        };
+        let keyframes: Vec<_> = (0..).zip(&frames).filter(|(_, (key, _))| *key).collect();
+        let positions: Vec<u64> = keyframes.iter().map(|(second, _)| *second).collect();
+        assert_eq!(positions, requests);
+    }
+
+    #[test]
+    fn every_h265_keyframe_can_start_a_decoder() {
+        const VPS_SPS_PPS: [u8; 3] = [32, 33, 34];
+        let Some(frames) = encode(("x265enc", "x265", "h265parse"), 3, &[]) else {
+            return;
+        };
+        let keyframes: Vec<_> = frames.iter().filter(|(key, _)| *key).collect();
+        assert!(keyframes.len() >= 2);
+        for (_, data) in keyframes {
+            let nal_types: Vec<u8> = data
+                .windows(4)
+                .filter(|bytes| bytes[..3] == [0, 0, 1])
+                .map(|bytes| (bytes[3] >> 1) & 0x3f)
+                .collect();
+            assert_eq!(nal_types[..3], VPS_SPS_PPS);
+        }
+    }
+
+    /// Encode eight frames, one per second as on a static screen, and request a
+    /// keyframe before those in `requests`. None if the encoder is missing.
+    fn encode(
+        (factory, backend, parser): (&str, &str, &str),
+        gop: u32,
+        requests: &[u64],
+    ) -> Option<Vec<(bool, Vec<u8>)>> {
+        init_gst();
+        if gst::ElementFactory::find(factory).is_none() {
+            eprintln!("skipped: {factory} is not installed");
+            return None;
+        }
+        let src = build_element("appsrc", "src").unwrap();
+        let encoder = build_element(factory, "enc").unwrap();
+        configure_encoder(&encoder, backend, 2_000, 60, "p4", false, gop);
+        let parse = build_element(parser, "parse").unwrap();
+        configure_parse(&parse);
+        let sink = build_element("appsink", "sink").unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&src, &encoder, &parse, &sink]).unwrap();
+        gst::Element::link_many([&src, &encoder, &parse, &sink]).unwrap();
+        let appsrc = src.dynamic_cast::<gst_app::AppSrc>().unwrap();
+        appsrc.set_format(gst::Format::Time);
+        appsrc.set_caps(Some(
+            &gst::Caps::builder("video/x-raw")
+                .field("format", "I420")
+                .field("width", 320i32)
+                .field("height", 240i32)
+                .field("framerate", gst::Fraction::new(60, 1))
+                .build(),
+        ));
+        let appsink = sink.dynamic_cast::<gst_app::AppSink>().unwrap();
+        appsink.set_sync(false);
+        appsink.set_caps(Some(
+            &gst::Caps::builder(if parser == "h265parse" {
+                "video/x-h265"
+            } else {
+                "video/x-h264"
+            })
+            .field("stream-format", "byte-stream")
+            .field("alignment", "au")
+            .build(),
+        ));
+        pipeline.set_state(gst::State::Playing).unwrap();
+
+        let mut encoded = Vec::new();
+        for second in 0..8 {
+            if requests.contains(&second) {
+                assert!(request_keyframe(&appsink));
+            }
+            let mut frame = gst::Buffer::from_slice(vec![128u8; 320 * 240 * 3 / 2]);
+            frame
+                .get_mut()
+                .unwrap()
+                .set_pts(gst::ClockTime::from_seconds(second));
+            appsrc.push_buffer(frame).unwrap();
+            let sample = appsink
+                .try_pull_sample(gst::ClockTime::from_seconds(5))
+                .expect("the encoder holds frames back");
+            let buffer = sample.buffer().unwrap();
+            let is_key = !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT);
+            encoded.push((is_key, buffer.map_readable().unwrap().to_vec()));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        Some(encoded)
+    }
+
+    #[test]
+    fn the_first_encoded_frame_is_reported_once_and_not_earlier() {
+        init_gst();
+        let src = build_element("fakesrc", "src").unwrap();
+        src.set_property("num-buffers", 5i32);
+        let sink = build_element("fakesink", "sink").unwrap();
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&src, &sink]).unwrap();
+        gst::Element::link_many([&src, &sink]).unwrap();
+
+        let reports = Arc::new(AtomicU64::new(0));
+        let counter = reports.clone();
+        on_first_encoded_frame(&sink, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        pipeline.set_state(gst::State::Ready).unwrap();
+        assert_eq!(reports.load(Ordering::Relaxed), 0);
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let _ = pipeline.bus().unwrap().timed_pop_filtered(
+            gst::ClockTime::from_seconds(5),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
     }
 
     #[test]

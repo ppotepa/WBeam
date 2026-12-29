@@ -13,7 +13,7 @@ use nix::libc;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 use wbeamd_api::{
@@ -38,7 +38,17 @@ use infra::process as proc;
 use infra::{adb, config_store, display_backends, host_probe, telemetry};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(45);
-const DUPLICATE_START_GUARD: Duration = Duration::from_secs(3);
+/// Client metrics may not restart a run younger than this.
+const METRICS_RESTART_MIN_RUN: Duration = Duration::from_secs(3);
+/// Consecutive automatic restarts after a crash before the session gives up.
+const MAX_AUTO_RESTARTS: u32 = 5;
+const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(16);
+/// A stream that lasted this long was healthy; a later crash counts afresh.
+const STABLE_STREAM: Duration = Duration::from_secs(30);
+/// How long an exited streamer's output is read before the exit is reported.
+/// Starts the line in which the streamer says why it exits.
+const STREAMER_ERROR_PREFIX: &str = "Error: ";
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const NO_PRESENT_RESTART_STREAK_REQUIRED: u8 = 4;
 const NO_PRESENT_RESTART_COOLDOWN: Duration = Duration::from_secs(15);
 const NO_PRESENT_MIN_RECV_FPS: f64 = 10.0;
@@ -370,6 +380,34 @@ fn newest_xauth_in_dir(dir: &Path) -> Option<PathBuf> {
     candidates.pop()
 }
 
+/// `$XDG_RUNTIME_DIR`, which only this user can read.
+fn user_runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+}
+
+/// Create the token file so that only this user can read what the streamer
+/// writes into it: whoever has the token can record the screen unasked. An
+/// empty file counts as no token; `forget` drops a stored one.
+fn prepare_restore_token_file(path: &Path, forget: bool) -> std::io::Result<()> {
+    if forget {
+        match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    drop(file);
+    Ok(())
+}
+
 fn runtime_config_path_for_session(root: &Path, session_label: Option<&str>) -> PathBuf {
     let config_dir = user_wbeam_dir().unwrap_or_else(|| root.join("host/rust/config"));
     if let Some(label) = session_label {
@@ -396,6 +434,134 @@ fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfig>) -> Acti
     ActiveConfig::balanced_default()
 }
 
+/// Largest even landscape size with the dimensions of `size`. The client
+/// plays in landscape, EVDI only offers landscape modes, and the encoders need
+/// even dimensions.
+fn landscape_size(size: &str) -> Option<String> {
+    let lower = size.trim().to_ascii_lowercase();
+    let (a, b) = lower.split_once('x')?;
+    let (a, b) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
+    let (width, height) = (a.max(b) & !1, a.min(b) & !1);
+    (height > 0).then(|| format!("{width}x{height}"))
+}
+
+/// Size the streamer runs at. A virtual monitor matches the device unless the
+/// caller of /start named a size.
+fn select_launch_size(
+    configured: &str,
+    explicit: Option<&str>,
+    detected: Option<&str>,
+    virtual_mode: bool,
+    landscape_only: bool,
+) -> String {
+    let chosen = if virtual_mode {
+        explicit.or(detected).unwrap_or(configured)
+    } else {
+        configured
+    };
+    if landscape_only {
+        if let Some(size) = landscape_size(chosen) {
+            return size;
+        }
+    }
+    chosen.to_string()
+}
+
+/// How a session is launched, beyond `ActiveConfig`. Every restart of the
+/// session reuses it; only /start changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRequest {
+    display_mode: String,
+    /// `None` selects the backend automatically.
+    capture_backend: Option<String>,
+    /// Size named by /start; wins over the detected device size.
+    explicit_size: Option<String>,
+}
+
+impl Default for LaunchRequest {
+    fn default() -> Self {
+        Self {
+            display_mode: "duplicate".to_string(),
+            capture_backend: None,
+            explicit_size: None,
+        }
+    }
+}
+
+impl LaunchRequest {
+    fn is_benchmark(&self) -> bool {
+        self.display_mode.eq_ignore_ascii_case("benchmark_game")
+    }
+
+    fn mode(&self) -> display_backends::DisplayMode {
+        if self.is_benchmark() {
+            return display_backends::DisplayMode::Duplicate;
+        }
+        display_backends::normalize_requested_mode(Some(&self.display_mode))
+    }
+
+    fn is_landscape_only(&self, capture_backend: &str) -> bool {
+        !self.is_benchmark() && (self.mode().is_virtual() || capture_backend == "evdi")
+    }
+}
+
+/// Session options of one /start. An absent or blank value keeps what the
+/// session already uses.
+#[derive(Debug, Clone, Default)]
+pub struct StartOverrides {
+    pub display_mode: Option<String>,
+    pub capture_backend: Option<String>,
+}
+
+impl StartOverrides {
+    /// Reject unknown names, so that callers can do it before touching a session.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        self.apply_to(&LaunchRequest::default()).map(|_| ())
+    }
+
+    fn apply_to(&self, current: &LaunchRequest) -> Result<LaunchRequest, CoreError> {
+        let given = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let mut launch = current.clone();
+        if let Some(mode) = given(&self.display_mode) {
+            launch.display_mode = DaemonCore::normalize_display_mode(Some(&mode)).to_string();
+        }
+        if let Some(backend) = given(&self.capture_backend) {
+            launch.capture_backend =
+                DaemonCore::parse_capture_backend(&backend)?.map(str::to_string);
+        }
+        Ok(launch)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartReason {
+    StartRequest,
+    ApplyRequest,
+    AutoReconnect,
+    AdaptiveRestart,
+}
+
+impl StartReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::StartRequest => "start_request",
+            Self::ApplyRequest => "apply_request",
+            Self::AutoReconnect => "auto_reconnect",
+            Self::AdaptiveRestart => "adaptive_restart",
+        }
+    }
+
+    fn is_user_request(self) -> bool {
+        matches!(self, Self::StartRequest | Self::ApplyRequest)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error(transparent)]
@@ -410,6 +576,10 @@ pub enum CoreError {
     Io(String),
     #[error("unsupported host mode: {0}")]
     UnsupportedHost(String),
+    #[error("session was closed by a stop request")]
+    SessionClosed,
+    #[error("start was cancelled by a stop request")]
+    StartCancelled,
 }
 
 #[derive(Debug)]
@@ -427,7 +597,7 @@ struct Inner {
     last_streaming_line_at: Option<Instant>,
     metrics: MetricsSnapshot,
     current_pid: Option<u32>,
-    pipe_reader_handles: Vec<tokio::task::JoinHandle<()>>,
+    pipe_reader_handles: Vec<tokio::task::AbortHandle>,
     run_id: u64,
     telemetry_file: Option<File>, // P2.3: JSONL export
     suppress_auto_start_until: Option<Instant>,
@@ -439,8 +609,13 @@ struct Inner {
     no_present_streak: u8,
     last_no_present_recovery_at: Option<Instant>,
     presets: BTreeMap<String, ActiveConfig>,
-    requested_display_mode: String,
-    capture_backend_override: Option<String>,
+    launch: LaunchRequest,
+    /// Last error the streamer of the current run reported.
+    stream_error: Option<String>,
+    /// Automatic restarts since the last user request or stable stream.
+    auto_restarts: u32,
+    /// Set once a stop removed this session; it must not start again.
+    closed: bool,
     display_runtime: Option<display_backends::RuntimeHandle>,
     pending_runtime_snapshot_reason: String,
 }
@@ -477,11 +652,44 @@ impl Inner {
             no_present_streak: 0,
             last_no_present_recovery_at: None,
             presets,
-            requested_display_mode: "duplicate".to_string(),
-            capture_backend_override: None,
+            launch: LaunchRequest::default(),
+            stream_error: None,
+            auto_restarts: 0,
+            closed: false,
             display_runtime: None,
             pending_runtime_snapshot_reason: "init".to_string(),
         }
+    }
+
+    /// A streamer runs, or the session is about to start one by itself.
+    fn is_live(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            STATE_STARTING | STATE_STREAMING | STATE_RECONNECTING
+        )
+    }
+
+    fn reset_adaptation(&mut self) {
+        self.adaptation_level = 0;
+        self.high_pressure_streak = 0;
+        self.low_pressure_streak = 0;
+        self.last_adaptation_at = None;
+        self.no_present_streak = 0;
+        self.last_no_present_recovery_at = None;
+    }
+
+    /// Forget what the previous run measured, so that `transport_runtime.seq == 0`
+    /// means "no frame sent yet" and no client metrics means "no report yet".
+    fn reset_run_metrics(&mut self) {
+        self.metrics.transport_runtime = Default::default();
+        self.metrics.latest_client_metrics = None;
+        self.metrics.kpi = KpiSnapshot::default();
+        self.metrics.frame_in = 0;
+        self.metrics.frame_out = 0;
+        self.metrics.frame_counts_estimated = false;
+        self.metrics.drops = 0;
+        self.metrics.bitrate_actual_bps = 0;
+        self.metrics.bitrate_estimated = false;
     }
 }
 
@@ -519,6 +727,10 @@ pub struct DaemonCore {
     control_port: u16,
     target_serial: Option<String>,
     exit_tx: mpsc::UnboundedSender<(u64, i32)>,
+    /// Held for a whole start, stop, apply or restart of this session.
+    lifecycle: Arc<Mutex<()>>,
+    /// Number of stop requests; a start gives up when it changes.
+    stop_requests: Arc<watch::Sender<u64>>,
     auto_start: bool,
     allow_live_adaptive_restart: bool,
     reconnect_backoff: Duration,
@@ -541,40 +753,38 @@ impl DaemonCore {
         display_backends::normalize_requested_mode(mode).as_str()
     }
 
-    fn normalize_capture_backend(backend: Option<&str>) -> Option<&'static str> {
-        let normalized = backend
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_lowercase)?;
-        match normalized.as_str() {
-            "auto" => None,
-            "wayland" | "wayland_portal" | "wayland-portal" => Some("wayland_portal"),
-            "x11" | "x11_gst" | "x11-gst" => Some("x11_gst"),
-            "evdi" => Some("evdi"),
-            _ => None,
+    /// `Ok(None)` is automatic selection.
+    fn parse_capture_backend(raw: &str) -> Result<Option<&'static str>, ValidationError> {
+        let name = raw.trim();
+        match name.to_lowercase().as_str() {
+            "auto" => Ok(None),
+            "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
+            "x11" | "x11_gst" | "x11-gst" => Ok(Some("x11_gst")),
+            "evdi" => Ok(Some("evdi")),
+            _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
 
-    pub async fn set_display_mode(&self, mode: Option<&str>) {
-        let normalized = Self::normalize_display_mode(mode);
-        let mut inner = self.inner.lock().await;
-        inner.requested_display_mode = normalized.to_string();
+    /// Backend that a /start with `overrides` would use.
+    pub async fn planned_capture_backend(
+        &self,
+        overrides: &StartOverrides,
+    ) -> Result<String, CoreError> {
+        let launch = overrides.apply_to(&self.inner.lock().await.launch)?;
+        Ok(self.resolve_start_capture_backend(launch.capture_backend.as_deref()))
     }
 
-    pub async fn set_capture_backend(&self, backend: Option<&str>) {
-        let normalized = Self::normalize_capture_backend(backend);
-        if normalized.is_none() {
-            if let Some(raw) = backend.map(str::trim).filter(|v| !v.is_empty()) {
-                if !raw.eq_ignore_ascii_case("auto") {
-                    warn!(
-                        capture_backend = raw,
-                        "ignoring unsupported capture backend override"
-                    );
-                }
-            }
-        }
-        let mut inner = self.inner.lock().await;
-        inner.capture_backend_override = normalized.map(str::to_string);
+    pub async fn launch_request(&self) -> LaunchRequest {
+        self.inner.lock().await.launch.clone()
+    }
+
+    /// Continue another session of the same device, e.g. after a port change.
+    pub async fn adopt_launch_request(&self, launch: LaunchRequest) {
+        self.inner.lock().await.launch = launch;
+    }
+
+    pub async fn is_live(&self) -> bool {
+        self.inner.lock().await.is_live()
     }
 
     async fn stop_virtual_display_if_any(&self) {
@@ -641,7 +851,31 @@ impl DaemonCore {
         session_label: Option<String>,
         target_serial: Option<String>,
     ) -> Self {
-        let settings = Arc::new(load_wbeam_config(&root));
+        let settings = load_wbeam_config(&root);
+        Self::with_environment(
+            root,
+            stream_port,
+            control_port,
+            session_label,
+            target_serial,
+            settings,
+            host_probe::HostProbe::detect(),
+            Duration::from_secs(1),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_environment(
+        root: PathBuf,
+        stream_port: u16,
+        control_port: u16,
+        session_label: Option<String>,
+        target_serial: Option<String>,
+        settings: HashMap<String, String>,
+        host_probe: host_probe::HostProbe,
+        reconnect_backoff: Duration,
+    ) -> Self {
+        let settings = Arc::new(settings);
         let host_name = hostname::get()
             .ok()
             .and_then(|h| h.into_string().ok())
@@ -659,7 +893,6 @@ impl DaemonCore {
                 .map_err(|e| tracing::warn!("persist initial runtime config: {e}"));
         }
 
-        let host_probe = host_probe::HostProbe::detect();
         info!(
             os = host_probe.os_name(),
             session = host_probe.session_name(),
@@ -683,13 +916,15 @@ impl DaemonCore {
             control_port,
             target_serial,
             exit_tx,
+            lifecycle: Arc::new(Mutex::new(())),
+            stop_requests: Arc::new(watch::Sender::new(0)),
             auto_start: true,
             allow_live_adaptive_restart: wbeam_setting_bool(
                 &settings,
                 "WBEAM_ALLOW_LIVE_ADAPTIVE_RESTART",
                 false,
             ),
-            reconnect_backoff: Duration::from_secs(1),
+            reconnect_backoff,
             stop_cooldown: Duration::from_secs(12),
             start_timeout: Duration::from_secs(wbeam_setting_u64(
                 &settings,
@@ -717,8 +952,13 @@ impl DaemonCore {
     }
 
     pub async fn status(&self) -> StatusResponse {
+        let inner = self.inner.lock().await;
+        self.status_from_inner(&inner)
+    }
+
+    fn status_from_inner(&self, inner: &Inner) -> StatusResponse {
         StatusResponse {
-            base: self.base_response().await,
+            base: self.base_from_inner(inner),
             ok: true,
         }
     }
@@ -737,6 +977,11 @@ impl DaemonCore {
     pub async fn host_probe(&self) -> HostProbeResponse {
         let inner = self.inner.lock().await;
         let evdi_available = crate::infra::host_probe::HostProbe::evdi_device_available();
+        let portal_can_extend = self
+            .host_probe
+            .supports_capture_backend("wayland_portal")
+            .then(crate::infra::portal_sources::can_add_display)
+            .flatten();
         HostProbeResponse {
             base: self.base_from_inner(&inner),
             ok: true,
@@ -755,6 +1000,7 @@ impl DaemonCore {
                 .map(|s| s.to_string())
                 .collect(),
             evdi_available,
+            portal_can_extend,
         }
     }
 
@@ -853,103 +1099,186 @@ impl DaemonCore {
         }
     }
 
+    /// Run a lifecycle transition in its own task. The HTTP server drops a
+    /// handler when its client times out, and a transition cut off between
+    /// killing the old streamer and tracking the new one leaves an orphan.
+    async fn run_detached<T: Send + 'static>(
+        transition: impl std::future::Future<Output = Result<T, CoreError>> + Send + 'static,
+    ) -> Result<T, CoreError> {
+        match tokio::spawn(transition).await {
+            Ok(result) => result,
+            Err(err) => Err(CoreError::Io(format!("session task failed: {err}"))),
+        }
+    }
+
+    fn stop_ticket(&self) -> u64 {
+        *self.stop_requests.borrow()
+    }
+
+    /// Resolves once a stop was requested after `ticket` was taken.
+    async fn stop_requested(&self, ticket: u64) {
+        let mut requests = self.stop_requests.subscribe();
+        // The sender lives as long as `self`, so this cannot fail.
+        let _ = requests.wait_for(|current| *current != ticket).await;
+    }
+
     pub async fn start(&self, patch: ConfigPatch) -> Result<StatusResponse, CoreError> {
-        let (current_cfg, current_pid, current_state) = {
+        self.start_with(patch, StartOverrides::default()).await
+    }
+
+    pub async fn start_with(
+        &self,
+        patch: ConfigPatch,
+        overrides: StartOverrides,
+    ) -> Result<StatusResponse, CoreError> {
+        let core = self.clone();
+        let ticket = self.stop_ticket();
+        Self::run_detached(async move { core.start_transition(patch, overrides, ticket).await })
+            .await
+    }
+
+    async fn start_transition(
+        &self,
+        patch: ConfigPatch,
+        overrides: StartOverrides,
+        ticket: u64,
+    ) -> Result<StatusResponse, CoreError> {
+        let _transition = self.lifecycle.lock().await;
+        let (cfg, launch) = {
             let inner = self.inner.lock().await;
-            (
-                inner.active_config.clone(),
-                inner.current_pid,
-                inner.state.clone(),
-            )
-        };
-
-        let presets = { self.inner.lock().await.presets.clone() };
-        let cfg = match validate_config_with_presets(patch, &current_cfg, &presets) {
-            Ok(cfg) => cfg,
-            Err(ValidationError::InvalidProfile) => {
-                // Runtime config can be stale (e.g. old pre-default profile names).
-                // Auto-heal to a valid preset so /start does not hard-fail.
-                let fallback = default_config_from_presets(&presets);
-                warn!(
-                    invalid_profile = %current_cfg.profile,
-                    fallback_profile = %fallback.profile,
-                    "invalid runtime profile; auto-healing to fallback"
-                );
-                {
-                    let mut inner = self.inner.lock().await;
-                    inner.active_config = fallback.clone();
-                    inner.baseline_config = fallback.clone();
-                }
-                let _ = config_store::persist_config(&self.runtime_config_path, &fallback)
-                    .map_err(|e| tracing::warn!("persist config during profile auto-heal: {e}"));
-                fallback
+            if inner.closed {
+                return Err(CoreError::SessionClosed);
             }
-            Err(err) => return Err(err.into()),
+            if self.stop_ticket() != ticket {
+                return Ok(self.status_from_inner(&inner));
+            }
+
+            let mut launch = overrides.apply_to(&inner.launch)?;
+            let names_size = patch.size.is_some();
+            let patch = self.oriented_patch(patch, &launch);
+            let cfg = match validate_config_with_presets(
+                patch,
+                &inner.active_config,
+                &inner.presets,
+            ) {
+                Ok(cfg) => cfg,
+                Err(ValidationError::InvalidProfile) => {
+                    // Runtime config can be stale (e.g. old pre-default profile names).
+                    // Auto-heal to a valid preset so /start does not hard-fail.
+                    let fallback = default_config_from_presets(&inner.presets);
+                    warn!(
+                        invalid_profile = %inner.active_config.profile,
+                        fallback_profile = %fallback.profile,
+                        "invalid runtime profile; auto-healing to fallback"
+                    );
+                    fallback
+                }
+                Err(err) => return Err(err.into()),
+            };
+            if names_size {
+                launch.explicit_size = Some(cfg.size.clone());
+            } else if !inner.is_live() {
+                launch.explicit_size = None;
+            }
+
+            let already_running = inner.current_pid.is_some()
+                && inner.is_live()
+                && cfg == inner.active_config
+                && self.is_same_launch(&launch, &inner.launch);
+            if already_running {
+                return Ok(self.status_from_inner(&inner));
+            }
+            (cfg, launch)
         };
-        let already_running = current_pid.is_some()
-            && cfg == current_cfg
-            && matches!(
-                current_state.as_str(),
-                STATE_STARTING | STATE_STREAMING | STATE_RECONNECTING
-            );
+        self.finish_requested_start(cfg, launch, StartReason::StartRequest, ticket)
+            .await
+    }
 
-        if already_running {
-            return Ok(self.status().await);
-        }
+    /// Compare the backend that is really used, so that naming the one already
+    /// running does not restart the stream.
+    fn is_same_launch(&self, a: &LaunchRequest, b: &LaunchRequest) -> bool {
+        a.display_mode == b.display_mode
+            && a.explicit_size == b.explicit_size
+            && self.resolve_start_capture_backend(a.capture_backend.as_deref())
+                == self.resolve_start_capture_backend(b.capture_backend.as_deref())
+    }
 
-        {
-            let mut inner = self.inner.lock().await;
-            inner.baseline_config = cfg.clone();
-            inner.adaptation_level = 0;
-            inner.high_pressure_streak = 0;
-            inner.low_pressure_streak = 0;
-            inner.last_adaptation_at = None;
-            inner.no_present_streak = 0;
-            inner.last_no_present_recovery_at = None;
-            inner.metrics.tuning = None;
+    /// Turn a portrait size around before validation clamps its height.
+    fn oriented_patch(&self, mut patch: ConfigPatch, launch: &LaunchRequest) -> ConfigPatch {
+        let backend = self.resolve_start_capture_backend(launch.capture_backend.as_deref());
+        if launch.is_landscape_only(&backend) {
+            patch.size = patch.size.map(|size| landscape_size(&size).unwrap_or(size));
         }
-        self.start_with_config(cfg, "start_request").await?;
-        Ok(self.status().await)
+        patch
+    }
+
+    async fn finish_requested_start(
+        &self,
+        cfg: ActiveConfig,
+        launch: LaunchRequest,
+        reason: StartReason,
+        ticket: u64,
+    ) -> Result<StatusResponse, CoreError> {
+        match self.start_with_config(cfg, launch, reason, ticket).await {
+            // The stop that cancelled this start decides the final state.
+            Ok(()) | Err(CoreError::StartCancelled) => Ok(self.status().await),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn apply(&self, patch: ConfigPatch) -> Result<StatusResponse, CoreError> {
-        let (cfg, prev_cfg, was_running) = {
-            let inner = self.inner.lock().await;
-            let cfg = validate_config_with_presets(patch, &inner.active_config, &inner.presets)?;
-            (
-                cfg,
-                inner.active_config.clone(),
-                inner.current_pid.is_some(),
-            )
-        };
+        let core = self.clone();
+        let ticket = self.stop_ticket();
+        Self::run_detached(async move { core.apply_transition(patch, ticket).await }).await
+    }
 
-        if cfg == prev_cfg {
-            return Ok(self.status().await);
-        }
-
-        {
+    async fn apply_transition(
+        &self,
+        patch: ConfigPatch,
+        ticket: u64,
+    ) -> Result<StatusResponse, CoreError> {
+        let _transition = self.lifecycle.lock().await;
+        let (cfg, launch) = {
             let mut inner = self.inner.lock().await;
-            inner.active_config = cfg.clone();
-            inner.baseline_config = cfg.clone();
-            inner.adaptation_level = 0;
-            inner.high_pressure_streak = 0;
-            inner.low_pressure_streak = 0;
-            inner.last_adaptation_at = None;
-            inner.no_present_streak = 0;
-            inner.last_no_present_recovery_at = None;
-        }
-        let _ = config_store::persist_config(&self.runtime_config_path, &cfg)
-            .map_err(|e| tracing::warn!("persist config: {e}"));
-
-        if was_running {
-            {
-                let mut inner = self.inner.lock().await;
-                inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
+            if inner.closed {
+                return Err(CoreError::SessionClosed);
             }
-            self.start_with_config(cfg, "apply_request").await?;
-        }
+            let patch = self.oriented_patch(patch, &inner.launch);
+            let cfg = validate_config_with_presets(patch, &inner.active_config, &inner.presets)?;
+            if cfg == inner.active_config || self.stop_ticket() != ticket {
+                return Ok(self.status_from_inner(&inner));
+            }
+            if !inner.is_live() {
+                inner.active_config = cfg.clone();
+                inner.baseline_config = cfg.clone();
+                inner.reset_adaptation();
+                let status = self.status_from_inner(&inner);
+                drop(inner);
+                let _ = config_store::persist_config(&self.runtime_config_path, &cfg)
+                    .map_err(|e| tracing::warn!("persist config: {e}"));
+                return Ok(status);
+            }
+            inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
+            (cfg, inner.launch.clone())
+        };
+        self.finish_requested_start(cfg, launch, StartReason::ApplyRequest, ticket)
+            .await
+    }
 
-        Ok(self.status().await)
+    /// Validate `patch` against a stored session config and store the result,
+    /// for a device that has no session yet. The next /start loads it.
+    pub fn save_config_for_next_start(
+        root: &Path,
+        session_label: &str,
+        patch: ConfigPatch,
+    ) -> Result<ActiveConfig, CoreError> {
+        let path = runtime_config_path_for_session(root, Some(session_label));
+        let presets = wbeamd_api::presets();
+        let current = config_store::load_runtime_config_with_presets(&path, &presets)
+            .unwrap_or_else(|| default_config_from_presets(&presets));
+        let cfg = validate_config_with_presets(patch, &current, &presets)?;
+        config_store::persist_config(&path, &cfg).map_err(CoreError::Io)?;
+        Ok(cfg)
     }
 
     pub async fn update_tuning_status(&self, patch: TuningStatusPatch) -> StatusResponse {
@@ -1082,13 +1411,6 @@ impl DaemonCore {
             return;
         }
 
-        inner.last_error = format!(
-            "decode starvation: recv≈{:.2}Mb/s recv_fps={:.1} decode_fps={:.1} present_fps={:.1}",
-            (client.recv_bps as f64 * 8.0) / 1_000_000.0,
-            client.recv_fps,
-            client.decode_fps,
-            client.present_fps
-        );
         warn!(
             run_id = inner.run_id,
             recv_bps = client.recv_bps,
@@ -1133,7 +1455,11 @@ impl DaemonCore {
         let restart_ready = inner
             .last_no_present_recovery_at
             .map(|t| now.duration_since(t) >= NO_PRESENT_RESTART_COOLDOWN)
-            .unwrap_or(true);
+            .unwrap_or(true)
+            && inner
+                .run_started_at
+                .map(|t| now.duration_since(t) >= METRICS_RESTART_MIN_RUN)
+                .unwrap_or(true);
         if !restart_ready || inner.no_present_streak < NO_PRESENT_RESTART_STREAK_REQUIRED {
             return None;
         }
@@ -1150,10 +1476,6 @@ impl DaemonCore {
             client.transport_queue_depth,
             client.decode_queue_depth,
             client.render_queue_depth
-        );
-        inner.last_error = format!(
-            "no-present recovery restart (present_fps={:.1}, recv_fps={:.1})",
-            client.present_fps, client.recv_fps
         );
         warn!(
             "triggering no-present recovery restart run_id={} reason={}",
@@ -1244,9 +1566,12 @@ impl DaemonCore {
 
         let reason = adaptation_reason(client, high, low);
         inner.metrics.adaptive_reason = reason.clone();
-        inner.last_error = format!(
-            "adaptive {} L{} ({})",
-            inner.metrics.adaptive_action, inner.adaptation_level, reason
+        info!(
+            run_id = inner.run_id,
+            level = inner.adaptation_level,
+            action = %inner.metrics.adaptive_action,
+            reason = %reason,
+            "adaptation level changed"
         );
 
         let target_cfg = config_for_level(&inner.baseline_config, inner.adaptation_level);
@@ -1263,10 +1588,6 @@ impl DaemonCore {
         inner.metrics.adaptive_reason = format!(
             "{} | pending size={} fps={} bitrate={}",
             reason, target_cfg.size, target_cfg.fps, target_cfg.bitrate_kbps
-        );
-        inner.last_error = format!(
-            "adaptive pending L{} (live restart disabled)",
-            inner.adaptation_level
         );
         None
     }
@@ -1287,10 +1608,21 @@ impl DaemonCore {
         Self::fill_client_timestamp(&mut client);
 
         let restart_cfg;
+        let run_id;
         let action;
         let base;
         {
             let mut inner = self.inner.lock().await;
+            if inner.state != STATE_STREAMING {
+                // Without a stream this can only be a late report about an
+                // earlier run; it must not pass for the first one of the next.
+                return Ok(ClientMetricsResponse {
+                    base: self.base_from_inner(&inner),
+                    ok: true,
+                    action: "ignored:not-streaming".to_string(),
+                });
+            }
+            run_id = inner.run_id;
             let now = Instant::now();
             let can_adapt = Self::can_adapt(&inner);
             let previous_client = inner.metrics.latest_client_metrics.clone();
@@ -1318,7 +1650,12 @@ impl DaemonCore {
         }
 
         if let Some(cfg) = restart_cfg {
-            self.start_with_config(cfg, "adaptive_restart").await?;
+            let core = self.clone();
+            let ticket = self.stop_ticket();
+            tokio::spawn(async move {
+                core.restart_run(run_id, Some(cfg), StartReason::AdaptiveRestart, ticket)
+                    .await;
+            });
         }
 
         Ok(ClientMetricsResponse {
@@ -1329,46 +1666,66 @@ impl DaemonCore {
     }
 
     pub async fn stop(&self) -> Result<StatusResponse, CoreError> {
+        let core = self.clone();
+        Self::run_detached(async move { Ok(core.stop_transition(false).await) }).await
+    }
+
+    /// Stop for good: a start that reaches this session later is refused with
+    /// `SessionClosed`, so it cannot run a stream nobody can look up.
+    pub async fn close(&self) -> Result<StatusResponse, CoreError> {
+        let core = self.clone();
+        Self::run_detached(async move { Ok(core.stop_transition(true).await) }).await
+    }
+
+    async fn stop_transition(&self, close: bool) -> StatusResponse {
+        // Cancel a start that holds the lifecycle lock instead of waiting for it.
+        self.stop_requests.send_modify(|count| *count += 1);
+        {
+            let mut inner = self.inner.lock().await;
+            if inner.is_live() {
+                inner.state = STATE_STOPPING.to_string();
+                inner.metrics.stop_count = inner.metrics.stop_count.saturating_add(1);
+                inner.suppress_auto_start_until = Some(Instant::now() + self.stop_cooldown);
+            }
+        }
+
+        let _transition = self.lifecycle.lock().await;
         let pid = {
             let mut inner = self.inner.lock().await;
-            if inner.current_pid.is_none() {
-                inner.state = STATE_IDLE.to_string();
-                return Ok(StatusResponse {
-                    base: self.base_from_inner(&inner),
-                    ok: true,
-                });
-            }
             inner.state = STATE_STOPPING.to_string();
-            inner.metrics.stop_count = inner.metrics.stop_count.saturating_add(1);
-            inner.suppress_auto_start_until = Some(Instant::now() + self.stop_cooldown);
             inner.current_pid
         };
-
         if let Some(pid) = pid {
             proc::terminate_pid(pid).await;
         }
         self.stop_virtual_display_if_any().await;
 
         let mut inner = self.inner.lock().await;
+        inner.closed |= close;
+        self.clear_run(&mut inner);
+        inner.state = STATE_IDLE.to_string();
+        inner.auto_restarts = 0;
+        inner.launch.explicit_size = None;
+        inner.metrics.tuning = None;
+        inner.last_error.clear();
+        self.status_from_inner(&inner)
+    }
+
+    /// Drop everything that belongs to the streamer process of the last run.
+    fn clear_run(&self, inner: &mut Inner) {
         inner.current_pid = None;
         // Cancel pipe-reader tasks — the child process is gone so further reads
         // would only delay cleanup or hold DaemonCore refs unnecessarily.
         for h in inner.pipe_reader_handles.drain(..) {
             h.abort();
         }
-        inner.state = STATE_IDLE.to_string();
         inner.run_started_at = None;
         inner.stream_started_at = None;
         inner.last_output_at = None;
         inner.last_streaming_line_at = None;
         inner.telemetry_file = None; // P2.3: flush+close
         inner.no_present_streak = 0;
-        inner.metrics.tuning = None;
-
-        Ok(StatusResponse {
-            base: self.base_from_inner(&inner),
-            ok: true,
-        })
+        inner.stream_error = None;
     }
 
     pub async fn error_response(&self, error: impl Into<String>) -> ErrorResponse {
@@ -1382,48 +1739,13 @@ impl DaemonCore {
 
     async fn mark_start_failed(&self, message: String) {
         let mut inner = self.inner.lock().await;
-        inner.current_pid = None;
-        for h in inner.pipe_reader_handles.drain(..) {
-            h.abort();
-        }
+        self.clear_run(&mut inner);
         inner.state = STATE_IDLE.to_string();
         inner.last_error = message;
-        inner.run_started_at = None;
-        inner.stream_started_at = None;
-        inner.last_output_at = None;
-        inner.last_streaming_line_at = None;
-        inner.telemetry_file = None;
-        inner.no_present_streak = 0;
-    }
-
-    async fn requested_start_settings(
-        &self,
-    ) -> (String, Option<String>, bool, display_backends::DisplayMode) {
-        let (requested_display_mode, capture_backend_override) = {
-            let inner = self.inner.lock().await;
-            (
-                inner.requested_display_mode.clone(),
-                inner.capture_backend_override.clone(),
-            )
-        };
-        let benchmark_mode = requested_display_mode.eq_ignore_ascii_case("benchmark_game");
-        let requested_mode = if benchmark_mode {
-            display_backends::DisplayMode::Duplicate
-        } else {
-            display_backends::normalize_requested_mode(Some(&requested_display_mode))
-        };
-        (
-            requested_display_mode,
-            capture_backend_override,
-            benchmark_mode,
-            requested_mode,
-        )
     }
 
     async fn ensure_start_supported(
         &self,
-        requested_mode: display_backends::DisplayMode,
-        launch_size: &mut String,
         benchmark_mode: bool,
         capture_backend: &str,
     ) -> Result<(), CoreError> {
@@ -1436,39 +1758,55 @@ impl DaemonCore {
             || !self.host_probe.supports_capture_backend(capture_backend)
         {
             let reason = format!(
-                "capture backend '{capture_backend}' is unsupported or unavailable;                  use an available EVDI or Wayland Portal backend"
+                "capture backend '{capture_backend}' is unsupported or unavailable; \
+                 use an available EVDI or Wayland Portal backend"
             );
-            {
-                let mut inner = self.inner.lock().await;
+            let mut inner = self.inner.lock().await;
+            // A refused request leaves a running stream alone.
+            if inner.current_pid.is_none() {
                 inner.state = STATE_IDLE.to_string();
                 inner.last_error = reason.clone();
             }
             return Err(CoreError::UnsupportedHost(reason));
         }
-
-        if !requested_mode.is_virtual() {
-            return Ok(());
-        }
-
-        if let Some(target_size) = adb::device_resolution(self.target_serial.as_deref()).await {
-            if *launch_size != target_size {
-                info!(
-                    serial = self.target_serial.as_deref().unwrap_or("auto"),
-                    from = %launch_size,
-                    to = %target_size,
-                    "virtual mode: overriding stream size to target device resolution"
-                );
-                *launch_size = target_size;
-            }
-            return Ok(());
-        }
-
-        warn!(
-            serial = self.target_serial.as_deref().unwrap_or("auto"),
-            configured = %launch_size,
-            "virtual mode: could not detect target device resolution; using configured size"
-        );
         Ok(())
+    }
+
+    async fn resolve_launch_size(
+        &self,
+        cfg: &ActiveConfig,
+        launch: &LaunchRequest,
+        capture_backend: &str,
+    ) -> String {
+        let virtual_mode = launch.mode().is_virtual();
+        let mut detected = None;
+        if virtual_mode && launch.explicit_size.is_none() {
+            detected = adb::device_resolution(self.target_serial.as_deref()).await;
+            if detected.is_none() {
+                warn!(
+                    serial = self.target_serial.as_deref().unwrap_or("auto"),
+                    configured = %cfg.size,
+                    "virtual mode: could not detect target device resolution; using configured size"
+                );
+            }
+        }
+        let size = select_launch_size(
+            &cfg.size,
+            launch.explicit_size.as_deref(),
+            detected.as_deref(),
+            virtual_mode,
+            launch.is_landscape_only(capture_backend),
+        );
+        if size != cfg.size {
+            info!(
+                serial = self.target_serial.as_deref().unwrap_or("auto"),
+                configured = %cfg.size,
+                detected = detected.as_deref().unwrap_or("-"),
+                launch = %size,
+                "stream size differs from the configured size"
+            );
+        }
+        size
     }
 
     async fn touch_reverse_refresh(&self) {
@@ -1493,38 +1831,33 @@ impl DaemonCore {
         });
     }
 
-    async fn should_suppress_duplicate_start(&self, cfg: &ActiveConfig) -> bool {
-        let inner = self.inner.lock().await;
-        let recent_start = inner
-            .run_started_at
-            .map(|started| started.elapsed() < DUPLICATE_START_GUARD)
-            .unwrap_or(false);
-
-        let suppress = inner.current_pid.is_some()
-            && *cfg == inner.active_config
-            && recent_start
-            && matches!(
-                inner.state.as_str(),
-                STATE_STARTING | STATE_STREAMING | STATE_RECONNECTING
-            );
-        if suppress {
-            info!(state = %inner.state, "suppressing duplicate start request");
-        }
-        suppress
-    }
-
     async fn begin_start_attempt(
         &self,
         cfg: &ActiveConfig,
+        launch: &LaunchRequest,
         launch_size: &str,
-        benchmark_mode: bool,
-        reason: &str,
+        capture_backend: &str,
+        reason: StartReason,
     ) -> (u64, Option<u32>) {
-        let (run_id, existing_pid, provisional_effective) = {
+        let (run_id, existing_pid, provisional_effective, baseline_cfg) = {
             let mut inner = self.inner.lock().await;
             let existing_pid = inner.current_pid;
+            if reason.is_user_request() {
+                inner.baseline_config = cfg.clone();
+                inner.reset_adaptation();
+                inner.auto_restarts = 0;
+            }
+            if reason == StartReason::StartRequest {
+                inner.metrics.tuning = None;
+            }
+            // Keep the crash reason readable while the session restarts itself.
+            if reason != StartReason::AutoReconnect {
+                inner.last_error.clear();
+            }
             inner.active_config = cfg.clone();
-            inner.last_error.clear();
+            inner.launch = launch.clone();
+            inner.stream_error = None;
+            inner.reset_run_metrics();
             inner.state = STATE_STARTING.to_string();
             inner.metrics.start_count = inner.metrics.start_count.saturating_add(1);
             inner.run_id = inner.run_id.saturating_add(1);
@@ -1535,7 +1868,7 @@ impl DaemonCore {
             inner.last_output_at = Some(Instant::now());
             inner.last_streaming_line_at = None;
             inner.no_present_streak = 0;
-            inner.pending_runtime_snapshot_reason = reason.to_string();
+            inner.pending_runtime_snapshot_reason = reason.as_str().to_string();
             let provisional_effective = EffectiveRuntimeConfig {
                 requested_encoder: cfg.encoder.clone(),
                 resolved_backend: "unknown".to_string(),
@@ -1556,13 +1889,10 @@ impl DaemonCore {
                 appsink_max_buffers: 0,
                 appsink_drop: false,
                 appsink_sync: false,
-                capture_backend: if benchmark_mode {
+                capture_backend: if launch.is_benchmark() {
                     "benchmark_game".to_string()
                 } else {
-                    inner
-                        .capture_backend_override
-                        .clone()
-                        .unwrap_or_else(|| self.host_probe.capture_mode_name().to_string())
+                    capture_backend.to_string()
                 },
                 parse_mode: "unknown".to_string(),
                 timeout_pull_ms: 0,
@@ -1571,14 +1901,18 @@ impl DaemonCore {
                 videorate_drop_only: false,
                 pipewire_keepalive_ms: 0,
                 snapshot_unix_ms: now_unix_ms(),
-                snapshot_reason: format!("{reason}:provisional"),
+                snapshot_reason: format!("{}:provisional", reason.as_str()),
             };
             inner.effective_runtime_config = Some(provisional_effective.clone());
-            (run_id, existing_pid, provisional_effective)
+            (
+                run_id,
+                existing_pid,
+                provisional_effective,
+                inner.baseline_config.clone(),
+            )
         };
         self.persist_effective_runtime_snapshot(run_id, &provisional_effective);
 
-        let baseline_cfg = { self.inner.lock().await.baseline_config.clone() };
         let _ = config_store::persist_config(&self.runtime_config_path, &baseline_cfg)
             .map_err(|e| tracing::warn!("persist config: {e}"));
         (run_id, existing_pid)
@@ -1587,6 +1921,10 @@ impl DaemonCore {
     async fn stop_existing_process(&self, existing_pid: Option<u32>) {
         if let Some(pid) = existing_pid {
             proc::terminate_pid(pid).await;
+            let mut inner = self.inner.lock().await;
+            if inner.current_pid == Some(pid) {
+                inner.current_pid = None;
+            }
         }
         // The streamer binds its selected address before capture starts. A
         // wildcard preflight would conflict with unrelated interfaces, and
@@ -1678,6 +2016,7 @@ impl DaemonCore {
             .arg("evdi")
             .arg("--manifest-path")
             .arg(&manifest_path)
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|err| {
@@ -1728,8 +2067,12 @@ impl DaemonCore {
     fn resolve_start_capture_backend(&self, capture_backend_override: Option<&str>) -> String {
         let probed_backend = self.host_probe.capture_mode_name();
         let env_capture_backend = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
-        Self::normalize_capture_backend(capture_backend_override)
-            .or_else(|| Self::normalize_capture_backend(env_capture_backend.as_deref()))
+        let known = |name: Option<&str>| {
+            name.and_then(|raw| Self::parse_capture_backend(raw).ok())
+                .flatten()
+        };
+        known(capture_backend_override)
+            .or_else(|| known(env_capture_backend.as_deref()))
             .unwrap_or(probed_backend)
             .to_string()
     }
@@ -1785,7 +2128,9 @@ impl DaemonCore {
         }
     }
 
-    fn restore_token_file(&self) -> String {
+    /// File for the portal token that lets a restart skip the consent dialog.
+    /// A token for a virtual display is useless for a monitor and vice versa.
+    fn restore_token_file(&self, virtual_source: bool) -> PathBuf {
         let session_suffix = self
             .target_serial
             .as_deref()
@@ -1799,10 +2144,13 @@ impl DaemonCore {
                 }
             })
             .collect::<String>();
-        format!(
-            "/tmp/wbeam-portal-restore-token-{}-{}",
-            session_suffix, self.stream_port
-        )
+        let source = if virtual_source { "virtual" } else { "monitor" };
+        user_runtime_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(format!(
+                "wbeam-portal-restore-token-{session_suffix}-{}-{source}",
+                self.stream_port
+            ))
     }
 
     fn build_streamer_command(
@@ -1813,7 +2161,7 @@ impl DaemonCore {
         benchmark_mode: bool,
         capture_backend: &str,
         wayland_virtual_source: bool,
-        restore_token_file: &str,
+        restore_token_file: &Path,
         x11_display_override: Option<&str>,
         x11_capture_region: Option<(i32, i32, u32, u32)>,
         using_virtual_x11: bool,
@@ -1924,14 +2272,22 @@ impl DaemonCore {
             self.mark_start_failed(err.to_string()).await;
             return Err(err);
         };
-        info!(run_id, pid, "stream process started");
 
-        let pipe_handles = self.spawn_stream_pipe_readers(run_id, &mut child);
-        {
-            let mut inner = self.inner.lock().await;
-            inner.current_pid = Some(pid);
-            inner.pipe_reader_handles = pipe_handles;
+        let mut inner = self.inner.lock().await;
+        if inner.run_id != run_id || inner.state != STATE_STARTING {
+            // Tracking this child would overwrite the pid of the current run.
+            drop(inner);
+            warn!(run_id, pid, "run was superseded; killing its stream process");
+            let _ = child.kill().await;
+            return Err(CoreError::StartCancelled);
         }
+        let pipe_readers = self.spawn_stream_pipe_readers(run_id, &mut child);
+        inner.current_pid = Some(pid);
+        // The start timeout covers the streamer, not the preparations before it.
+        inner.run_started_at = Some(Instant::now());
+        inner.pipe_reader_handles = pipe_readers.iter().map(|h| h.abort_handle()).collect();
+        drop(inner);
+        info!(run_id, pid, "stream process started");
 
         let exit_tx = self.exit_tx.clone();
         tokio::spawn(async move {
@@ -1941,6 +2297,13 @@ impl DaemonCore {
                 .ok()
                 .and_then(|status| status.code())
                 .unwrap_or(-1);
+            // The line that explains the exit is the last one written.
+            let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, async {
+                for reader in pipe_readers {
+                    let _ = reader.await;
+                }
+            })
+            .await;
             let _ = exit_tx.send((run_id, exit_code));
         });
         Ok(())
@@ -1979,30 +2342,39 @@ impl DaemonCore {
         pipe_handles
     }
 
-    async fn start_with_config(&self, cfg: ActiveConfig, reason: &str) -> Result<(), CoreError> {
-        let (_, capture_backend_override, benchmark_mode, requested_mode) =
-            self.requested_start_settings().await;
-        let mut launch_size = cfg.size.clone();
+    /// Replace the running streamer. The caller holds the lifecycle lock.
+    async fn start_with_config(
+        &self,
+        cfg: ActiveConfig,
+        launch: LaunchRequest,
+        reason: StartReason,
+        ticket: u64,
+    ) -> Result<(), CoreError> {
+        let benchmark_mode = launch.is_benchmark();
+        let requested_mode = launch.mode();
         let capture_backend =
-            self.resolve_start_capture_backend(capture_backend_override.as_deref());
-        self.ensure_start_supported(
-            requested_mode,
-            &mut launch_size,
-            benchmark_mode,
-            &capture_backend,
-        )
-        .await?;
+            self.resolve_start_capture_backend(launch.capture_backend.as_deref());
+        self.ensure_start_supported(benchmark_mode, &capture_backend)
+            .await?;
+        {
+            // adb can take seconds; callers polling meanwhile must not see IDLE.
+            let mut inner = self.inner.lock().await;
+            inner.state = STATE_STARTING.to_string();
+            inner.run_started_at = Some(Instant::now());
+        }
         self.touch_reverse_refresh().await;
         // Do not block /start HTTP response on adb reverse, because Android API17
         // client timeout is short (~1.5s) and reverse may fail/lag on tethered links.
         self.spawn_reverse_refresh();
 
-        if self.should_suppress_duplicate_start(&cfg).await {
-            return Ok(());
-        }
+        let launch_size = tokio::select! {
+            biased;
+            _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
+            size = self.resolve_launch_size(&cfg, &launch, &capture_backend) => size,
+        };
 
         let (run_id, existing_pid) = self
-            .begin_start_attempt(&cfg, &launch_size, benchmark_mode, reason)
+            .begin_start_attempt(&cfg, &launch, &launch_size, &capture_backend, reason)
             .await;
         self.stop_existing_process(existing_pid).await;
 
@@ -2013,10 +2385,13 @@ impl DaemonCore {
                 return Err(err);
             }
         };
-        if let Err(err) = self
-            .ensure_streamer_supports_capture_backend(&rust_streamer_bin, &capture_backend)
-            .await
-        {
+        let supported = tokio::select! {
+            biased;
+            _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
+            supported = self
+                .ensure_streamer_supports_capture_backend(&rust_streamer_bin, &capture_backend) => supported,
+        };
+        if let Err(err) = supported {
             self.mark_start_failed(err.to_string()).await;
             return Err(err);
         }
@@ -2047,7 +2422,15 @@ impl DaemonCore {
         let using_virtual_x11 = activation.using_virtual_x11;
         self.store_display_runtime(activation.runtime_handle).await;
 
-        let restore_token_file = self.restore_token_file();
+        let restore_token_file = self.restore_token_file(wayland_virtual_source);
+        if capture_backend == "wayland_portal" && !benchmark_mode {
+            // Who asks for a mirror may want another screen than last time.
+            // Automatic restarts and changed settings keep the choice.
+            let choose_again = reason == StartReason::StartRequest && !wayland_virtual_source;
+            if let Err(err) = prepare_restore_token_file(&restore_token_file, choose_again) {
+                warn!(path = %restore_token_file.display(), error = %err, "cannot prepare the portal token file");
+            }
+        }
         let cmd = self.build_streamer_command(
             rust_streamer_bin,
             &cfg,
@@ -2125,8 +2508,8 @@ impl DaemonCore {
             if let Some(transport) = transport_runtime {
                 inner.metrics.transport_runtime = transport;
             }
-            if let Some(last_error) = detected_last_error.as_ref() {
-                inner.last_error.clone_from(last_error);
+            if let Some(error) = detected_last_error {
+                Self::note_stream_error(&mut inner, error);
             }
             if needs_effective_runtime_snapshot {
                 effective_reason = Some(inner.pending_runtime_snapshot_reason.clone());
@@ -2150,6 +2533,16 @@ impl DaemonCore {
         }
     }
 
+    /// Remember why the streamer may exit. While it runs on, a line about a
+    /// failure is no current error, so `last_error` only takes it at the exit.
+    fn note_stream_error(inner: &mut Inner, line: String) {
+        let is_final = |line: &str| line.starts_with(STREAMER_ERROR_PREFIX);
+        // The closing line explains the exit; log lines around it do not.
+        if is_final(&line) || !inner.stream_error.as_deref().is_some_and(is_final) {
+            inner.stream_error = Some(line);
+        }
+    }
+
     fn handle_structured_stream_event(inner: &mut Inner, run_id: u64, event_json: &str) {
         if event_json.contains("\"streaming_started\"") {
             Self::mark_streaming_started(inner);
@@ -2162,12 +2555,12 @@ impl DaemonCore {
             return;
         }
         if event_json.contains("\"client_disconnected\"") {
+            // The stream goes on and the device may reconnect at any time.
             warn!(
                 run_id,
                 stream_event = "client-disconnected",
                 detail = event_json
             );
-            inner.last_error = event_json.to_string();
             return;
         }
         if event_json.contains("\"transport_stats\"") {
@@ -2177,81 +2570,148 @@ impl DaemonCore {
         }
     }
 
-    // NOSONAR S3776 - Restart policy handling requires explicit state transitions
     async fn handle_child_exit(&self, run_id: u64, exit_code: i32) {
         info!(run_id, exit_code, "stream process exited");
-        let (should_restart, cfg_for_restart) = {
+        let delay = {
             let mut inner = self.inner.lock().await;
             if inner.run_id != run_id {
                 return;
             }
-
-            let had_streaming_session = inner.stream_started_at.is_some();
-            let exited_while_starting = inner.state == STATE_STARTING;
-
-            inner.current_pid = None;
-            inner.run_started_at = None;
-            inner.stream_started_at = None;
-            inner.last_output_at = None;
-            inner.last_streaming_line_at = None;
-            inner.telemetry_file = None; // P2.3: flush+close
-            inner.no_present_streak = 0;
-
-            if inner.state == STATE_STOPPING || inner.state == STATE_IDLE {
-                inner.state = STATE_IDLE.to_string();
-                info!(run_id, "stream exit ignored in stopping/idle state");
-                return;
-            }
-
-            let preserved_stream_error = inner.last_error.clone();
-            inner.last_error = format!("stream exited with code={exit_code}");
-            inner.state = STATE_ERROR.to_string();
-            inner.metrics.reconnects = inner.metrics.reconnects.saturating_add(1);
-
-            if !had_streaming_session {
-                inner.state = STATE_IDLE.to_string();
-                inner.last_error = if preserved_stream_error.is_empty() {
-                    format!("stream start aborted (code={exit_code}); waiting for explicit /start")
-                } else {
-                    format!("stream start aborted (code={exit_code}): {preserved_stream_error}")
-                };
-                info!(
-                    run_id,
-                    exit_code,
-                    exited_while_starting,
-                    "stream exited before STREAMING; auto-restart suppressed"
-                );
-                return;
-            }
-
-            let cooldown_expired = inner
-                .suppress_auto_start_until
-                .map(|until| Instant::now() >= until)
-                .unwrap_or(true);
-
-            Self::compute_restart_after_exit(&mut inner, self.auto_start, cooldown_expired)
+            self.settle_child_exit(&mut inner, run_id, exit_code)
         };
 
-        if should_restart {
+        if let Some(delay) = delay {
             let core = self.clone();
+            let ticket = self.stop_ticket();
             tokio::spawn(async move {
-                sleep(core.reconnect_backoff).await;
-                let state_is_reconnecting = {
-                    let inner = core.inner.lock().await;
-                    inner.state == STATE_RECONNECTING
-                };
-                if !state_is_reconnecting {
-                    return;
-                }
-
-                if let Some(cfg) = cfg_for_restart {
-                    if let Err(err) = core.start_with_config(cfg, "auto_reconnect").await {
-                        let mut inner = core.inner.lock().await;
-                        inner.state = STATE_ERROR.to_string();
-                        inner.last_error = err.to_string();
-                    }
-                }
+                sleep(delay).await;
+                core.restart_run(run_id, None, StartReason::AutoReconnect, ticket)
+                    .await;
             });
+        }
+    }
+
+    /// Record the exit of the current run. Returns the delay before an
+    /// automatic restart, or `None` when the session stays down.
+    fn settle_child_exit(
+        &self,
+        inner: &mut Inner,
+        run_id: u64,
+        exit_code: i32,
+    ) -> Option<Duration> {
+        let streamed_for = inner.stream_started_at.map(|started| started.elapsed());
+        let exited_while_starting = inner.state == STATE_STARTING;
+        // The panel shows what follows the prefixes below as it is.
+        let reported_error = inner.stream_error.take().map(|line| {
+            line.strip_prefix(STREAMER_ERROR_PREFIX)
+                .map(str::to_string)
+                .unwrap_or(line)
+        });
+        self.clear_run(inner);
+
+        if inner.state == STATE_STOPPING || inner.state == STATE_IDLE {
+            inner.state = STATE_IDLE.to_string();
+            info!(run_id, "stream exit ignored in stopping/idle state");
+            return None;
+        }
+        inner.metrics.reconnects = inner.metrics.reconnects.saturating_add(1);
+
+        // A run started by hand that never streamed is reported, not retried.
+        if streamed_for.is_none() && inner.auto_restarts == 0 {
+            inner.state = STATE_IDLE.to_string();
+            inner.last_error = match reported_error {
+                Some(error) => format!("stream start aborted (code={exit_code}): {error}"),
+                None => {
+                    format!("stream start aborted (code={exit_code}); waiting for explicit /start")
+                }
+            };
+            info!(
+                run_id,
+                exit_code,
+                exited_while_starting,
+                "stream exited before STREAMING; auto-restart suppressed"
+            );
+            return None;
+        }
+
+        inner.last_error = match reported_error {
+            Some(error) => format!("stream exited with code={exit_code}: {error}"),
+            None => format!("stream exited with code={exit_code}"),
+        };
+        self.plan_auto_restart(inner, streamed_for)
+    }
+
+    fn plan_auto_restart(
+        &self,
+        inner: &mut Inner,
+        streamed_for: Option<Duration>,
+    ) -> Option<Duration> {
+        inner.state = STATE_ERROR.to_string();
+        let cooldown_expired = inner
+            .suppress_auto_start_until
+            .map(|until| Instant::now() >= until)
+            .unwrap_or(true);
+        if !self.auto_start || !cooldown_expired {
+            return None;
+        }
+        if streamed_for.is_some_and(|duration| duration >= STABLE_STREAM) {
+            inner.auto_restarts = 0;
+        }
+        if inner.auto_restarts >= MAX_AUTO_RESTARTS {
+            inner.last_error = format!(
+                "gave up after {MAX_AUTO_RESTARTS} automatic restarts; {}",
+                inner.last_error
+            );
+            return None;
+        }
+
+        let delay = self
+            .reconnect_backoff
+            .saturating_mul(1 << inner.auto_restarts)
+            .min(MAX_RESTART_BACKOFF);
+        inner.auto_restarts += 1;
+        inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
+        inner.state = STATE_RECONNECTING.to_string();
+        Some(delay)
+    }
+
+    /// Restart run `run_id`, unless a stop or a newer start came first.
+    async fn restart_run(
+        &self,
+        run_id: u64,
+        cfg: Option<ActiveConfig>,
+        reason: StartReason,
+        ticket: u64,
+    ) {
+        let _transition = self.lifecycle.lock().await;
+        let (cfg, launch) = {
+            let inner = self.inner.lock().await;
+            let expected_state = if reason == StartReason::AutoReconnect {
+                STATE_RECONNECTING
+            } else {
+                STATE_STREAMING
+            };
+            if inner.run_id != run_id
+                || inner.state != expected_state
+                || self.stop_ticket() != ticket
+            {
+                return;
+            }
+            (
+                cfg.unwrap_or_else(|| inner.active_config.clone()),
+                inner.launch.clone(),
+            )
+        };
+        match self.start_with_config(cfg, launch, reason, ticket).await {
+            Ok(()) | Err(CoreError::StartCancelled) => {}
+            Err(err) => {
+                warn!(run_id, reason = reason.as_str(), error = %err, "restart failed");
+                if reason == StartReason::AutoReconnect {
+                    let mut inner = self.inner.lock().await;
+                    inner.state = STATE_ERROR.to_string();
+                    inner.last_error = err.to_string();
+                }
+            }
         }
     }
 
@@ -2265,6 +2725,7 @@ impl DaemonCore {
     fn mark_streaming_started(inner: &mut Inner) {
         inner.state = STATE_STREAMING.to_string();
         inner.last_error.clear();
+        inner.stream_error = None;
         inner.stream_started_at = Some(Instant::now());
         inner.last_streaming_line_at = Some(Instant::now());
         inner.metrics.bitrate_actual_bps = u64::from(inner.active_config.bitrate_kbps) * 1000;
@@ -2286,20 +2747,6 @@ impl DaemonCore {
             return Some(trimmed.to_string());
         }
         None
-    }
-
-    fn compute_restart_after_exit(
-        inner: &mut Inner,
-        auto_start: bool,
-        cooldown_expired: bool,
-    ) -> (bool, Option<ActiveConfig>) {
-        if auto_start && cooldown_expired {
-            inner.state = STATE_RECONNECTING.to_string();
-            inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
-            (true, Some(inner.active_config.clone()))
-        } else {
-            (false, None)
-        }
     }
 
     async fn watchdog_tick(&self) {
@@ -2324,8 +2771,13 @@ impl DaemonCore {
                     if let Some(started) = inner.run_started_at {
                         if now.duration_since(started) > self.start_timeout {
                             inner.state = STATE_ERROR.to_string();
-                            inner.last_error =
-                                "start timeout waiting for streaming signal".to_string();
+                            let reason = format!(
+                                "No picture arrived within {} seconds.",
+                                self.start_timeout.as_secs()
+                            );
+                            // As final as the streamer's own closing line.
+                            inner.stream_error = Some(format!("{STREAMER_ERROR_PREFIX}{reason}"));
+                            inner.last_error = reason;
                             inner.metrics.drops = inner.metrics.drops.saturating_add(1);
                             kill_pid = Some(pid);
                         }
@@ -2425,6 +2877,9 @@ impl DaemonCore {
     }
 }
 
+#[cfg(all(test, unix))]
+mod lifecycle_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2488,13 +2943,13 @@ mod tests {
         core.stop_existing_process(None).await;
         // Model the streamer's actual bind error through its real child/stderr
         // lifecycle, without requiring GStreamer or duplicating bind policy.
-        let expected_error = format!("Error: bind video listener at {address}: {bind_error}");
+        let expected_error = format!("bind video listener at {address}: {bind_error}");
         let mut child = Command::new("sh");
         child
             .arg("-c")
             .arg("printf '%s\\n' \"$1\" >&2; exit 1")
             .arg("mock-streamer")
-            .arg(&expected_error)
+            .arg(format!("Error: {expected_error}"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         core.spawn_stream_child(1, child).await.unwrap();

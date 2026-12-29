@@ -12,7 +12,11 @@ pub(super) fn raw_caps(cfg: &ResolvedConfig, runtime: &PipelineRuntime) -> gst::
     let mut caps = gst::Caps::builder("video/x-raw")
         .field("format", runtime.raw_format)
         .field("width", cfg.width as i32)
-        .field("height", cfg.height as i32);
+        .field("height", cfg.height as i32)
+        // The client shows square pixels. Without this, videoscale squashes a
+        // source of another shape and records that in the pixel aspect ratio;
+        // with it, videoscale adds borders.
+        .field("pixel-aspect-ratio", gst::Fraction::new(1, 1));
     if runtime.profile.use_videorate {
         caps = caps.field("framerate", gst::Fraction::new(cfg.fps as i32, 1));
     }

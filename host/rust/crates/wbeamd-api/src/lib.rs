@@ -383,6 +383,9 @@ pub struct HostProbeResponse {
     pub available_backends: Vec<String>,
     /// Whether the EVDI kernel module has allocated device nodes.
     pub evdi_available: bool,
+    /// Whether desktop screen sharing can add a display instead of only
+    /// showing an existing one. `None` when the portal has not answered.
+    pub portal_can_extend: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -463,6 +466,8 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
+    #[error("unknown capture_backend '{0}'; use auto, evdi or wayland_portal")]
+    InvalidCaptureBackend(String),
 }
 
 pub fn presets() -> BTreeMap<String, ActiveConfig> {
@@ -620,7 +625,9 @@ fn apply_patch_values(cfg: &mut ActiveConfig, patch: ConfigPatch) {
 
 fn normalize_encoder(encoder: String) -> String {
     match encoder.as_str() {
-        "auto" | "nvenc" | "nvenc265" | "x265" | "openh264" => "h265".to_string(),
+        "nvenc" | "nvenc265" | "x265" => "h265".to_string(),
+        // Every Android device decodes H.264, so it is the safe automatic choice.
+        "auto" | "nvenc264" | "x264" | "openh264" => "h264".to_string(),
         _ => encoder,
     }
 }
@@ -731,6 +738,16 @@ mod tests {
             bitrate_kbps,
             debug_fps: 0,
             intra_only: false,
+        }
+    }
+
+    #[test]
+    fn older_encoder_names_keep_their_codec() {
+        for name in ["auto", "x264", "nvenc264", "openh264", "h264"] {
+            assert_eq!(normalize_encoder(name.to_string()), "h264", "{name}");
+        }
+        for name in ["nvenc", "nvenc265", "x265", "h265"] {
+            assert_eq!(normalize_encoder(name.to_string()), "h265", "{name}");
         }
     }
 

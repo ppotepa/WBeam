@@ -3,13 +3,13 @@
 //! The sender thread blocks on `TcpListener::accept`, drains the `AppSink`,
 //! frames each buffer, and writes it over TCP.
 
-use std::io::Write;
+use std::io::{self, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::thread;
@@ -22,8 +22,17 @@ use rand::Rng;
 use crate::cli::ResolvedConfig;
 use crate::cli::StreamMode;
 use crate::packetize::{build_header, build_hello, send_all_vectored};
+use crate::pipeline::request_keyframe;
 
 use super::HELLO_CODEC_PNG;
+
+/// How long a frame that is partly on the wire may take to finish. Dropping
+/// the rest is no option: the client would read the next frame's header as
+/// picture data. Disconnecting at once would turn every hiccup into a reconnect.
+const PARTIAL_FRAME_GRACE: Duration = Duration::from_secs(1);
+/// A client that accepts no data for this long is hung. Disconnect it, so that
+/// it does not keep the only slot.
+const STALLED_CLIENT_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct CachedKeyframe {
@@ -45,10 +54,45 @@ fn sender_queue_capacity(mode: StreamMode) -> usize {
     }
 }
 
+/// A frame that got lost leaves marks on every later one, so the encoder has to
+/// start afresh. On a still screen the next keyframe could be half a minute away.
+struct KeyframeRepair {
+    needed: bool,
+    asked_at: Instant,
+}
+
+/// A keyframe is large; asking more often would choke a slow connection.
+const KEYFRAME_REPAIR_INTERVAL: Duration = Duration::from_secs(1);
+
+impl KeyframeRepair {
+    /// The session has just asked for its first keyframe.
+    fn new(now: Instant) -> Self {
+        Self {
+            needed: false,
+            asked_at: now,
+        }
+    }
+
+    /// Returns true when a keyframe has to be requested now.
+    fn update(&mut self, frame_lost: bool, now: Instant) -> bool {
+        self.needed |= frame_lost;
+        if !self.needed || now.duration_since(self.asked_at) < KEYFRAME_REPAIR_INTERVAL {
+            return false;
+        }
+        self.needed = false;
+        self.asked_at = now;
+        true
+    }
+}
+
 #[derive(Clone)]
 struct QueueStats {
     drops: Arc<AtomicU64>,
-    depth: Arc<AtomicU64>,
+    /// A frame was dropped since the client session last looked.
+    lost: Arc<AtomicBool>,
+    /// Below zero for a moment when the writer takes a frame out before the
+    /// other thread has counted it in.
+    depth: Arc<AtomicI64>,
     peak: Arc<AtomicU64>,
 }
 
@@ -56,18 +100,24 @@ impl QueueStats {
     fn new() -> Self {
         Self {
             drops: Arc::new(AtomicU64::new(0)),
-            depth: Arc::new(AtomicU64::new(0)),
+            lost: Arc::new(AtomicBool::new(false)),
+            depth: Arc::new(AtomicI64::new(0)),
             peak: Arc::new(AtomicU64::new(0)),
         }
     }
 
     fn record_enqueue(&self) {
         let depth = self.depth.fetch_add(1, Ordering::Relaxed) + 1;
-        self.peak.fetch_max(depth, Ordering::Relaxed);
+        self.peak.fetch_max(depth.max(0) as u64, Ordering::Relaxed);
     }
 
     fn record_drop(&self) {
         self.drops.fetch_add(1, Ordering::Relaxed);
+        self.lost.store(true, Ordering::Relaxed);
+    }
+
+    fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::Relaxed)
     }
 
     fn record_dequeue(&self) {
@@ -75,7 +125,7 @@ impl QueueStats {
     }
 
     fn snapshot_and_reset(&self) -> (u64, u64, u64) {
-        let depth = self.depth.load(Ordering::Relaxed);
+        let depth = self.depth.load(Ordering::Relaxed).max(0) as u64;
         let peak = self.peak.swap(depth, Ordering::Relaxed);
         let drops = self.drops.swap(0, Ordering::Relaxed);
         (depth, peak, drops)
@@ -164,6 +214,8 @@ struct SessionStats {
     key_retry_ok: u64,
     key_retry_fail: u64,
     started_at: Instant,
+    /// Since when the client accepts no data at all.
+    stalled_since: Option<Instant>,
 }
 
 impl SessionStats {
@@ -177,6 +229,7 @@ impl SessionStats {
             key_retry_ok: 0,
             key_retry_fail: 0,
             started_at: Instant::now(),
+            stalled_since: None,
         }
     }
 
@@ -233,6 +286,72 @@ enum FrameSendOutcome {
 enum KeyframeRetryOutcome {
     Recovered,
     Dropped,
+    Failed(io::Error),
+}
+
+enum WriteOutcome {
+    Complete,
+    /// Timed out before the first byte; the frame can be dropped or retried.
+    NothingSent,
+    /// The connection is unusable, or a frame was cut off in the middle.
+    Failed(io::Error),
+}
+
+fn write_frame(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> WriteOutcome {
+    let started_at = Instant::now();
+    let mut sent = 0usize;
+    loop {
+        let err = match send_all_vectored(conn, header, payload, &mut sent) {
+            Ok(()) => return WriteOutcome::Complete,
+            Err(err) => err,
+        };
+        match err.kind() {
+            ErrorKind::Interrupted => {}
+            ErrorKind::WouldBlock | ErrorKind::TimedOut if sent == 0 => {
+                return WriteOutcome::NothingSent;
+            }
+            ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                if started_at.elapsed() >= PARTIAL_FRAME_GRACE {
+                    return WriteOutcome::Failed(io::Error::new(
+                        ErrorKind::TimedOut,
+                        format!(
+                            "client accepted only {sent} of {} bytes of a frame",
+                            header.len() + payload.len()
+                        ),
+                    ));
+                }
+            }
+            _ => return WriteOutcome::Failed(err),
+        }
+    }
+}
+
+/// True once the client closed its end. A static screen writes too little to
+/// notice that, and the next client waits until this one is gone.
+#[cfg(unix)]
+fn client_closed(conn: &TcpStream) -> bool {
+    let mut byte = 0u8;
+    let received = unsafe {
+        libc::recv(
+            conn.as_raw_fd(),
+            &mut byte as *mut u8 as *mut libc::c_void,
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    match received {
+        0 => true,
+        n if n > 0 => false,
+        _ => !matches!(
+            io::Error::last_os_error().kind(),
+            ErrorKind::WouldBlock | ErrorKind::Interrupted
+        ),
+    }
+}
+
+#[cfg(not(unix))]
+fn client_closed(_conn: &TcpStream) -> bool {
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -465,19 +584,23 @@ fn send_cached_keyframe(
     conn: &mut TcpStream,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
     seq: &mut u32,
-) {
-    if let Ok(guard) = last_keyframe.lock() {
-        if let Some(kf) = guard.as_ref() {
-            let Ok(map) = kf.buffer.map_readable() else {
-                return;
-            };
-            let payload = map.as_slice();
-            let kf_header = build_header(*seq, kf.pts_us, payload.len(), true);
-            if send_all_vectored(conn, &kf_header, payload).is_ok() {
-                *seq = seq.wrapping_add(1);
-            }
-        }
+) -> io::Result<()> {
+    // Copied out of the lock: a slow client must not block the producer.
+    let cached = last_keyframe.lock().ok().and_then(|guard| guard.clone());
+    let Some(kf) = cached else {
+        return Ok(());
+    };
+    let Ok(map) = kf.buffer.map_readable() else {
+        return Ok(());
+    };
+    let payload = map.as_slice();
+    let kf_header = build_header(*seq, kf.pts_us, payload.len(), true);
+    match write_frame(conn, &kf_header, payload) {
+        WriteOutcome::Complete => *seq = seq.wrapping_add(1),
+        WriteOutcome::NothingSent => {}
+        WriteOutcome::Failed(err) => return Err(err),
     }
+    Ok(())
 }
 
 fn recv_frame(
@@ -495,41 +618,34 @@ fn recv_frame(
     }
 }
 
-fn retry_keyframe_send(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> bool {
-    for _ in 0..2 {
-        match send_all_vectored(conn, header, payload) {
-            Ok(()) => return true,
-            Err(ref retry_err)
-                if retry_err.kind() == std::io::ErrorKind::WouldBlock
-                    || retry_err.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(retry_err) => {
-                println!("[wbeam-framed] keyframe retry failed hard: {retry_err}");
-                return false;
-            }
-        }
-    }
-    false
-}
-
 fn complete_frame_send(seq: &mut u32, stats: &mut SessionStats) -> FrameSendOutcome {
     *seq = seq.wrapping_add(1);
     stats.frames += 1;
+    stats.stalled_since = None;
     FrameSendOutcome::Sent
 }
 
 fn on_keyframe_timeout(
     conn: &mut TcpStream,
     runtime: SenderRuntime,
-    _frame: &EncodedFrame,
     header: &[u8],
     payload: &[u8],
     seq: u32,
     stats: &mut SessionStats,
 ) -> KeyframeRetryOutcome {
     stats.soft_timeout_key += 1;
-    if retry_keyframe_send(conn, header, payload) {
-        stats.key_retry_ok += 1;
-        return KeyframeRetryOutcome::Recovered;
+    for _ in 0..2 {
+        match write_frame(conn, header, payload) {
+            WriteOutcome::Complete => {
+                stats.key_retry_ok += 1;
+                return KeyframeRetryOutcome::Recovered;
+            }
+            WriteOutcome::NothingSent => {}
+            WriteOutcome::Failed(err) => {
+                stats.key_retry_fail += 1;
+                return KeyframeRetryOutcome::Failed(err);
+            }
+        }
     }
 
     stats.key_retry_fail += 1;
@@ -552,15 +668,23 @@ fn timeout_send_outcome(
     stats: &mut SessionStats,
 ) -> FrameSendOutcome {
     stats.send_timeouts += 1;
+    let stalled_since = *stats.stalled_since.get_or_insert_with(Instant::now);
     if frame.is_key {
-        match on_keyframe_timeout(conn, runtime, frame, header, payload, *seq, stats) {
+        match on_keyframe_timeout(conn, runtime, header, payload, *seq, stats) {
             KeyframeRetryOutcome::Recovered => return complete_frame_send(seq, stats),
             KeyframeRetryOutcome::Dropped => {}
+            KeyframeRetryOutcome::Failed(err) => return hard_disconnect(err),
         }
     } else {
         stats.soft_timeout_delta += 1;
     }
 
+    if stalled_since.elapsed() >= STALLED_CLIENT_LIMIT {
+        return hard_disconnect(io::Error::new(
+            ErrorKind::TimedOut,
+            format!("client accepted no data for {} s", STALLED_CLIENT_LIMIT.as_secs()),
+        ));
+    }
     if runtime.disconnect_on_timeout {
         println!("[wbeam-framed] timeout -> reconnect client");
         return FrameSendOutcome::Disconnect;
@@ -569,7 +693,7 @@ fn timeout_send_outcome(
     FrameSendOutcome::Continue
 }
 
-fn hard_disconnect(err: std::io::Error) -> FrameSendOutcome {
+fn hard_disconnect(err: io::Error) -> FrameSendOutcome {
     println!("WBEAM_EVENT:{{\"event\":\"client_disconnected\",\"reason\":\"{err}\"}}");
     println!("[wbeam-framed] client disconnected: {err}");
     FrameSendOutcome::Disconnect
@@ -588,22 +712,19 @@ fn send_frame(
     };
     let payload = map.as_slice();
     let header = build_header(*seq, frame.pts_us, payload.len(), frame.is_key);
-    match send_all_vectored(conn, &header, payload) {
-        Ok(()) => complete_frame_send(seq, stats),
-        Err(ref err)
-            if err.kind() == std::io::ErrorKind::WouldBlock
-                || err.kind() == std::io::ErrorKind::TimedOut =>
-        {
+    match write_frame(conn, &header, payload) {
+        WriteOutcome::Complete => complete_frame_send(seq, stats),
+        WriteOutcome::NothingSent => {
             timeout_send_outcome(conn, runtime, &frame, &header, payload, seq, stats)
         }
-        Err(ref err) if err.kind() == std::io::ErrorKind::Interrupted => FrameSendOutcome::Continue,
-        Err(err) => hard_disconnect(err),
+        WriteOutcome::Failed(err) => hard_disconnect(err),
     }
 }
 
 fn run_client_session(
     mut conn: TcpStream,
     runtime: SenderRuntime,
+    request_keyframe: &dyn Fn() -> bool,
     rx: &mpsc::Receiver<EncodedFrame>,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
     stop: &Arc<AtomicBool>,
@@ -626,8 +747,17 @@ fn run_client_session(
 
     drain_ultra_reconnect_queue(runtime, rx, queue_stats);
 
+    // The cached keyframe shows a picture at once. The frames that follow
+    // depend on frames this client never got, so have the next one start afresh.
     let mut seq = 0u32;
-    send_cached_keyframe(&mut conn, last_keyframe, &mut seq);
+    if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq) {
+        hard_disconnect(err);
+        return;
+    }
+    // Drops from before this client do not concern it.
+    queue_stats.take_lost();
+    request_keyframe();
+    let mut repair = KeyframeRepair::new(Instant::now());
     let mut stats = SessionStats::new();
 
     while !stop.load(Ordering::Acquire) {
@@ -635,21 +765,35 @@ fn run_client_session(
             break;
         };
         let Some(frame) = frame_result else {
+            if client_closed(&conn) {
+                hard_disconnect(io::Error::new(
+                    ErrorKind::ConnectionReset,
+                    "closed by the client",
+                ));
+                break;
+            }
+            if repair.update(queue_stats.take_lost(), Instant::now()) {
+                request_keyframe();
+            }
             stats.maybe_emit(fps_counter, queue_stats, seq);
             continue;
         };
-        match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
-            FrameSendOutcome::Sent | FrameSendOutcome::Continue => {
-                stats.maybe_emit(fps_counter, queue_stats, seq);
-            }
+        let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
+            FrameSendOutcome::Sent => false,
+            FrameSendOutcome::Continue => true,
             FrameSendOutcome::Disconnect => break,
+        };
+        if repair.update(queue_stats.take_lost() || lost, Instant::now()) {
+            request_keyframe();
         }
+        stats.maybe_emit(fps_counter, queue_stats, seq);
     }
 }
 
 fn run_accept_loop(
     listener: &TcpListener,
     runtime: SenderRuntime,
+    request_keyframe: &dyn Fn() -> bool,
     configured_write_timeout_ms: u32,
     rx: &mpsc::Receiver<EncodedFrame>,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
@@ -666,6 +810,7 @@ fn run_accept_loop(
         run_client_session(
             conn,
             runtime,
+            request_keyframe,
             rx,
             last_keyframe,
             stop,
@@ -703,6 +848,7 @@ pub fn spawn_sender(
         if let Ok(address) = listener.local_addr() {
             println!("[wbeam-framed] listening on {address}");
         }
+        let encoder_side = appsink.clone();
         let producer_handle = spawn_producer(
             appsink,
             runtime,
@@ -717,6 +863,7 @@ pub fn spawn_sender(
         run_accept_loop(
             &listener,
             runtime,
+            &|| request_keyframe(&encoder_side),
             cfg.write_timeout_ms,
             &rx,
             &last_keyframe,
@@ -741,6 +888,213 @@ mod tests {
         GST_INIT.call_once(|| {
             gst::init().expect("gst init");
         });
+    }
+
+    #[test]
+    fn a_lost_frame_asks_for_one_keyframe_and_not_too_often() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut repair = KeyframeRepair::new(start);
+        assert!(!repair.update(false, at(5_000)));
+        assert!(repair.update(true, at(5_010)));
+        assert!(!repair.update(false, at(9_000)));
+
+        // A loss soon after a request is remembered until the next one is due.
+        assert!(repair.update(true, at(9_100)));
+        assert!(!repair.update(true, at(9_200)));
+        assert!(!repair.update(false, at(10_000)));
+        assert!(repair.update(false, at(10_100)));
+
+        let stats = QueueStats::new();
+        assert!(!stats.take_lost());
+        stats.record_drop();
+        assert!(stats.take_lost());
+        assert!(!stats.take_lost());
+    }
+
+    #[test]
+    fn a_frame_may_leave_the_queue_before_it_is_counted_in() {
+        let stats = QueueStats::new();
+        stats.record_dequeue();
+        assert_eq!(stats.snapshot_and_reset(), (0, 0, 0));
+        stats.record_enqueue();
+        assert_eq!(stats.snapshot_and_reset(), (0, 0, 0));
+        stats.record_enqueue();
+        assert_eq!(stats.snapshot_and_reset(), (1, 1, 0));
+    }
+
+    fn frame(is_key: bool, fill: u8, len: usize) -> EncodedFrame {
+        EncodedFrame {
+            pts_us: 0,
+            is_key,
+            buffer: Arc::new(gst::Buffer::from_slice(vec![fill; len])),
+        }
+    }
+
+    /// A connected pair whose sending side blocks after about 100 KB.
+    fn narrow_connection() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (host, _) = listener.accept().unwrap();
+        for (socket, option) in [(&host, libc::SO_SNDBUF), (&client, libc::SO_RCVBUF)] {
+            let bytes: libc::c_int = 32 * 1024;
+            let rc = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    &bytes as *const _ as *const libc::c_void,
+                    std::mem::size_of_val(&bytes) as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0);
+        }
+        host.set_write_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        (host, client)
+    }
+
+    fn test_runtime() -> SenderRuntime {
+        SenderRuntime {
+            stream_mode: StreamMode::Ultra,
+            codec_flags: 0,
+            fps: 60,
+            is_png_stream: false,
+            frame_budget_ms: 17,
+            pull_timeout_ms: 20,
+            disconnect_on_timeout: false,
+            width: 1280,
+            height: 800,
+        }
+    }
+
+    /// Sequence number, keyframe flag and payload of the next frame.
+    fn read_frame(client: &mut TcpStream) -> (u32, bool, Vec<u8>) {
+        use std::io::Read;
+        let mut header = [0u8; 22];
+        client.read_exact(&mut header).unwrap();
+        assert_eq!(&header[0..4], b"WBTP", "lost the frame boundary");
+        let seq = u32::from_be_bytes(header[6..10].try_into().unwrap());
+        let len = u32::from_be_bytes(header[18..22].try_into().unwrap());
+        let mut payload = vec![0u8; len as usize];
+        client.read_exact(&mut payload).unwrap();
+        (seq, header[5] & 0x02 != 0, payload)
+    }
+
+    #[test]
+    fn a_short_stall_in_a_frame_does_not_corrupt_the_stream() {
+        init_gst();
+        let (mut host, mut client) = narrow_connection();
+        let reader = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            (0..3).map(|_| read_frame(&mut client)).collect::<Vec<_>>()
+        });
+        let (mut seq, mut stats) = (0, SessionStats::new());
+        for fill in 1..=3u8 {
+            let outcome = send_frame(
+                &mut host,
+                test_runtime(),
+                frame(fill == 1, fill, 600_000),
+                &mut seq,
+                &mut stats,
+            );
+            assert!(matches!(outcome, FrameSendOutcome::Sent));
+        }
+        for (index, (seq, _, payload)) in reader.join().unwrap().into_iter().enumerate() {
+            assert_eq!(seq as usize, index);
+            assert!(payload.iter().all(|byte| *byte as usize == index + 1));
+        }
+    }
+
+    #[test]
+    fn a_client_stuck_in_the_middle_of_a_frame_is_disconnected() {
+        init_gst();
+        for is_key in [false, true] {
+            let (mut host, _client) = narrow_connection();
+            let (mut seq, mut stats) = (0, SessionStats::new());
+            let started_at = Instant::now();
+            let outcome = send_frame(
+                &mut host,
+                test_runtime(),
+                frame(is_key, 1, 600_000),
+                &mut seq,
+                &mut stats,
+            );
+            assert!(matches!(outcome, FrameSendOutcome::Disconnect));
+            assert!(started_at.elapsed() < PARTIAL_FRAME_GRACE * 5);
+            assert_eq!(seq, 0);
+        }
+    }
+
+    #[test]
+    fn a_client_that_accepts_nothing_is_disconnected_after_a_while() {
+        init_gst();
+        let (mut host, _client) = narrow_connection();
+        // Fill both socket buffers between frames.
+        while host.write(&[0u8; 4096]).is_ok() {}
+        let (mut seq, mut stats) = (0, SessionStats::new());
+        let mut send = |stats: &mut SessionStats| {
+            send_frame(
+                &mut host,
+                test_runtime(),
+                frame(false, 1, 1_000),
+                &mut seq,
+                stats,
+            )
+        };
+        assert!(matches!(send(&mut stats), FrameSendOutcome::Continue));
+        stats.stalled_since = Some(Instant::now() - STALLED_CLIENT_LIMIT);
+        assert!(matches!(send(&mut stats), FrameSendOutcome::Disconnect));
+    }
+
+    #[test]
+    fn on_a_static_screen_a_new_client_gets_a_picture_and_a_closed_one_leaves() {
+        init_gst();
+        use std::io::Read;
+        // Kept open and silent: no frame follows, as on a static screen.
+        let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        let cached = frame(true, 7, 5_000);
+        let last_keyframe = Arc::new(Mutex::new(Some(CachedKeyframe {
+            pts_us: 0,
+            buffer: cached.buffer,
+        })));
+        let stop = Arc::new(AtomicBool::new(false));
+        let keyframe_requests = Arc::new(AtomicU64::new(0));
+
+        for client_number in 1..=2 {
+            let (host, mut client) = narrow_connection();
+            client
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let reader = thread::spawn(move || {
+                let mut hello = [0u8; 24];
+                client.read_exact(&mut hello).unwrap();
+                assert_eq!(&hello[0..4], b"WBS1");
+                read_frame(&mut client)
+                // The client is dropped, and with it the connection.
+            });
+
+            let requests = keyframe_requests.clone();
+            let request = move || {
+                requests.fetch_add(1, Ordering::Relaxed);
+                true
+            };
+            let started_at = Instant::now();
+            run_client_session(
+                host,
+                test_runtime(),
+                &request,
+                &rx,
+                &last_keyframe,
+                &stop,
+                &Arc::new(AtomicU64::new(0)),
+                &QueueStats::new(),
+            );
+            assert!(started_at.elapsed() < Duration::from_secs(2));
+            let (seq, is_key, payload) = reader.join().unwrap();
+            assert_eq!((seq, is_key, payload.len()), (0, true, 5_000));
+            assert_eq!(keyframe_requests.load(Ordering::Relaxed), client_number);
+        }
     }
 
     #[test]

@@ -74,10 +74,14 @@ pub(crate) fn build_hello_v1(session_id: u64, codec_flags: u8) -> [u8; 16] {
 
 /// Write `header` followed by `payload` with vectored I/O until complete.
 /// Uses TCP_CORK to coalesce the header and payload into a single TCP segment.
+///
+/// `sent` counts the bytes of both that are on the wire. After an error it
+/// tells how far the frame got, and a second call continues from there.
 pub(crate) fn send_all_vectored(
     stream: &mut TcpStream,
     header: &[u8],
     payload: &[u8],
+    sent: &mut usize,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -95,7 +99,7 @@ pub(crate) fn send_all_vectored(
         }
     }
 
-    let result = send_all_vectored_inner(stream, header, payload);
+    let result = send_all_vectored_inner(stream, header, payload, sent);
 
     #[cfg(unix)]
     {
@@ -120,38 +124,21 @@ fn send_all_vectored_inner(
     stream: &mut TcpStream,
     header: &[u8],
     payload: &[u8],
+    sent: &mut usize,
 ) -> std::io::Result<()> {
-    let mut header_off = 0usize;
-    let mut payload_off = 0usize;
+    while *sent < header.len() + payload.len() {
+        let header_left = &header[(*sent).min(header.len())..];
+        let payload_left = &payload[sent.saturating_sub(header.len())..];
+        let bufs = [IoSlice::new(header_left), IoSlice::new(payload_left)];
 
-    while header_off < header.len() || payload_off < payload.len() {
-        let mut bufs = [IoSlice::new(&[]), IoSlice::new(&[])];
-        let mut count = 0usize;
-
-        if header_off < header.len() {
-            bufs[count] = IoSlice::new(&header[header_off..]);
-            count += 1;
-        }
-        if payload_off < payload.len() {
-            bufs[count] = IoSlice::new(&payload[payload_off..]);
-            count += 1;
-        }
-
-        let written = stream.write_vectored(&bufs[..count])?;
+        let written = stream.write_vectored(&bufs)?;
         if written == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "write_vectored=0",
             ));
         }
-
-        let header_left = header.len() - header_off;
-        if written < header_left {
-            header_off += written;
-            continue;
-        }
-        header_off = header.len();
-        payload_off += written - header_left;
+        *sent += written;
     }
 
     Ok(())

@@ -13,6 +13,8 @@ use tracing::warn;
 
 const ANDROID_DEVICE_STREAM_PORT: u16 = 5000;
 const ANDROID_DEVICE_CONTROL_PORT: u16 = 5001;
+/// A start waits for `wm size`, so a hung adb must not hold the session forever.
+const ADB_QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 
 static USB_REVERSE_GUARD: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static USB_REVERSE_LAST_AT: OnceLock<StdMutex<Option<Instant>>> = OnceLock::new();
@@ -148,37 +150,41 @@ fn needs_stream_compat_mapping(stream_port: u16) -> bool {
 pub async fn device_resolution(target_serial: Option<&str>) -> Option<String> {
     let serials = adb_target_serials(target_serial).await;
     let serial = serials.first()?.clone();
-    let output = Command::new("adb")
+    let mut command = Command::new("adb");
+    command
         .arg("-s")
         .arg(&serial)
-        .args(["shell", "wm", "size"])
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    parse_wm_size(&String::from_utf8_lossy(&output.stdout))
+        .args(["shell", "wm", "size"]);
+    parse_wm_size(&adb_query(command).await?)
 }
 
+/// Run a short adb query and return its stdout, or `None` on failure or timeout.
+async fn adb_query(mut command: Command) -> Option<String> {
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    let output = match tokio::time::timeout(ADB_QUERY_TIMEOUT, command.output()).await {
+        Ok(result) => result.ok()?,
+        Err(_) => {
+            warn!(timeout = ?ADB_QUERY_TIMEOUT, "adb query timed out");
+            return None;
+        }
+    };
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `wm size` prints the panel size and, when the user changed it, an override.
+/// The override is the size apps are really drawn at.
 fn parse_wm_size(raw: &str) -> Option<String> {
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(val) = trimmed.strip_prefix("Physical size:") {
-            let v = val.trim();
-            if is_size(v) {
-                return Some(v.to_string());
-            }
-        }
-        if let Some(val) = trimmed.strip_prefix("Override size:") {
-            let v = val.trim();
-            if is_size(v) {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+    let labelled = |label: &str| {
+        raw.lines()
+            .filter_map(|line| line.trim().strip_prefix(label))
+            .map(str::trim)
+            .find(|value| is_size(value))
+            .map(str::to_string)
+    };
+    labelled("Override size:").or_else(|| labelled("Physical size:"))
 }
 
 fn is_size(v: &str) -> bool {
@@ -203,31 +209,21 @@ async fn adb_target_serials(target_serial: Option<&str>) -> Vec<String> {
         }
     }
 
-    let output = Command::new("adb").arg("devices").output().await;
+    let mut command = Command::new("adb");
+    command.arg("devices");
+    adb_query(command)
+        .await
+        .map(|raw| parse_ready_serials(&raw))
+        .unwrap_or_default()
+}
 
-    let Ok(out) = output else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with("List of devices attached") {
-                return None;
-            }
-            let mut parts = trimmed.split_whitespace();
-            let serial = parts.next()?;
-            let state = parts.next().unwrap_or_default();
-            if state == "device" {
-                Some(serial.to_string())
-            } else {
-                None
-            }
-        })
+/// Serials in the `device` state. adb separates serial and state with a tab;
+/// a wireless serial can itself contain spaces.
+fn parse_ready_serials(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|line| line.trim_end().rsplit_once('\t'))
+        .filter(|(serial, state)| !serial.trim().is_empty() && state.trim() == "device")
+        .map(|(serial, _)| serial.trim().to_string())
         .collect()
 }
 
@@ -244,6 +240,34 @@ mod tests {
     fn compat_mapping_needed_for_non_default_stream_port() {
         assert!(needs_stream_compat_mapping(5002));
         assert!(needs_stream_compat_mapping(7000));
+    }
+
+    #[test]
+    fn wireless_serial_with_spaces_is_kept_whole() {
+        let raw = "List of devices attached\n\
+                   adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp\tdevice\n\
+                   R58M123ABC\tunauthorized\n\
+                   emulator-5554\tdevice\n\n";
+        assert_eq!(
+            parse_ready_serials(raw),
+            vec![
+                "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp".to_string(),
+                "emulator-5554".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn override_size_wins_over_physical_size() {
+        assert_eq!(
+            parse_wm_size("Physical size: 1600x2560\nOverride size: 1200x1920\n"),
+            Some("1200x1920".to_string())
+        );
+        assert_eq!(
+            parse_wm_size("Physical size: 1600x2560\n"),
+            Some("1600x2560".to_string())
+        );
+        assert_eq!(parse_wm_size("Error: device offline\n"), None);
     }
 
     #[test]

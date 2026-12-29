@@ -5,6 +5,9 @@ mod packetize;
 mod pipeline;
 mod transport;
 
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -19,11 +22,39 @@ use gstreamer as gst;
 use capture::prepare_capture;
 use cli::{resolve_profile, Args};
 use encode::{backend_is_hevc, is_png, pick_encoder};
-use pipeline::make_pipeline;
+use pipeline::{make_pipeline, on_first_encoded_frame};
 use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG};
 
+/// One line that names the failing element, for the daemon's `last_error`.
+fn describe_pipeline_error(error: &gst::message::Error) -> String {
+    let source = error
+        .src()
+        .map(|src| src.name().to_string())
+        .unwrap_or_else(|| "pipeline".to_string());
+    let debug = error.debug().unwrap_or_default();
+    let detail = debug.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("pipeline error from {source}: {} ({detail})", error.error())
+}
+
+/// The daemon shows what follows `Error: ` in this one line to the user.
+fn describe_exit(err: &anyhow::Error) -> String {
+    let causes = format!("{err:#}");
+    let causes = causes.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("Error: {causes}")
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{}", describe_exit(&err));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
     let args = Args::parse();
     let stream_bind_env = std::env::var("WBEAM_STREAM_BIND_ADDR").ok();
     let stream_allow_env = std::env::var("WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM").ok();
@@ -54,6 +85,8 @@ async fn main() -> Result<()> {
         cfg.skip_videoscale,
         cfg.benchmark_game
     );
+    // Before capture, which may ask the user to pick a screen.
+    let selected_encoder = pick_encoder(&cfg.encoder)?;
     let capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
 
@@ -63,7 +96,6 @@ async fn main() -> Result<()> {
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let selected_encoder = pick_encoder(&cfg.encoder)?;
     let codec_bits = if is_png(&cfg.encoder) {
         HELLO_CODEC_PNG
     } else if backend_is_hevc(selected_encoder) {
@@ -72,6 +104,11 @@ async fn main() -> Result<()> {
         0x00
     };
     let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode);
+
+    // The daemon and the client treat this as "video flows", so it waits for
+    // the first frame that went through capture and encoder.
+    let announcement = capture.streaming_announcement(listen_address);
+    on_first_encoded_frame(&appsink, move || println!("{announcement}"));
 
     let sender_handle = spawn_sender(
         appsink,
@@ -86,6 +123,8 @@ async fn main() -> Result<()> {
 
     let main_loop = glib::MainLoop::new(None, false);
     let main_loop_clone = main_loop.clone();
+    let failure = Rc::new(RefCell::new(None::<String>));
+    let failure_slot = failure.clone();
     let _watch = bus.add_watch_local(move |_bus, msg: &gst::Message| {
         use gst::MessageView;
         match msg.view() {
@@ -95,11 +134,7 @@ async fn main() -> Result<()> {
                 glib::ControlFlow::Break
             }
             MessageView::Error(err) => {
-                eprintln!(
-                    "[gst-error] {}: {}",
-                    err.error(),
-                    err.debug().unwrap_or_default()
-                );
+                *failure_slot.borrow_mut() = Some(describe_pipeline_error(err));
                 main_loop_clone.quit();
                 glib::ControlFlow::Break
             }
@@ -107,7 +142,6 @@ async fn main() -> Result<()> {
         }
     })?;
 
-    capture.announce_streaming(listen_address);
     if args.debug_fps > 0 {
         println!(
             "[wbeam] Debug frames: {} ({} fps, max 300 files)",
@@ -115,13 +149,41 @@ async fn main() -> Result<()> {
         );
     }
 
-    pipeline.set_state(gst::State::Playing)?;
+    if let Err(err) = pipeline.set_state(gst::State::Playing) {
+        // The element that refused explains why on the bus.
+        let reason = bus.pop_filtered(&[gst::MessageType::Error]).and_then(|msg| {
+            match msg.view() {
+                gst::MessageView::Error(error) => Some(describe_pipeline_error(error)),
+                _ => None,
+            }
+        });
+        let _ = pipeline.set_state(gst::State::Null);
+        anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
+    }
     main_loop.run();
 
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();
     pipeline.set_state(gst::State::Null)?;
 
+    if let Some(reason) = failure.take() {
+        anyhow::bail!(reason);
+    }
     println!("[wbeam] streamer exit");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_exit_line_holds_the_whole_reason() {
+        let err = anyhow::anyhow!("Address already in use\n  (os error 98)")
+            .context("bind video listener at 127.0.0.1:5000");
+        assert_eq!(
+            describe_exit(&err),
+            "Error: bind video listener at 127.0.0.1:5000: Address already in use (os error 98)"
+        );
+    }
 }

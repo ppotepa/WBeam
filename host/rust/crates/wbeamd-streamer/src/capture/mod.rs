@@ -12,10 +12,6 @@ pub(crate) use portal::{request_portal_stream, PortalStream};
 // Lines prefixed with `WBEAM_EVENT:` carry JSON payloads consumed by wbeamd-core.
 // Regular `[wbeam]` lines remain human-readable log output.
 
-fn emit_event(event: &str, payload: &str) {
-    println!("WBEAM_EVENT:{{\"event\":\"{event}\",{payload}}}");
-}
-
 #[derive(Debug)]
 pub enum PreparedCapture {
     Wayland(PortalStream),
@@ -54,36 +50,21 @@ impl PreparedCapture {
         }
     }
 
-    pub fn announce_streaming(&self, address: std::net::SocketAddr) {
-        let port = address.port();
-        let backend = match self {
-            PreparedCapture::Wayland(_) => "wayland_portal",
-            PreparedCapture::X11 => "x11",
+    /// What to print once video really flows. wbeamd-core turns either line
+    /// into STATE_STREAMING: the event, or the text of older streamers.
+    pub fn streaming_announcement(&self, address: std::net::SocketAddr) -> String {
+        let (backend, label) = match self {
+            PreparedCapture::Wayland(_) => ("wayland_portal", "Wayland screencast"),
+            PreparedCapture::X11 => ("x11", "X11 screencast"),
             #[cfg(feature = "evdi")]
-            PreparedCapture::Evdi => "evdi",
-            PreparedCapture::BenchmarkGame => "benchmark_game",
+            PreparedCapture::Evdi => ("evdi", "EVDI capture"),
+            PreparedCapture::BenchmarkGame => ("benchmark_game", "benchmark game source"),
         };
-        // Machine-readable event — consumed by wbeamd-core to transition to STATE_STREAMING.
-        emit_event(
-            "streaming_started",
-            &format!("\"backend\":\"{backend}\",\"port\":{port}"),
-        );
-        // Human-readable log line (kept for backwards compat and log readability).
-        match self {
-            PreparedCapture::Wayland(_) => {
-                println!("[wbeam] Streaming Wayland screencast on tcp://{address}");
-            }
-            PreparedCapture::X11 => {
-                println!("[wbeam] Streaming X11 screencast on tcp://{address}");
-            }
-            #[cfg(feature = "evdi")]
-            PreparedCapture::Evdi => {
-                println!("[wbeam] Streaming EVDI capture on tcp://{address}");
-            }
-            PreparedCapture::BenchmarkGame => {
-                println!("[wbeam] Streaming benchmark game source on tcp://{address}");
-            }
-        }
+        format!(
+            "WBEAM_EVENT:{{\"event\":\"streaming_started\",\"backend\":\"{backend}\",\"port\":{}}}\n\
+             [wbeam] Streaming {label} on tcp://{address}",
+            address.port()
+        )
     }
 }
 

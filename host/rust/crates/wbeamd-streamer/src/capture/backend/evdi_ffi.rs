@@ -65,6 +65,8 @@ extern "C" {
     pub fn evdi_open(device: i32) -> *mut c_void; // returns evdi_handle (opaque ptr)
     pub fn evdi_add_device() -> i32;
     pub fn evdi_close(handle: *mut c_void);
+    // Same signature under an older name in libevdi 1.12, see build.rs.
+    #[cfg_attr(evdi_legacy_connect, link_name = "evdi_connect")]
     pub fn evdi_connect2(
         handle: *mut c_void,
         edid: *const u8,

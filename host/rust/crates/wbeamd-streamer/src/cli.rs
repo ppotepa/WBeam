@@ -142,7 +142,9 @@ fn defaults() -> ProfileDefaults {
         write_timeout_ms: 40,
         disconnect_on_timeout: false,
         videorate_drop_only: false,
-        pipewire_keepalive_ms: 12,
+        // Repeats sharpen a still screen and keep the client connected. Below the
+        // time of one frame they would only double the frame rate.
+        pipewire_keepalive_ms: 100,
         h264_gop: 30,
     }
 }

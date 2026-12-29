@@ -8,6 +8,8 @@ use gstreamer as gst;
 
 mod h264;
 mod h265;
+mod idle_credit;
+mod props;
 mod rawpng;
 mod selector;
 
@@ -24,13 +26,16 @@ pub fn is_png(encoder: &str) -> bool {
 /// Resolve concrete GStreamer encoder backend from requested mode.
 ///
 /// `h264`   -> `nvenc264` if available, else `x264`, else `openh264`
-/// `h265`   -> `nvenc265` if available, else `x265`, else H.264 fallback
+/// `h265`   -> `nvenc265` if available, else `x265`, else an error
 /// `rawpng` -> `rawpng`
 ///
-/// Legacy aliases: `auto`, `nvenc`, `nvenc265`, and `x265` map to `h265`.
+/// Legacy aliases: `nvenc265` and `x265` map to `h265`; `auto` and `nvenc` do
+/// too, but take H.264 when there is no H.265 encoder.
 /// Legacy `openh264` maps to the H.264 encoder family.
 pub fn pick_encoder(requested: &str) -> Result<&'static str> {
-    selector::pick_encoder(requested)
+    selector::pick_encoder(requested, |name| {
+        gst::ElementFactory::find(name).is_some()
+    })
 }
 
 /// Compute the effective GOP length used by all encoder backends.
@@ -62,7 +67,7 @@ pub fn configure_encoder(
 
     match encoder {
         "nvenc264" | "x264" | "openh264" => {
-            h264::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop)
+            h264::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop, fps)
         }
         "nvenc265" | "x265" => {
             h265::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop)

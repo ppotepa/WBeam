@@ -33,9 +33,27 @@ const MAX_RECTS: usize = 16;
 /// If the screen stayed static for this long, mark the first returning frame
 /// as DISCONT so downstream can request an IDR on wake-up.
 const WAKE_DISCONT_THRESHOLD_MS: u128 = 120;
-/// Send a periodic keepalive frame even when idle to prevent Android decoder
-/// from stalling and to keep the stream fresh after long inactivity.
-const IDLE_KEEPALIVE_INTERVAL_MS: u128 = 5_000;
+/// Repeat the last frame this often while the screen is static. The Android
+/// client reconnects after 5 s without a frame, and a client that went away is
+/// only noticed by writing to it.
+const IDLE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+/// Right after a change the last frame is repeated faster: the first one may
+/// have been squeezed into the bitrate limit, and the repeats sharpen it.
+const SETTLE_TIME: Duration = Duration::from_millis(500);
+const SETTLE_INTERVAL: Duration = Duration::from_millis(50);
+/// The driver keeps the dirty rectangles of the previous run. If the display is
+/// now smaller, they lie outside the new picture: the driver refuses the first
+/// grab and forgets all damage with it, including what the compositor just drew.
+/// A static screen is never drawn again. Once the driver stayed quiet for this
+/// long after a refusal, only a new connection makes the compositor draw.
+const REFUSED_GRAB_QUIET: Duration = Duration::from_millis(250);
+/// Reconnect after this long without a first frame, whatever the cause.
+const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(3);
+/// Reconnects per run. A display that is still blank then has another problem.
+const MAX_FIRST_FRAME_RECONNECTS: u32 = 2;
+/// The compositor has to notice that the display is gone, or it keeps its
+/// output as it is and draws nothing.
+const UNPLUG_PAUSE: Duration = Duration::from_millis(500);
 
 // ─── Dynamic EDID generation ────────────────────────────────────────────────
 
@@ -186,21 +204,66 @@ fn generate_edid(width: i32, height: i32, fps: i32) -> [u8; 128] {
     edid
 }
 
-// ─── Wrapper so we can send the opaque EVDI handle across threads ───────────
+// ─── The connected virtual display ──────────────────────────────────────────
 
-struct SendHandle(*mut c_void);
-unsafe impl Send for SendHandle {}
-unsafe impl Sync for SendHandle {}
+struct VirtualDisplay {
+    handle: *mut c_void,
+    edid: [u8; 128],
+    width: i32,
+    height: i32,
+    fps: u32,
+}
+
+// The handle moves to the capture thread, which is then its only user.
+unsafe impl Send for VirtualDisplay {}
+
+impl VirtualDisplay {
+    /// Plug the display in. Cursor events stay off: the compositor draws the
+    /// cursor into the picture.
+    fn connect(&self) {
+        unsafe {
+            ffi::evdi_connect2(
+                self.handle,
+                self.edid.as_ptr(),
+                self.edid.len() as u32,
+                (self.width * self.height) as u32,
+                (self.width * self.height * self.fps as i32) as u32,
+            );
+            ffi::evdi_enable_cursor_events(self.handle, false);
+        }
+    }
+
+    fn reconnect(&self) {
+        unsafe { ffi::evdi_disconnect(self.handle) };
+        thread::sleep(UNPLUG_PAUSE);
+        self.connect();
+    }
+}
 
 // ─── C callbacks ────────────────────────────────────────────────────────────
 
-unsafe extern "C" fn on_update_ready(_buf_id: i32, _user_data: *mut c_void) {
-    // We call evdi_grab_pixels immediately after evdi_handle_events returns
-    // rather than in the callback, so nothing needs to happen here.
+/// The update request for our only buffer. The driver writes a kernel warning
+/// for every request it gets while the previous one is still open.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UpdateRequest {
+    pending: bool,
+    ready: bool,
 }
 
-unsafe extern "C" fn on_mode_changed(_mode: ffi::EvdiMode, _user_data: *mut c_void) {
-    // Mode negotiation happens at init time; ignore subsequent changes.
+/// `user_data` is null or the `UpdateRequest` of the capture loop.
+unsafe extern "C" fn on_update_ready(_buf_id: i32, user_data: *mut c_void) {
+    // The loop grabs the pixels right after evdi_handle_events returns.
+    if let Some(request) = user_data.cast::<UpdateRequest>().as_mut() {
+        request.pending = false;
+        request.ready = true;
+    }
+}
+
+unsafe extern "C" fn on_mode_changed(_mode: ffi::EvdiMode, user_data: *mut c_void) {
+    // The size is fixed at the start; only ask for updates again.
+    if let Some(request) = user_data.cast::<UpdateRequest>().as_mut() {
+        request.pending = false;
+    }
 }
 
 // ─── Device discovery ───────────────────────────────────────────────────────
@@ -336,10 +399,17 @@ struct EvdiLoopStats {
     zero_rect_polls: u64,
     event_poll_timeouts: u64,
     idle_keepalive_frames: u64,
+    /// Last frame pushed, repeated or not.
     last_frame_at: Instant,
+    /// Last frame that came from the compositor.
+    last_update_at: Instant,
     last_wait_log_at: Instant,
     last_pts_ns: u64,
     capture_started_at: Instant,
+    connected_at: Instant,
+    /// Last grab the driver refused although it had announced an update.
+    refused_at: Option<Instant>,
+    reconnects: u32,
 }
 
 impl EvdiLoopStats {
@@ -352,9 +422,13 @@ impl EvdiLoopStats {
             event_poll_timeouts: 0,
             idle_keepalive_frames: 0,
             last_frame_at: Instant::now(),
+            last_update_at: Instant::now(),
             last_wait_log_at: Instant::now(),
             last_pts_ns: 0,
             capture_started_at: Instant::now(),
+            connected_at: Instant::now(),
+            refused_at: None,
+            reconnects: 0,
         }
     }
 }
@@ -378,7 +452,7 @@ fn register_evdi_buffer(
     unsafe { ffi::evdi_register_buffer(handle, evdi_buf) };
 }
 
-fn evdi_event_context() -> ffi::EvdiEventContext {
+fn evdi_event_context(request: &mut UpdateRequest) -> ffi::EvdiEventContext {
     ffi::EvdiEventContext {
         dpms_handler: None,
         mode_changed_handler: Some(on_mode_changed),
@@ -387,22 +461,24 @@ fn evdi_event_context() -> ffi::EvdiEventContext {
         cursor_set_handler: None,
         cursor_move_handler: None,
         ddcci_data_handler: None,
-        user_data: ptr::null_mut(),
+        user_data: (request as *mut UpdateRequest).cast(),
     }
 }
 
 fn wait_for_frame(
     handle: *mut c_void,
     fd: i32,
-    ctx: &mut ffi::EvdiEventContext,
+    request: &mut UpdateRequest,
     stats: &mut EvdiLoopStats,
     width: i32,
     height: i32,
     poll_timeout_ms: i32,
 ) -> bool {
-    let immediate = unsafe { ffi::evdi_request_update(handle, 0) };
-    if immediate {
-        return true;
+    if !request.pending {
+        if unsafe { ffi::evdi_request_update(handle, 0) } {
+            return true;
+        }
+        request.pending = true;
     }
 
     let mut pollfd = libc::pollfd {
@@ -418,8 +494,10 @@ fn wait_for_frame(
     }
 
     stats.event_poll_timeouts = 0;
-    unsafe { ffi::evdi_handle_events(handle, ctx) };
-    unsafe { ffi::evdi_request_update(handle, 0) }
+    request.ready = false;
+    let mut ctx = evdi_event_context(request);
+    unsafe { ffi::evdi_handle_events(handle, &mut ctx) };
+    request.ready
 }
 
 fn maybe_log_event_wait(stats: &mut EvdiLoopStats, width: i32, height: i32) {
@@ -428,7 +506,7 @@ fn maybe_log_event_wait(stats: &mut EvdiLoopStats, width: i32, height: i32) {
     }
     println!(
         "[wbeam-evdi] waiting for compositor events: no POLLIN for {} ms (poll_timeouts={}, published_frames={}, configured={}x{})",
-        stats.last_frame_at.elapsed().as_millis(),
+        stats.last_update_at.elapsed().as_millis(),
         stats.event_poll_timeouts,
         stats.published_frames,
         width,
@@ -443,7 +521,7 @@ fn maybe_log_zero_rect_wait(stats: &mut EvdiLoopStats, width: i32, height: i32) 
     }
     println!(
         "[wbeam-evdi] waiting for dirty rects: no updates for {} ms (polls={}, published_frames={}, configured={}x{})",
-        stats.last_frame_at.elapsed().as_millis(),
+        stats.last_update_at.elapsed().as_millis(),
         stats.zero_rect_polls,
         stats.published_frames,
         width,
@@ -471,11 +549,18 @@ fn push_frame(
     stats: &mut EvdiLoopStats,
     pool: &gst::BufferPool,
 ) -> bool {
-    let idle_before_frame_ms = stats.last_frame_at.elapsed().as_millis();
-    let wake_discont = stats.published_frames > 0 && idle_before_frame_ms >= WAKE_DISCONT_THRESHOLD_MS;
+    let idle_before_frame_ms = stats.last_update_at.elapsed().as_millis();
+    let is_update = num_rects > 0;
+    // Repeated frames stay cheap delta frames; only new content wakes up.
+    let wake_discont = is_update
+        && stats.published_frames > 0
+        && idle_before_frame_ms >= WAKE_DISCONT_THRESHOLD_MS;
 
-    stats.zero_rect_polls = 0;
     stats.last_frame_at = Instant::now();
+    if is_update {
+        stats.zero_rect_polls = 0;
+        stats.last_update_at = stats.last_frame_at;
+    }
     stats.published_frames = stats.published_frames.saturating_add(1);
     log_dirty_rect_update(stats, rects, num_rects);
 
@@ -546,15 +631,58 @@ fn log_dirty_rect_update(stats: &EvdiLoopStats, rects: &[ffi::EvdiRect], num_rec
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LoopStep {
+    PublishUpdate,
+    RepeatLastFrame,
+    Wait,
+}
+
+/// `dirty_rects` is what the compositor drew, 0 also when it sent no event.
+fn next_step(
+    dirty_rects: i32,
+    published_frames: u64,
+    since_last_frame: Duration,
+    since_last_update: Duration,
+) -> LoopStep {
+    if dirty_rects > 0 {
+        return LoopStep::PublishUpdate;
+    }
+    // Before the first update there is nothing to repeat, and a blank frame
+    // would make an output the compositor never enabled look like a stream.
+    let repeat_after = if since_last_update < SETTLE_TIME {
+        SETTLE_INTERVAL
+    } else {
+        IDLE_KEEPALIVE_INTERVAL
+    };
+    if published_frames > 0 && since_last_frame >= repeat_after {
+        return LoopStep::RepeatLastFrame;
+    }
+    LoopStep::Wait
+}
+
+/// Whether to plug the display in again because its first frame is lost.
+/// While the compositor has no buffer yet, the driver refuses every grab but
+/// keeps announcing the update, so `since_refusal` stays near zero.
+fn should_reconnect(
+    published_frames: u64,
+    reconnects: u32,
+    since_refusal: Option<Duration>,
+    since_connect: Duration,
+) -> bool {
+    published_frames == 0
+        && reconnects < MAX_FIRST_FRAME_RECONNECTS
+        && (since_refusal.is_some_and(|quiet| quiet >= REFUSED_GRAB_QUIET)
+            || since_connect >= FIRST_FRAME_LIMIT)
+}
+
 fn evdi_loop(
-    raw_handle: SendHandle,
-    width: i32,
-    height: i32,
+    display: VirtualDisplay,
     frame_size: usize,
     frame_duration_ns: u64,
     appsrc: gst_app::AppSrc,
 ) {
-    let handle = raw_handle.0;
+    let (handle, width, height) = (display.handle, display.width, display.height);
     let mut stats = EvdiLoopStats::new();
     let mut pixels = vec![0u8; frame_size];
     let mut rects = vec![ffi::EvdiRect::default(); MAX_RECTS];
@@ -572,64 +700,83 @@ fn evdi_loop(
     register_evdi_buffer(handle, &mut pixels, &mut rects, width, height);
 
     let fd = unsafe { ffi::evdi_get_event_ready(handle) };
-    let mut ctx = evdi_event_context();
+    let mut request = UpdateRequest::default();
 
     loop {
-        if !wait_for_frame(
+        let mut num_rects = 0i32;
+        if wait_for_frame(
             handle,
             fd,
-            &mut ctx,
+            &mut request,
             &mut stats,
             width,
             height,
             poll_timeout_ms,
         ) {
+            unsafe { ffi::evdi_grab_pixels(handle, rects.as_mut_ptr(), &mut num_rects) };
+            if num_rects <= 0 {
+                stats.zero_rect_polls = stats.zero_rect_polls.saturating_add(1);
+                stats.refused_at = Some(Instant::now());
+                maybe_log_zero_rect_wait(&mut stats, width, height);
+                // The driver may offer the same update again at once.
+                thread::sleep(Duration::from_millis(poll_timeout_ms as u64));
+            }
+        }
+
+        if num_rects <= 0
+            && should_reconnect(
+                stats.published_frames,
+                stats.reconnects,
+                stats.refused_at.map(|at| at.elapsed()),
+                stats.connected_at.elapsed(),
+            )
+        {
+            stats.reconnects += 1;
+            println!(
+                "[wbeam-evdi] no first frame after {} ms (driver refused a grab: {}), reconnecting the display ({}/{MAX_FIRST_FRAME_RECONNECTS})",
+                stats.connected_at.elapsed().as_millis(),
+                stats.refused_at.is_some(),
+                stats.reconnects
+            );
+            display.reconnect();
+            // The driver dropped the open request with the connection.
+            request = UpdateRequest::default();
+            stats.connected_at = Instant::now();
+            stats.refused_at = None;
             continue;
         }
 
-        let mut num_rects = 0i32;
-        unsafe { ffi::evdi_grab_pixels(handle, rects.as_mut_ptr(), &mut num_rects) };
-
-        if num_rects > 0 {
-            if !push_frame(
-                &appsrc,
-                &pixels,
-                &rects,
-                num_rects,
-                frame_duration_ns,
-                &mut stats,
-                &pool,
-            ) {
-                break;
+        match next_step(
+            num_rects,
+            stats.published_frames,
+            stats.last_frame_at.elapsed(),
+            stats.last_update_at.elapsed(),
+        ) {
+            LoopStep::Wait => continue,
+            LoopStep::PublishUpdate => {}
+            LoopStep::RepeatLastFrame => {
+                num_rects = 0;
+                stats.idle_keepalive_frames = stats.idle_keepalive_frames.saturating_add(1);
+                if stats.idle_keepalive_frames <= 3 || stats.idle_keepalive_frames % 30 == 0 {
+                    println!(
+                        "[wbeam-evdi] idle keepalive: idle={}ms keepalives={} published={}",
+                        stats.last_update_at.elapsed().as_millis(),
+                        stats.idle_keepalive_frames,
+                        stats.published_frames
+                    );
+                }
             }
-            continue;
         }
-
-        stats.zero_rect_polls = stats.zero_rect_polls.saturating_add(1);
-        maybe_log_zero_rect_wait(&mut stats, width, height);
-
-        // Push periodic keepalive frames during idle to prevent Android decoder
-        // stall and maintain stream freshness after long inactivity.
-        if stats.last_frame_at.elapsed().as_millis() >= IDLE_KEEPALIVE_INTERVAL_MS {
-            let idle_ms = stats.last_frame_at.elapsed().as_millis();
-            stats.idle_keepalive_frames = stats.idle_keepalive_frames.saturating_add(1);
-            if stats.idle_keepalive_frames <= 3 || stats.idle_keepalive_frames % 30 == 0 {
-                println!(
-                    "[wbeam-evdi] idle keepalive: idle={}ms keepalives={} published={}",
-                    idle_ms, stats.idle_keepalive_frames, stats.published_frames
-                );
-            }
-            if !push_frame(
-                &appsrc,
-                &pixels,
-                &rects,
-                0,
-                frame_duration_ns,
-                &mut stats,
-                &pool,
-            ) {
-                break;
-            }
+        if !push_frame(
+            &appsrc,
+            &pixels,
+            &rects,
+            num_rects,
+            frame_duration_ns,
+            &mut stats,
+            &pool,
+        ) {
+            break;
         }
     }
 
@@ -659,7 +806,6 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
     );
     let frame_size = width as usize * height as usize * BYTES_PER_PIXEL;
     let frame_duration_ns = 1_000_000_000u64 / fps as u64;
-    let edid = generate_edid(width, height, fps as i32);
 
     // ── 1. Find/open EVDI device ────────────────────────────────────────────
     let (device_idx, evdi_lock) = find_evdi_device()?;
@@ -673,16 +819,14 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
     println!("[wbeam-evdi] Opened /dev/dri/card{device_idx}");
 
     // ── 2. Connect with dynamic EDID — cursor events disabled ─────────────
-    unsafe {
-        ffi::evdi_connect2(
-            handle,
-            edid.as_ptr(),
-            edid.len() as u32,
-            (width * height) as u32,
-            (width * height * fps as i32) as u32,
-        );
-        ffi::evdi_enable_cursor_events(handle, false);
-    }
+    let display = VirtualDisplay {
+        handle,
+        edid: generate_edid(width, height, fps as i32),
+        width,
+        height,
+        fps,
+    };
+    display.connect();
     println!(
         "[wbeam-evdi] Connected virtual display {}×{} @ {fps} fps",
         width, height
@@ -743,7 +887,6 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
 
     // ── 5. Spawn the frame-capture thread ───────────────────────────────────
     {
-        let raw = SendHandle(handle);
         let appsrc_for_thread = appsrc.clone();
         thread::Builder::new()
             .name("wbeam-evdi".into())
@@ -751,17 +894,102 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
                 // Hold the lock file open for the lifetime of the capture
                 // thread so other streamers skip this EVDI device index.
                 let _evdi_lock_guard = evdi_lock;
-                evdi_loop(
-                    raw,
-                    width,
-                    height,
-                    frame_size,
-                    frame_duration_ns,
-                    appsrc_for_thread,
-                )
+                evdi_loop(display, frame_size, frame_duration_ns, appsrc_for_thread)
             })
             .context("spawn evdi thread")?;
     }
 
     Ok(appsrc_el)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_static_screen_repeats_its_last_frame() {
+        let step = |rects, published, idle_ms| {
+            next_step(rects, published, MS(idle_ms), Duration::from_secs(9))
+        };
+        assert_eq!(step(0, 5, 999), LoopStep::Wait);
+        assert_eq!(step(0, 5, 1_000), LoopStep::RepeatLastFrame);
+        assert_eq!(step(2, 5, 1_000), LoopStep::PublishUpdate);
+        assert_eq!(step(1, 0, 0), LoopStep::PublishUpdate);
+    }
+
+    #[test]
+    fn nothing_is_repeated_before_the_compositor_drew_something() {
+        assert_eq!(next_step(0, 0, MS(60_000), MS(60_000)), LoopStep::Wait);
+        assert_eq!(next_step(0, 0, MS(60), MS(60)), LoopStep::Wait);
+    }
+
+    #[test]
+    fn a_fresh_change_is_repeated_faster_until_it_settles() {
+        assert_eq!(next_step(0, 5, MS(49), MS(49)), LoopStep::Wait);
+        assert_eq!(next_step(0, 5, MS(50), MS(50)), LoopStep::RepeatLastFrame);
+        assert_eq!(next_step(0, 5, MS(50), MS(499)), LoopStep::RepeatLastFrame);
+        assert_eq!(next_step(0, 5, MS(50), MS(500)), LoopStep::Wait);
+        // More than one frame time, so that it never adds frames to a video.
+        assert!(SETTLE_INTERVAL > Duration::from_secs(1) / 24);
+    }
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_lost_first_frame_reconnects_the_display() {
+        assert!(should_reconnect(0, 0, Some(MS(250)), MS(300)));
+        // Without a refusal only the general limit counts.
+        assert!(!should_reconnect(0, 0, None, MS(2_999)));
+        assert!(should_reconnect(0, 0, None, MS(3_000)));
+    }
+
+    #[test]
+    fn a_compositor_without_a_buffer_yet_is_given_time() {
+        // The driver still announces the update, so the refusals go on.
+        assert!(!should_reconnect(0, 0, Some(MS(16)), MS(2_000)));
+    }
+
+    #[test]
+    fn a_display_that_delivered_a_frame_is_never_reconnected() {
+        assert!(!should_reconnect(1, 0, Some(MS(60_000)), MS(60_000)));
+    }
+
+    #[test]
+    fn reconnects_are_limited() {
+        let last = MAX_FIRST_FRAME_RECONNECTS;
+        assert!(should_reconnect(0, last - 1, None, MS(60_000)));
+        assert!(!should_reconnect(0, last, Some(MS(60_000)), MS(60_000)));
+    }
+
+    #[test]
+    fn an_update_request_stays_open_until_the_driver_answers() {
+        let mut request = UpdateRequest {
+            pending: true,
+            ready: false,
+        };
+        let ctx = evdi_event_context(&mut request);
+        let mode = ffi::EvdiMode {
+            width: 1280,
+            height: 800,
+            refresh_rate: 60,
+            bits_per_pixel: 32,
+            pixel_format: 0,
+        };
+        unsafe { on_mode_changed(mode, ctx.user_data) };
+        assert_eq!((request.pending, request.ready), (false, false));
+
+        request.pending = true;
+        let ctx = evdi_event_context(&mut request);
+        unsafe { on_update_ready(0, ctx.user_data) };
+        assert_eq!((request.pending, request.ready), (false, true));
+
+        // The wait for the first mode runs without a request.
+        unsafe { on_update_ready(0, ptr::null_mut()) };
+    }
+
+    #[test]
+    fn keepalive_stays_well_below_the_client_limit() {
+        const CLIENT_NO_PRESENT_LIMIT: Duration = Duration::from_secs(5);
+        assert!(IDLE_KEEPALIVE_INTERVAL * 2 < CLIENT_NO_PRESENT_LIMIT);
+    }
 }
