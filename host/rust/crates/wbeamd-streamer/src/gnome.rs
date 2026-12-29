@@ -153,6 +153,7 @@ struct Layout {
     leased: Vec<String>,
     /// Every display that is there, switched on or not.
     plugged_in: Vec<Spec>,
+    switched_on: Vec<Spec>,
 }
 
 impl Layout {
@@ -169,6 +170,8 @@ impl Layout {
         let mode = properties.get("layout-mode").and_then(|value| u32::try_from(value).ok());
         let in_pixels = mode == Some(2);
         let count = screens.len();
+        let mut switched_on: Vec<Spec> = screens.iter().flat_map(|screen| screen.5.clone()).collect();
+        switched_on.sort();
         let screens: Vec<Screen> = screens
             .into_iter()
             .filter_map(|(x, y, scale, transform, main, specs, _)| {
@@ -192,6 +195,7 @@ impl Layout {
             })
             .collect();
         Self {
+            switched_on,
             serial,
             complete: screens.len() == count,
             screens,
@@ -366,21 +370,24 @@ fn set(shared: &SharedPlacement, value: Option<Placement>) {
 /// Notices that the user took the main screen away from our display.
 #[derive(Default)]
 struct MainScreen {
-    /// The plugged in displays when ours was last seen as the main one.
-    ours_among: Option<Vec<Spec>>,
+    /// The displays plugged in, and those switched on, when ours was last seen
+    /// as the main one.
+    ours_among: Option<(Vec<Spec>, Vec<Spec>)>,
 }
 
 impl MainScreen {
     /// True once, when ours was the main screen and no longer is. A desktop also
-    /// moves it when a display comes or goes, ours included: that is no choice
-    /// of the user.
+    /// moves it when a display comes or goes, ours included, or is switched off
+    /// or on, as with a laptop's lid: that is no choice of the user.
     fn moved_away(&mut self, layout: &Layout, monitor: &Monitor) -> bool {
         match layout.find(monitor) {
             Some(screen) if screen.main => {
-                self.ours_among = Some(layout.plugged_in.clone());
+                self.ours_among = Some((layout.plugged_in.clone(), layout.switched_on.clone()));
                 false
             }
-            Some(_) => self.ours_among.take().is_some_and(|before| before == layout.plugged_in),
+            Some(_) => self.ours_among.take().is_some_and(|(plugged_in, switched_on)| {
+                plugged_in == layout.plugged_in && switched_on == layout.switched_on
+            }),
             None => {
                 self.ours_among = None;
                 false
@@ -543,6 +550,33 @@ mod tests {
         // Another monitor is plugged in and the desktop loads another layout.
         let docked = [main_on(true, false), main_on(false, true), main_on(false, true)];
         assert_eq!(moves(&docked), [false, false, false]);
+    }
+
+    /// Three displays stay plugged in. `on` are switched on, `main` has the top bar.
+    fn switched(on: &[&str], main: &str) -> Layout {
+        let mut desktop = state(1, 1440, "0x00000002");
+        let third = spec("DP-9", "0x9");
+        desktop.1.push((third.clone(), vec![mode("wide", 2560, 1440, true)], HashMap::new()));
+        desktop.2.push((3360, 0, 1.0, 0, false, vec![third], HashMap::new()));
+        desktop.2.retain(|screen| on.contains(&screen.5[0].0.as_str()));
+        for screen in &mut desktop.2 {
+            screen.4 = screen.5[0].0 == main;
+        }
+        Layout::from_state(desktop)
+    }
+
+    #[test]
+    fn a_lid_that_closes_or_opens_is_not_the_user_moving_the_bar() {
+        // The desktop loads the layout that it has stored for the new set.
+        let open = ["eDP-1", "DVI-I-1", "DP-9"];
+        let closed = ["DVI-I-1", "DP-9"];
+        let lid = [switched(&open, "DVI-I-1"), switched(&closed, "DP-9")];
+        assert_eq!(moves(&lid), [false, false]);
+        let lid = [switched(&closed, "DVI-I-1"), switched(&open, "eDP-1")];
+        assert_eq!(moves(&lid), [false, false]);
+        // With the lid left as it is, the same move is the user's.
+        let user = [switched(&closed, "DVI-I-1"), switched(&closed, "DP-9")];
+        assert_eq!(moves(&user), [false, true]);
     }
 
     #[test]
