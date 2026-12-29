@@ -275,7 +275,30 @@ impl SessionStats {
 enum ConnectionOutcome {
     Retry,
     Connected(TcpStream),
-    Fatal,
+    Failed(io::Error),
+}
+
+/// Such as too many open files. The process lives on, so it has to keep
+/// listening: otherwise no device could connect before the next start.
+const ACCEPT_RETRY_PAUSE: Duration = Duration::from_millis(100);
+const ACCEPT_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Whether a failure that repeats is due for the log again.
+#[derive(Default)]
+struct LogThrottle {
+    last: Option<Instant>,
+}
+
+impl LogThrottle {
+    fn is_due(&mut self, now: Instant) -> bool {
+        let due = self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= ACCEPT_LOG_INTERVAL);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
 }
 
 enum FrameSendOutcome {
@@ -555,10 +578,7 @@ fn accept_client(
             ConnectionOutcome::Connected(stream)
         }
         Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => ConnectionOutcome::Retry,
-        Err(err) => {
-            eprintln!("[wbeam-framed] accept error: {err}");
-            ConnectionOutcome::Fatal
-        }
+        Err(err) => ConnectionOutcome::Failed(err),
     }
 }
 
@@ -803,11 +823,18 @@ fn run_accept_loop(
     queue_stats: &QueueStats,
     touch: Option<&TouchInput>,
 ) {
+    let mut accept_log = LogThrottle::default();
     while !stop.load(Ordering::Acquire) {
         let conn = match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
             ConnectionOutcome::Connected(conn) => conn,
             ConnectionOutcome::Retry => continue,
-            ConnectionOutcome::Fatal => break,
+            ConnectionOutcome::Failed(err) => {
+                if accept_log.is_due(Instant::now()) {
+                    eprintln!("[wbeam-framed] accept error, trying again: {err}");
+                }
+                thread::sleep(ACCEPT_RETRY_PAUSE);
+                continue;
+            }
         };
         // Also keeps touches of one connection from being valid on another.
         let session_id: u64 = rand::thread_rng().gen();
@@ -1106,6 +1133,47 @@ mod tests {
             assert_eq!((seq, is_key, payload.len()), (0, true, 5_000));
             assert_eq!(keyframe_requests.load(Ordering::Relaxed), client_number);
         }
+    }
+
+    #[test]
+    fn a_failing_accept_does_not_end_the_sender() {
+        use std::os::fd::AsRawFd;
+        init_gst();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // From now on accept() fails, as it does without a free file descriptor.
+        assert_eq!(unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RD) }, 0);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let sender = thread::spawn(move || {
+            let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
+            run_accept_loop(
+                &listener,
+                test_runtime(),
+                &|| true,
+                1_000,
+                &rx,
+                &Arc::new(Mutex::new(None)),
+                &stopped,
+                &Arc::new(AtomicU64::new(0)),
+                &QueueStats::new(),
+                None,
+            );
+        });
+        thread::sleep(Duration::from_millis(300));
+        assert!(!sender.is_finished(), "the sender gave up");
+        stop.store(true, Ordering::Release);
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn a_repeating_error_is_logged_once_a_second() {
+        let start = Instant::now();
+        let mut log = LogThrottle::default();
+        let due: Vec<bool> = [0, 100, 999, 1_000, 1_500, 2_000]
+            .into_iter()
+            .map(|ms| log.is_due(start + Duration::from_millis(ms)))
+            .collect();
+        assert_eq!(due, [true, false, false, true, false, true]);
     }
 
     #[test]
