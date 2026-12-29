@@ -31,6 +31,7 @@ fn test_dir() -> &'static PathBuf {
              [ -e \"$dir/adb-fails\" ] && exit 1\n\
              echo 'List of devices attached'\n\
              cat \"$dir\"/devices/* 2>/dev/null;;\n\
+             *' reverse '*) echo \"$*\" >> \"$dir/reverses\";;\n\
              *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
@@ -886,4 +887,53 @@ async fn the_watchdog_ends_a_stream_nobody_can_receive() {
     }
     assert!(unplugged.elapsed() >= Duration::from_secs(15));
     assert_closed(&session).await;
+}
+
+/// How often the way to the control port of `serial` was opened.
+fn reverses(serial: &str) -> usize {
+    std::fs::read_to_string(test_dir().join("reverses"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|call| call.starts_with(&format!("-s {serial} reverse tcp:5001 ")))
+        .count()
+}
+
+#[tokio::test]
+async fn the_way_back_is_kept_open_until_the_client_returns() {
+    let _adb = ADB_ANSWERS.read().await;
+    let serial = "TESTPAD-replug";
+    let session = Session::new("replug", serial, &streaming_stub());
+    session.stream().await;
+    // Once at the start, then again and again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while reverses(serial) < 3 {
+        assert!(Instant::now() < deadline, "{} renewals", reverses(serial));
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    session.event("client_connected").await;
+    sleep(Duration::from_secs(1)).await;
+    let while_connected = reverses(serial);
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(reverses(serial), while_connected);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_client_that_left_takes_its_numbers_with_it() {
+    let session = Session::new("old-numbers", "TESTPAD-numbers", &streaming_stub());
+    session.stream().await;
+    session.event("client_connected").await;
+    let report = ClientMetricsRequest {
+        present_fps: 60.0,
+        ..Default::default()
+    };
+    session.core.ingest_client_metrics(report).await.unwrap();
+    assert_eq!(session.core.metrics().await.metrics.kpi.present_fps, 60.0);
+
+    session.event("client_disconnected").await;
+    let metrics = session.core.metrics().await.metrics;
+    assert!(metrics.latest_client_metrics.is_none());
+    assert_eq!(metrics.kpi.present_fps, 0.0);
+    session.core.stop().await.unwrap();
 }

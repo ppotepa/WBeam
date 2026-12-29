@@ -2678,6 +2678,9 @@ impl DaemonCore {
         if event_json.contains("\"client_disconnected\"") {
             // The stream goes on and the device may reconnect at any time.
             inner.client_connected = false;
+            // What the client last reported is no longer what the device shows.
+            inner.metrics.latest_client_metrics = None;
+            inner.metrics.kpi.present_fps = 0.0;
             warn!(
                 run_id,
                 stream_event = "client-disconnected",
@@ -2871,8 +2874,10 @@ impl DaemonCore {
         None
     }
 
-    /// Look after a stream without a client: close the session once its device
-    /// is gone for good. adb is asked without holding any lock.
+    /// Look after a stream without a client: keep the way to its device open,
+    /// and close the session once the device is gone for good. The reverse
+    /// mappings die with the connection, so a device that was unplugged for a
+    /// moment needs them again. adb is asked without holding any lock.
     async fn check_device(&self, now: Instant) {
         let Some(serial) = self.target_serial.as_deref() else {
             return;
@@ -2889,13 +2894,24 @@ impl DaemonCore {
             inner.run_id
         };
         let present = adb::device_ready(serial).await;
-        let gone = {
+        let (gone, renew) = {
             let mut inner = self.inner.lock().await;
             if inner.run_id != run_id || !inner.awaits_client() {
                 return;
             }
-            device_gone(&mut inner.device_missing_since, present, now)
+            let renew = present == Some(true) && inner.state == STATE_STREAMING;
+            (device_gone(&mut inner.device_missing_since, present, now), renew)
         };
+        if renew {
+            adb::ensure_usb_reverse(
+                &self.root,
+                self.stream_port,
+                self.control_port,
+                "awaiting_client",
+                Some(serial),
+            )
+            .await;
+        }
         if gone {
             self.close_abandoned(run_id).await;
         }
