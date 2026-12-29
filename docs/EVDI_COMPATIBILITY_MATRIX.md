@@ -7,7 +7,7 @@ and Android device.
 
 | Configuration | Evidence recorded here | Status |
 | --- | --- | --- |
-| Fedora 43 / kernel 6.19.11 / GCC 15 | Historical report [#96](https://github.com/ppotepa/WBeam/issues/96), tracked by [#120](https://github.com/ppotepa/WBeam/issues/120): DKMS sign-compare failure and separate missing `-levdi` link failure. | Reported failure; reproduction and a working driver/kernel pair still need linked evidence. |
+| Fedora 43 / kernel 6.19.11 / GCC 15 | Historical report [#96](https://github.com/ppotepa/WBeam/issues/96): DKMS sign-compare failure and separate missing `-levdi` link failure. | Reported failure; reproduction and a working driver/kernel pair still need linked evidence. |
 | Fedora 43 / another kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 | Ubuntu 24.04 / actual running kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 
@@ -15,7 +15,7 @@ Use the [release checklist](release-checklist.md) for the authoritative acceptan
 criteria. Do not infer compatibility for other kernels, distributions or
 architectures from these targets.
 
-Issue #120 was [closed administratively on 2026-11-05](https://github.com/ppotepa/WBeam/issues/120#issuecomment-6654581413)
+The tracking issue (#120, since deleted) was closed administratively on 2026-11-05
 with CI deferred and Fedora/Android hardware checks unperformed. Its closed
 state is not evidence that the reported compatibility problem was fixed.
 
@@ -57,8 +57,7 @@ Building a missing module requires matching kernel headers. Building an EVDI
 streamer requires unversioned `libevdi.so` for `-levdi`. Running a prebuilt
 streamer requires its matching SONAME library, not headers or a development
 symlink. Debian 12 packages link `libevdi.so.0`; Ubuntu 24.04 packages link
-`libevdi.so.1`. These ABIs require separate binaries/package metadata (see
-[#144](https://github.com/ppotepa/WBeam/issues/144)).
+`libevdi.so.1`. These ABIs require separate binaries/package metadata.
 
 The runtime dependency checker inspects the selected streamer's library
 requirements/resolution and checks the active user's read/write access to EVDI

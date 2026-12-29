@@ -64,15 +64,28 @@ service setup and deploys to connected devices; see the
 
 <p align="center"><em>Repository screenshot from an earlier development build; labels and version numbers may differ from the current UI.</em></p>
 
+## Using the panel
+
+Turn the service on, connect a device by cable or with **Add a device over
+Wi-Fi**, and let the panel install the app if it asks. Then choose what the
+device shows:
+
+- **Extend desktop** adds a new display.
+- **Mirror a screen** shows a display you already have. It always goes through
+  desktop screen sharing, so your desktop asks which screen to share.
+
+Size, quality and the way of extending are in **Options** on the device's card.
+
 ## Capture paths
 
 | Path | When to use it | Requirements and limits |
 | --- | --- | --- |
-| **Wayland Portal** (`wayland_portal`) | Capture a source offered by the compositor | ScreenCast portal, PipeWire and user consent; source types depend on the compositor. The installer calls this option `wayland`. |
+| **Wayland Portal** (`wayland_portal`) | Capture a source offered by the compositor | ScreenCast portal, PipeWire and user consent. Every portal can mirror; adding a display needs its "virtual" source, which GNOME 43 (Debian 12), for example, does not have. The installer calls this option `wayland`. |
 | **EVDI** (`evdi`) | Create and capture a virtual display | A compatible kernel module and `libevdi`, device permissions and an EVDI-enabled streamer. See the [setup guide](docs/EVDI_SETUP_GUIDE.md) and [compatibility matrix](docs/EVDI_COMPATIBILITY_MATRIX.md). |
 | **X11 — legacy** | Retained implementation and historical diagnostics | Remains in the repository. It is outside the current release UI, automatic selection and supported runtime paths. |
 
-Desktop **Auto** selects an available EVDI or Wayland Portal backend. A successful
+With **Automatic** in Options, Extend desktop uses Wayland Portal where it can add
+a display, and EVDI otherwise. A successful
 dependency check does not prove that capture or Android decoding works; confirm
 an actual moving image on the device.
 

@@ -108,8 +108,15 @@ After a group membership change, log out and back in. After a kernel update,
 verify the module rebuilt, loaded and retained its signing trust before relying
 on EVDI again.
 
-If EVDI is unavailable, select **Wayland Portal** on a compatible Wayland
-session. X11 capture and XRandR helpers are retained as legacy code; the current
+If EVDI is unavailable, select **Wayland Portal** on a Wayland session whose portal
+can add a display. Bit 4 of this value says whether it can (`u 3` cannot, `u 7` can):
+
+```bash
+busctl --user get-property org.freedesktop.portal.Desktop \
+  /org/freedesktop/portal/desktop org.freedesktop.portal.ScreenCast AvailableSourceTypes
+```
+
+Without it the portal can still mirror an existing screen. X11 capture and XRandR helpers are retained as legacy code; the current
 normal start path does not select them automatically. Starting Xvfb is not a
 repair for an EVDI/Portal capture failure.
 

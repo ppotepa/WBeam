@@ -6,8 +6,7 @@ are separate gates; a green TCP receiver cannot certify Android rendering.
 
 EVDI and Wayland Portal are the release acceptance backends. X11 code and VM
 scenarios are retained as legacy material and do not count toward this matrix.
-The original scope is in [epic #101](https://github.com/ppotepa/WBeam/issues/101);
-an issue being closed does not establish that its acceptance checks passed.
+A closed issue does not establish that its acceptance checks passed.
 
 ## 1. Validate the source revision
 
