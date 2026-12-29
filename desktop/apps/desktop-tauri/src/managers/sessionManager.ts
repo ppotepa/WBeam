@@ -62,8 +62,9 @@ export function createSessionManager(api: HostApiManager) {
   const [streamStats, setStreamStats] = createSignal<Record<string, StreamStats>>({});
   const [startedSessions, setStartedSessions] = createSignal<Record<string, StartedSession>>({});
   // Over Wi-Fi a device can come back under another serial while its stream goes on.
-  const deviceKey = (device: DeviceBasic) => device.deviceId || device.serial;
-  const startedSession = (device: DeviceBasic): StartedSession | undefined => startedSessions()[deviceKey(device)];
+  // Its id is missing after a read that failed, so its serial counts as well.
+  const startedSession = (device: DeviceBasic): StartedSession | undefined =>
+    startedSessions()[device.deviceId] ?? startedSessions()[device.serial];
   const [slowStarts, setSlowStarts] = createSignal<string[]>([]);
   const startingSince = new Map<string, number>();
   let lastDevicesKey = "";
@@ -370,9 +371,8 @@ export function createSessionManager(api: HostApiManager) {
     return runDeviceAction(device, "connect", async () => {
       await prepare?.();
       const config = typeof connectConfig === "function" ? connectConfig() : connectConfig;
-      setStartedSessions((prev) => ({
-        ...prev, [deviceKey(device)]: { displayMode, backend: config?.captureBackend },
-      }));
+      const started: StartedSession = { displayMode, backend: config?.captureBackend };
+      setStartedSessions((prev) => ({ ...prev, [device.deviceId || device.serial]: started, [device.serial]: started }));
       await api.connectDevice(device, displayMode, config);
     });
   }
@@ -380,7 +380,8 @@ export function createSessionManager(api: HostApiManager) {
   async function disconnectDevice(device: DeviceBasic): Promise<DeviceActionResult> {
     return runDeviceAction(device, "disconnect", async () => {
       await api.disconnectDevice(device);
-      setStartedSessions(({ [deviceKey(device)]: _stopped, ...rest }) => rest);
+      const stopped = startedSession(device);
+      setStartedSessions((prev) => Object.fromEntries(Object.entries(prev).filter(([, entry]) => entry !== stopped)));
     });
   }
 

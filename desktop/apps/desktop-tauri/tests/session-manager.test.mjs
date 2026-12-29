@@ -430,6 +430,9 @@ test("a device that is back under another serial keeps what was started on it", 
   await session.connectDevice(before, "virtual_monitor");
   assert.equal(session.startedSession(after)?.displayMode, "virtual_monitor");
   assert.equal(session.startedSession({ ...device, deviceId: "TESTPAD2" }), undefined);
+  // A read that failed leaves the device without its id for a moment.
+  assert.equal(session.startedSession({ ...before, deviceId: before.serial })?.displayMode, "virtual_monitor");
   await session.disconnectDevice(after);
   assert.equal(session.startedSession(before), undefined);
+  assert.equal(session.startedSession({ ...before, deviceId: before.serial }), undefined);
 });
