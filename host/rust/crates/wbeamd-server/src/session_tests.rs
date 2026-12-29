@@ -413,3 +413,84 @@ async fn a_start_that_loses_the_race_with_stop_gets_a_registered_session() {
     stop(&state, session("dev-h", 7191)).await;
     assert!(registered(&state, "dev-h").await.is_none());
 }
+
+#[tokio::test]
+async fn a_second_device_asking_for_a_busy_port_gets_its_own() {
+    let state = new_state();
+    start(&state, synthetic("dev-p", 7301), json!({})).await;
+    let before = wait_for(&state, "dev-p", "STREAMING").await;
+
+    let (status, resp) = start(&state, synthetic("dev-q", 7301), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let health = wait_for(&state, "dev-q", "STREAMING").await;
+    assert_ne!(health["stream_port"], 7301);
+    assert_ne!(health["stream_port"], CONTROL_PORT);
+    // The answer names the port that is really used.
+    assert_eq!(resp["stream_port"], health["stream_port"]);
+
+    let first = registered(&state, "dev-p").await.unwrap();
+    let second = registered(&state, "dev-q").await.unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
+    let after = wait_for(&state, "dev-p", "STREAMING").await;
+    assert_eq!(
+        (&after["run_id"], &after["stream_port"]),
+        (&before["run_id"], &json!(7301))
+    );
+    stop(&state, session("dev-p", 7301)).await;
+    stop(&state, SessionQuery { stream_port: None, ..session("dev-q", 0) }).await;
+}
+
+#[tokio::test]
+async fn a_dead_session_of_another_device_gives_up_its_port() {
+    let state = new_state();
+    start(&state, synthetic("dev-r", 7311), json!({})).await;
+    wait_for(&state, "dev-r", "STREAMING").await;
+    let dead = registered(&state, "dev-r").await.unwrap();
+    dead.stop().await.unwrap();
+
+    let (status, resp) = start(&state, synthetic("dev-s", 7311), json!({})).await;
+    assert_eq!((status, &resp["stream_port"]), (StatusCode::OK, &json!(7311)));
+    wait_for(&state, "dev-s", "STREAMING").await;
+    let current = registered(&state, "dev-s").await.unwrap();
+    assert!(!Arc::ptr_eq(&current, &dead));
+    assert!(registered(&state, "dev-r").await.is_none());
+    assert!(matches!(
+        dead.start(Default::default()).await,
+        Err(CoreError::SessionClosed)
+    ));
+    stop(&state, session("dev-s", 7311)).await;
+}
+
+#[tokio::test]
+async fn a_session_started_without_a_port_never_takes_one_in_use() {
+    let state = new_state();
+    let second_port = BASE_STREAM_PORT + 3;
+    start(&state, synthetic("dev-t", second_port), json!({})).await;
+    wait_for(&state, "dev-t", "STREAMING").await;
+
+    let without_port = SessionQuery {
+        stream_port: None,
+        ..synthetic("dev-u", 0)
+    };
+    start(&state, without_port, json!({})).await;
+    let health = wait_for(&state, "dev-u", "STREAMING").await;
+    assert_eq!(health["stream_port"], BASE_STREAM_PORT + 2);
+    stop(&state, session("dev-t", second_port)).await;
+    stop(&state, session("dev-u", BASE_STREAM_PORT + 2)).await;
+}
+
+#[tokio::test]
+async fn a_device_takes_over_the_session_on_its_port_that_has_no_device() {
+    let state = new_state();
+    let unnamed = SessionQuery {
+        serial: None,
+        ..synthetic("", 7321)
+    };
+    start(&state, unnamed, json!({})).await;
+    let by_port = state.sessions.resolve_core(None, Some(7321)).await;
+
+    start(&state, synthetic("dev-v", 7321), json!({})).await;
+    let current = registered(&state, "dev-v").await.unwrap();
+    assert!(Arc::ptr_eq(&current, &by_port));
+    stop(&state, session("dev-v", 7321)).await;
+}

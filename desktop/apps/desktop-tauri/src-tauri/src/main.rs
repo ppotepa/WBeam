@@ -11,7 +11,8 @@ mod touch;
 mod virtual_monitor;
 
 use crate::adb::{
-    adb_prepare_connect, launch_app, list_devices_basic, resolve_stream_port_for_serial, touch_blocked,
+    adb_prepare_connect, launch_app, list_devices_basic, port_for_start,
+    resolve_stream_port_for_serial, touch_blocked,
 };
 use crate::device_setup::{adb_connect_device, adb_pair_device, device_install_app};
 use crate::profiles::{find_trained_profile, list_trained_profiles, migrate_legacy_profiles_once};
@@ -914,6 +915,25 @@ fn validate_virtual_mode_support(
     )
 }
 
+/// The port in the service's answer to a start, when it is not the asked one.
+fn moved_port(reply: &str, asked: u16) -> Option<u16> {
+    let reply: Value = serde_json::from_str(reply).ok()?;
+    let port = u16::try_from(reply.get("stream_port")?.as_u64()?).ok()?;
+    (port > 0 && port != asked).then_some(port)
+}
+
+#[cfg(test)]
+mod moved_port_tests {
+    use super::moved_port;
+
+    #[test]
+    fn the_answer_to_a_start_names_the_port_that_is_used() {
+        assert_eq!(moved_port(r#"{"state":"STARTING","stream_port":5003}"#, 5002), Some(5003));
+        assert_eq!(moved_port(r#"{"state":"STARTING","stream_port":5002}"#, 5002), None);
+        assert_eq!(moved_port("not json", 5002), None);
+    }
+}
+
 fn daemon_start_connect(
     serial: &str,
     stream_port: u16,
@@ -994,7 +1014,8 @@ fn device_connect_blocking(
     main_screen: Option<bool>,
 ) -> Result<String, String> {
     service_ready_for_device_actions()?;
-    let mut effective_stream_port = resolve_stream_port_for_serial(&serial, stream_port);
+    let mut effective_stream_port =
+        port_for_start(&serial, resolve_stream_port_for_serial(&serial, stream_port));
     if effective_stream_port != stream_port {
         ui_service_log(
             "device_connect",
@@ -1084,6 +1105,13 @@ fn device_connect_blocking(
         &start_patch,
         Some(supported_backend),
     )?;
+    if let Some(port) = moved_port(&resp, effective_stream_port) {
+        // Another device's stream got the port first. Set the app up for the one in use.
+        connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
+        let touch_key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+        adb_prepare_connect(&serial, port, touch_key.as_deref())?;
+        effective_stream_port = port;
+    }
     ui_service_log(
         "device_connect",
         "ok",

@@ -704,10 +704,15 @@ pub(crate) fn host_build_revision_from_health() -> Option<String> {
         .map(|s| s.to_string())
 }
 
-pub(crate) fn daemon_stream_state_and_port(
-    serial: &str,
+/// What the service says when it is asked about one device.
+struct StatusAnswer {
+    /// Empty for the service's own session, which has no device.
+    target_serial: String,
+    state: String,
     stream_port: Option<u16>,
-) -> Option<(String, u16)> {
+}
+
+fn daemon_status(serial: &str, stream_port: Option<u16>) -> Option<StatusAnswer> {
     let control_port = crate::wbeam_control_port();
     let serial_param = crate::encode_query_component(serial);
     let mut url = format!("http://127.0.0.1:{control_port}/v1/status?serial={serial_param}");
@@ -723,26 +728,24 @@ pub(crate) fn daemon_stream_state_and_port(
     }
     let body = String::from_utf8_lossy(&output.stdout);
     let json: Value = serde_json::from_str(&body).ok()?;
-    let target_serial = json
-        .get("target_serial")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
+    let text = |key: &str| json.get(key).and_then(|v| v.as_str());
+    Some(StatusAnswer {
+        target_serial: text("target_serial").unwrap_or("").trim().to_string(),
+        state: text("state").unwrap_or("unknown").to_string(),
+        stream_port: json
+            .get("stream_port")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u16::try_from(v).ok()),
+    })
+}
+
+pub(crate) fn daemon_stream_state_and_port(
+    serial: &str,
+    stream_port: Option<u16>,
+) -> Option<(String, u16)> {
     // Ignore default/non-matching daemon sessions when querying per-device state.
-    if target_serial.is_empty() || target_serial != serial {
-        return None;
-    }
-    let state = json
-        .get("state")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let resolved_port = json
-        .get("stream_port")
-        .and_then(|v| v.as_u64())
-        .and_then(|v| u16::try_from(v).ok())
-        .or(stream_port)
-        .unwrap_or(0);
-    Some((state.to_string(), resolved_port))
+    let answer = daemon_status(serial, stream_port).filter(|answer| answer.target_serial == serial)?;
+    Some((answer.state, answer.stream_port.or(stream_port).unwrap_or(0)))
 }
 
 fn wait_for_device_ready(serial: &str, stream_port: u16) -> Result<(), String> {
@@ -989,6 +992,39 @@ fn remove_stale_port_map_entries(
     true
 }
 
+/// The port that the service uses for this device, and the state of its stream.
+/// A session of the device decides. Without one it is `preferred`, or a later
+/// port when the running stream of another device has that one.
+fn port_in_service(
+    serial: &str,
+    preferred: u16,
+    control_port: u16,
+    used_ports: &HashSet<u16>,
+    ask: impl Fn(u16) -> Option<StatusAnswer>,
+) -> (u16, String) {
+    let mut taken = used_ports.clone();
+    let mut port = preferred;
+    // There are never that many streams; do not ask without end.
+    for _ in 0..16 {
+        let Some(answer) = ask(port) else { break };
+        if answer.target_serial == serial {
+            return (answer.stream_port.filter(|p| *p > 0).unwrap_or(port), answer.state);
+        }
+        taken.insert(port);
+        port = pick_unique_stream_port(port, control_port, &taken);
+    }
+    (port, "unknown".to_string())
+}
+
+/// Asked again right before a start, because the device list may be old.
+pub(crate) fn port_for_start(serial: &str, listed_port: u16) -> u16 {
+    let control_port = crate::wbeam_control_port();
+    port_in_service(serial, listed_port, control_port, &HashSet::new(), |port| {
+        daemon_status(serial, Some(port))
+    })
+    .0
+}
+
 fn resolve_device_stream(
     serial: &str,
     idx: usize,
@@ -997,6 +1033,7 @@ fn resolve_device_stream(
     control_port: u16,
     port_map: &mut HashMap<String, u16>,
     used_ports: &mut HashSet<u16>,
+    ask: impl Fn(u16) -> Option<StatusAnswer>,
 ) -> (u16, String, bool) {
     let fallback_port = default_stream_port_for_index(base_stream_port, control_port, idx);
     let preferred_port = port_map
@@ -1004,21 +1041,16 @@ fn resolve_device_stream(
         .copied()
         .filter(|p| *p > 0)
         .unwrap_or(fallback_port);
-    let mut stream_port = pick_unique_stream_port(preferred_port, control_port, used_ports);
-    used_ports.insert(stream_port);
+    let stream_port = pick_unique_stream_port(preferred_port, control_port, used_ports);
 
     if !svc_active {
+        used_ports.insert(stream_port);
         return (stream_port, "unknown".to_string(), false);
     }
 
-    let (state, resolved_port) = daemon_stream_state_and_port(serial, Some(stream_port))
-        .or_else(|| daemon_stream_state_and_port(serial, None))
-        .unwrap_or_else(|| ("unknown".to_string(), stream_port));
-    if resolved_port > 0 && resolved_port != stream_port {
-        used_ports.remove(&stream_port);
-        stream_port = pick_unique_stream_port(resolved_port, control_port, used_ports);
-        used_ports.insert(stream_port);
-    }
+    let (stream_port, state) =
+        port_in_service(serial, stream_port, control_port, used_ports, ask);
+    used_ports.insert(stream_port);
     let mut port_map_changed = false;
     if port_map.get(serial).copied() != Some(stream_port) {
         port_map.insert(serial.to_string(), stream_port);
@@ -1114,6 +1146,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
             control_port,
             &mut port_map,
             &mut used_ports,
+            |port| daemon_status(&serial, Some(port)),
         );
         port_map_changed |= did_change;
 
@@ -1233,6 +1266,45 @@ mod tests {
         assert_eq!(parse_port_row("R58M 5003"), Some(("R58M".to_string(), 5003)));
         assert_eq!(parse_port_row("5003"), None);
         assert_eq!(parse_port_row("R58M port"), None);
+    }
+
+    /// Answers like the service does while the stream of "other" runs on 5002
+    /// and "mine" has the session in `own`.
+    fn service(own: Option<u16>) -> impl Fn(u16) -> Option<StatusAnswer> {
+        move |asked| {
+            let answer = |serial: &str, state: &str, port: u16| StatusAnswer {
+                target_serial: serial.to_string(),
+                state: state.to_string(),
+                stream_port: Some(port),
+            };
+            Some(match (own, asked) {
+                (Some(port), _) => answer("mine", "STREAMING", port),
+                (None, 5002) => answer("other", "STREAMING", 5002),
+                // Without a session the answer repeats the port of the question.
+                (None, port) => answer("mine", "IDLE", port),
+            })
+        }
+    }
+
+    fn port_of_mine(own: Option<u16>, used: &[u16]) -> (u16, String) {
+        let mut used = used.iter().copied().collect();
+        let (port, state, _) = resolve_device_stream(
+            "mine", 0, true, 5000, 5001, &mut HashMap::new(), &mut used, service(own),
+        );
+        (port, state)
+    }
+
+    #[test]
+    fn a_port_with_the_running_stream_of_another_device_is_not_taken() {
+        assert_eq!(port_of_mine(None, &[]), (5003, "IDLE".to_string()));
+        assert_eq!(port_of_mine(None, &[5003]), (5004, "IDLE".to_string()));
+    }
+
+    #[test]
+    fn the_port_of_the_session_is_the_one_that_counts() {
+        assert_eq!(port_of_mine(Some(5007), &[]), (5007, "STREAMING".to_string()));
+        // Also when an earlier device of the list was given that port by default.
+        assert_eq!(port_of_mine(Some(5007), &[5007]), (5007, "STREAMING".to_string()));
     }
 
     #[test]

@@ -659,8 +659,6 @@ struct Inner {
     stream_error: Option<String>,
     /// Automatic restarts since the last user request or stable stream.
     auto_restarts: u32,
-    /// Set once a stop removed this session; it must not start again.
-    closed: bool,
     display_runtime: Option<display_backends::RuntimeHandle>,
     pending_runtime_snapshot_reason: String,
 }
@@ -700,7 +698,6 @@ impl Inner {
             launch: LaunchRequest::default(),
             stream_error: None,
             auto_restarts: 0,
-            closed: false,
             display_runtime: None,
             pending_runtime_snapshot_reason: "init".to_string(),
         }
@@ -776,6 +773,8 @@ pub struct DaemonCore {
     lifecycle: Arc<Mutex<()>>,
     /// Number of stop requests; a start gives up when it changes.
     stop_requests: Arc<watch::Sender<u64>>,
+    /// Set once a stop removed this session; it must not start again.
+    closed: Arc<watch::Sender<bool>>,
     auto_start: bool,
     allow_live_adaptive_restart: bool,
     reconnect_backoff: Duration,
@@ -830,6 +829,11 @@ impl DaemonCore {
 
     pub async fn is_live(&self) -> bool {
         self.inner.lock().await.is_live()
+    }
+
+    /// Closed for good; whoever still holds it should let go.
+    pub fn is_closed(&self) -> bool {
+        *self.closed.borrow()
     }
 
     async fn stop_virtual_display_if_any(&self) {
@@ -964,6 +968,7 @@ impl DaemonCore {
             exit_tx,
             lifecycle: Arc::new(Mutex::new(())),
             stop_requests: Arc::new(watch::Sender::new(0)),
+            closed: Arc::new(watch::Sender::new(false)),
             auto_start: true,
             allow_live_adaptive_restart: wbeam_setting_bool(
                 &settings,
@@ -1192,7 +1197,7 @@ impl DaemonCore {
         let _transition = self.lifecycle.lock().await;
         let (cfg, launch) = {
             let inner = self.inner.lock().await;
-            if inner.closed {
+            if self.is_closed() {
                 return Err(CoreError::SessionClosed);
             }
             if self.stop_ticket() != ticket {
@@ -1286,7 +1291,7 @@ impl DaemonCore {
         let _transition = self.lifecycle.lock().await;
         let (cfg, launch) = {
             let mut inner = self.inner.lock().await;
-            if inner.closed {
+            if self.is_closed() {
                 return Err(CoreError::SessionClosed);
             }
             let patch = self.oriented_patch(patch, &inner.launch);
@@ -1747,7 +1752,9 @@ impl DaemonCore {
         self.stop_virtual_display_if_any().await;
 
         let mut inner = self.inner.lock().await;
-        inner.closed |= close;
+        if close {
+            self.closed.send_replace(true);
+        }
         self.clear_run(&mut inner);
         inner.state = STATE_IDLE.to_string();
         inner.auto_restarts = 0;

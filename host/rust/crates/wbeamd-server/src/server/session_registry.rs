@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tracing::info;
 use wbeamd_api::{ActiveConfig, ConfigPatch};
 use wbeamd_core::{CoreError, DaemonCore, LaunchRequest};
@@ -93,6 +93,26 @@ impl SessionRegistry {
         }
     }
 
+    /// The session maps, without the sessions that closed since the last look.
+    async fn maps(&self) -> MutexGuard<'_, SessionMaps> {
+        let mut guard = self.sessions.lock().await;
+        let gone: Vec<String> = guard
+            .by_serial
+            .iter()
+            .filter(|(_, entry)| entry.core.is_closed())
+            .map(|(serial, _)| serial.clone())
+            .collect();
+        guard.by_serial.retain(|_, entry| !entry.core.is_closed());
+        guard.by_port.retain(|_, entry| !entry.core.is_closed());
+        if !gone.is_empty() {
+            let mut outputs = self.portal_output_by_serial.lock().await;
+            for serial in gone {
+                outputs.remove(&serial);
+            }
+        }
+        guard
+    }
+
     /// Session for a /start: creates one, or moves the serial to the
     /// requested port. Everything else must use `find_session`.
     pub(crate) async fn resolve_core(
@@ -120,7 +140,7 @@ impl SessionRegistry {
         legacy_android_port: u16,
     ) -> Arc<DaemonCore> {
         let mismatched = {
-            let guard = self.sessions.lock().await;
+            let guard = self.maps().await;
             self.find_serial_mismatch(
                 &guard,
                 normalized,
@@ -128,15 +148,6 @@ impl SessionRegistry {
                 legacy_android_port,
             )
         };
-
-        if mismatched.is_none() {
-            if let Some(core) = self
-                .reuse_serial_core(normalized, requested_stream_port, legacy_android_port)
-                .await
-            {
-                return core;
-            }
-        }
 
         let mut previous_launch = None;
         if let Some(existing) = mismatched {
@@ -146,26 +157,48 @@ impl SessionRegistry {
             );
         }
 
-        let mut guard = self.sessions.lock().await;
-        if let Some(core) = Self::reuse_serial_core_from_guard(
-            &guard,
-            normalized,
-            requested_stream_port,
-            legacy_android_port,
-        ) {
-            return core;
+        let mut port_in_use = false;
+        loop {
+            // Another device's session on the requested port.
+            let other = {
+                let mut guard = self.maps().await;
+                if let Some(core) = Self::reuse_serial_core_from_guard(
+                    &guard,
+                    normalized,
+                    requested_stream_port,
+                    legacy_android_port,
+                ) {
+                    return core;
+                }
+                let requested = requested_stream_port.filter(|_| !port_in_use);
+                match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
+                    Some(entry) if Self::serves_another_device(&guard, &entry, normalized) => {
+                        entry.core
+                    }
+                    Some(entry) => return Self::bind_serial(&mut guard, normalized, entry),
+                    None => {
+                        let stream_port = requested.unwrap_or_else(|| self.free_port(&guard));
+                        let core = self.create_serial_core(&mut guard, normalized, stream_port);
+                        drop(guard);
+                        if let Some(launch) = previous_launch {
+                            core.adopt_launch_request(launch).await;
+                        }
+                        return core;
+                    }
+                }
+            };
+            if other.is_live().await {
+                info!(
+                    serial = normalized,
+                    requested_stream_port = requested_stream_port.unwrap_or_default(),
+                    "another device streams on the requested port; taking a free one"
+                );
+                port_in_use = true;
+            } else {
+                self.forget_core(&other).await;
+                let _ = other.close().await;
+            }
         }
-        if let Some(core) =
-            Self::bind_serial_to_requested_port(&mut guard, normalized, requested_stream_port)
-        {
-            return core;
-        }
-
-        let core = self.create_serial_core(&mut guard, normalized, requested_stream_port);
-        if let Some(launch) = previous_launch {
-            core.adopt_launch_request(launch).await;
-        }
-        core
     }
 
     async fn resolve_core_without_serial(
@@ -173,7 +206,7 @@ impl SessionRegistry {
         requested_stream_port: Option<u16>,
     ) -> Arc<DaemonCore> {
         {
-            let guard = self.sessions.lock().await;
+            let guard = self.maps().await;
             if let Some(core) = Self::single_serial_core(&guard) {
                 return core;
             }
@@ -186,7 +219,7 @@ impl SessionRegistry {
             return self.default_core.clone();
         }
 
-        let mut guard = self.sessions.lock().await;
+        let mut guard = self.maps().await;
         if let Some(existing) = guard.by_port.get(&stream_port) {
             return existing.core.clone();
         }
@@ -236,21 +269,6 @@ impl SessionRegistry {
         })
     }
 
-    async fn reuse_serial_core(
-        &self,
-        normalized: &str,
-        requested_stream_port: Option<u16>,
-        legacy_android_port: u16,
-    ) -> Option<Arc<DaemonCore>> {
-        let guard = self.sessions.lock().await;
-        Self::reuse_serial_core_from_guard(
-            &guard,
-            normalized,
-            requested_stream_port,
-            legacy_android_port,
-        )
-    }
-
     fn reuse_serial_core_from_guard(
         guard: &SessionMaps,
         normalized: &str,
@@ -284,33 +302,39 @@ impl SessionRegistry {
         launch
     }
 
-    fn bind_serial_to_requested_port(
-        guard: &mut SessionMaps,
-        normalized: &str,
-        requested_stream_port: Option<u16>,
-    ) -> Option<Arc<DaemonCore>> {
-        let stream_port = requested_stream_port?;
-        let existing = guard.by_port.get(&stream_port).cloned()?;
+    fn serves_another_device(guard: &SessionMaps, entry: &SessionCore, serial: &str) -> bool {
         guard
             .by_serial
-            .insert(normalized.to_string(), existing.clone());
+            .iter()
+            .any(|(other, bound)| other != serial && Arc::ptr_eq(&bound.core, &entry.core))
+    }
+
+    fn bind_serial(guard: &mut SessionMaps, normalized: &str, entry: SessionCore) -> Arc<DaemonCore> {
+        guard
+            .by_serial
+            .insert(normalized.to_string(), entry.clone());
         info!(
             serial = normalized,
-            stream_port, "bound serial to existing daemon session core by requested stream port"
+            stream_port = entry.stream_port,
+            "bound serial to existing daemon session core by requested stream port"
         );
-        Some(existing.core)
+        entry.core
+    }
+
+    /// The first stream port from the usual range that no session has.
+    fn free_port(&self, guard: &SessionMaps) -> u16 {
+        let first = self.base_stream_port.saturating_add(2);
+        (first..=u16::MAX)
+            .find(|port| *port != self.control_port && !guard.by_port.contains_key(port))
+            .unwrap_or(first)
     }
 
     fn create_serial_core(
         &self,
         guard: &mut SessionMaps,
         normalized: &str,
-        requested_stream_port: Option<u16>,
+        stream_port: u16,
     ) -> Arc<DaemonCore> {
-        let stream_port = requested_stream_port.unwrap_or_else(|| {
-            self.base_stream_port
-                .saturating_add(2 + guard.by_serial.len() as u16)
-        });
         let core = Arc::new(DaemonCore::new_for_session(
             self.root.clone(),
             stream_port,
@@ -354,7 +378,7 @@ impl SessionRegistry {
         };
         let port = self.normalize_requested_port(requested_stream_port);
         let by_port = {
-            let guard = self.sessions.lock().await;
+            let guard = self.maps().await;
             if let Some(existing) = guard.by_serial.get(serial) {
                 return Some(existing.core.clone());
             }
@@ -403,7 +427,7 @@ impl SessionRegistry {
         &self,
         requested_stream_port: Option<u16>,
     ) -> Option<Arc<DaemonCore>> {
-        let guard = self.sessions.lock().await;
+        let guard = self.maps().await;
         if let Some(core) = Self::single_serial_core(&guard) {
             return Some(core);
         }
@@ -418,7 +442,7 @@ impl SessionRegistry {
         normalized: &str,
         requested_stream_port: Option<u16>,
     ) -> Option<Arc<DaemonCore>> {
-        let guard = self.sessions.lock().await;
+        let guard = self.maps().await;
         if let Some(existing) = guard.by_serial.get(normalized) {
             if let Some(port) = requested_stream_port.filter(|p| *p != existing.stream_port) {
                 info!(
@@ -480,7 +504,7 @@ impl SessionRegistry {
     pub(crate) async fn stop_all(&self) {
         let mut cores = vec![self.default_core.clone()];
         {
-            let guard = self.sessions.lock().await;
+            let guard = self.maps().await;
             for entry in guard.by_serial.values() {
                 cores.push(entry.core.clone());
             }
