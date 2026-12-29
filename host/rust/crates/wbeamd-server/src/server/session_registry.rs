@@ -172,7 +172,7 @@ impl SessionRegistry {
                 }
                 let requested = requested_stream_port.filter(|_| !port_in_use);
                 match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
-                    Some(entry) if Self::serves_another_device(&guard, &entry, normalized) => {
+                    Some(entry) if Self::serves_another_device(&guard, &entry.core, normalized) => {
                         entry.core
                     }
                     Some(entry) => return Self::bind_serial(&mut guard, normalized, entry),
@@ -302,11 +302,39 @@ impl SessionRegistry {
         launch
     }
 
-    fn serves_another_device(guard: &SessionMaps, entry: &SessionCore, serial: &str) -> bool {
+    fn serves_another_device(guard: &SessionMaps, core: &Arc<DaemonCore>, serial: &str) -> bool {
         guard
             .by_serial
             .iter()
-            .any(|(other, bound)| other != serial && Arc::ptr_eq(&bound.core, &entry.core))
+            .any(|(other, bound)| other != serial && Arc::ptr_eq(&bound.core, core))
+    }
+
+    /// The device behind an adb serial. Over Wi-Fi adb calls it
+    /// `adb-<serial>-<suffix>._adb-tls-connect._tcp`.
+    fn device_of(serial: &str) -> &str {
+        let Some((name, _)) = serial
+            .strip_prefix("adb-")
+            .and_then(|rest| rest.split_once("._adb"))
+        else {
+            return serial;
+        };
+        name.rsplit_once('-').map_or(name, |(device, _)| device)
+    }
+
+    /// The session on a port as a device without one of its own may see it:
+    /// never the one of another device.
+    fn port_session_for(
+        &self,
+        guard: &SessionMaps,
+        serial: &str,
+        stream_port: u16,
+    ) -> Option<Arc<DaemonCore>> {
+        let device = Self::device_of(serial);
+        self.lookup_by_port_or_default(guard, stream_port).filter(|core| {
+            !guard.by_serial.iter().any(|(other, bound)| {
+                Self::device_of(other) != device && Arc::ptr_eq(&bound.core, core)
+            })
+        })
     }
 
     fn bind_serial(guard: &mut SessionMaps, normalized: &str, entry: SessionCore) -> Arc<DaemonCore> {
@@ -362,8 +390,8 @@ impl SessionRegistry {
     /// Never creates, rebinds or stops one. A known serial decides alone,
     /// because the port baked into the Android build may differ from the one
     /// the host uses. A serial without a session is looked up by port, but only
-    /// among live streams: the app may have been built with the USB serial of a
-    /// device that is now connected as `adb-..._adb-tls-connect._tcp`.
+    /// among live streams of no device: the app remembers its port, which by
+    /// now may serve another one.
     pub(crate) async fn find_session(
         &self,
         serial: Option<&str>,
@@ -382,7 +410,7 @@ impl SessionRegistry {
             if let Some(existing) = guard.by_serial.get(serial) {
                 return Some(existing.core.clone());
             }
-            self.lookup_by_port_or_default(&guard, port?)?
+            self.port_session_for(&guard, serial, port?)?
         };
         by_port.is_live().await.then_some(by_port)
     }
@@ -454,7 +482,7 @@ impl SessionRegistry {
             }
             return Some(existing.core.clone());
         }
-        requested_stream_port.and_then(|port| self.lookup_by_port_or_default(&guard, port))
+        requested_stream_port.and_then(|port| self.port_session_for(&guard, normalized, port))
     }
 
     fn lookup_by_port_or_default(

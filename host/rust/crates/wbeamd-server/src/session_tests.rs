@@ -246,6 +246,9 @@ async fn a_report_with_an_unknown_serial_reaches_the_live_stream_on_its_port() {
     let core = registered(&state, wireless).await.unwrap();
     assert!(core.metrics().await.metrics.latest_client_metrics.is_some());
     assert!(registered(&state, "TESTPAD1").await.is_none());
+    // A serial that only looks alike is another device.
+    let (_, other) = report(&state, session("TESTPAD", 7131)).await;
+    assert_eq!(other["action"], "ignored:no-session");
 
     stop(&state, session(wireless, 7131)).await;
     let (_, metrics) = report(&state, session("TESTPAD1", 7131)).await;
@@ -507,4 +510,50 @@ async fn a_session_that_closed_by_itself_is_forgotten() {
     let query = Query(session("dev-w", 7331));
     let (_, resp) = read(get_status(State(state.clone()), query).await).await;
     assert_eq!((&resp["state"], &resp["run_id"]), (&json!("IDLE"), &json!(0)));
+}
+
+#[tokio::test]
+async fn an_old_port_never_leads_to_another_devices_stream() {
+    let state = new_state();
+    start(&state, synthetic("dev-x", 7341), json!({})).await;
+    let before = wait_for(&state, "dev-x", "STREAMING").await;
+    // The app remembers a port that by now serves another tablet.
+    let stale = || session("dev-y", 7341);
+
+    let (status, resp) = read(get_status(State(state.clone()), Query(stale())).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&resp["state"], &resp["run_id"], &resp["target_serial"]),
+        (&json!("IDLE"), &json!(0), &json!("dev-y"))
+    );
+    let (_, metrics) = report(&state, stale()).await;
+    assert_eq!(metrics["action"], "ignored:no-session");
+    // What health and metrics are read from.
+    let seen = state.sessions.resolve_core_readonly(Some("dev-y"), Some(7341)).await;
+    assert!(seen.is_none());
+    let (status, _) = stop(&state, stale()).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let after = wait_for(&state, "dev-x", "STREAMING").await;
+    assert_eq!(after["run_id"], before["run_id"]);
+    let first = registered(&state, "dev-x").await.unwrap();
+    assert!(first.metrics().await.metrics.latest_client_metrics.is_none());
+    stop(&state, session("dev-x", 7341)).await;
+}
+
+#[tokio::test]
+async fn a_stream_of_no_device_is_still_found_by_its_port() {
+    let state = new_state();
+    let unnamed = SessionQuery {
+        serial: None,
+        ..synthetic("", 7351)
+    };
+    start(&state, unnamed, json!({})).await;
+    let by_port = state.sessions.resolve_core(None, Some(7351)).await;
+
+    let found = state.sessions.find_session(Some("dev-z"), Some(7351)).await;
+    assert!(found.is_some_and(|core| Arc::ptr_eq(&core, &by_port)));
+    let seen = state.sessions.resolve_core_readonly(Some("dev-z"), Some(7351)).await;
+    assert!(seen.is_some_and(|core| Arc::ptr_eq(&core, &by_port)));
+    by_port.close().await.unwrap();
 }

@@ -776,13 +776,13 @@ struct StatusAnswer {
     stream_port: Option<u16>,
 }
 
-fn daemon_status(serial: &str, stream_port: Option<u16>) -> Option<StatusAnswer> {
+/// Without a serial the service answers for the port alone.
+fn daemon_status(serial: Option<&str>, stream_port: Option<u16>) -> Option<StatusAnswer> {
     let control_port = crate::wbeam_control_port();
-    let serial_param = crate::encode_query_component(serial);
-    let mut url = format!("http://127.0.0.1:{control_port}/v1/status?serial={serial_param}");
-    if let Some(port) = stream_port {
-        url.push_str(&format!("&stream_port={port}"));
-    }
+    let serial = serial.map(|s| format!("serial={}", crate::encode_query_component(s)));
+    let port = stream_port.map(|port| format!("stream_port={port}"));
+    let query = [serial, port].into_iter().flatten().collect::<Vec<_>>().join("&");
+    let url = format!("http://127.0.0.1:{control_port}/v1/status?{query}");
     let output = crate::curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output();
@@ -808,7 +808,8 @@ pub(crate) fn daemon_stream_state_and_port(
     stream_port: Option<u16>,
 ) -> Option<(String, u16)> {
     // Ignore default/non-matching daemon sessions when querying per-device state.
-    let answer = daemon_status(serial, stream_port).filter(|answer| answer.target_serial == serial)?;
+    let answer =
+        daemon_status(Some(serial), stream_port).filter(|answer| answer.target_serial == serial)?;
     Some((answer.state, answer.stream_port.or(stream_port).unwrap_or(0)))
 }
 
@@ -1054,6 +1055,17 @@ fn remove_stale_port_map_entries(
     true
 }
 
+/// Whether `holder`, the answer about `port` alone, is the running stream of
+/// another device there.
+fn streams_to_another(serial: &str, port: u16, holder: Option<StatusAnswer>) -> bool {
+    holder.is_some_and(|holder| {
+        !holder.target_serial.is_empty()
+            && holder.target_serial != serial
+            && holder.stream_port == Some(port)
+            && !matches!(holder.state.as_str(), "IDLE" | "ERROR")
+    })
+}
+
 /// The port that the service uses for this device, and the state of its stream.
 /// A session of the device decides. Without one it is `preferred`, or a later
 /// port when the running stream of another device has that one.
@@ -1062,15 +1074,19 @@ fn port_in_service(
     preferred: u16,
     control_port: u16,
     used_ports: &HashSet<u16>,
-    ask: impl Fn(u16) -> Option<StatusAnswer>,
+    ask: impl Fn(Option<&str>, u16) -> Option<StatusAnswer>,
 ) -> (u16, String) {
     let mut taken = used_ports.clone();
     let mut port = preferred;
     // There are never that many streams; do not ask without end.
     for _ in 0..16 {
-        let Some(answer) = ask(port) else { break };
+        let Some(answer) = ask(Some(serial), port) else { break };
         if answer.target_serial == serial {
-            return (answer.stream_port.filter(|p| *p > 0).unwrap_or(port), answer.state);
+            let own = answer.stream_port.filter(|p| *p > 0).unwrap_or(port);
+            // Without a session the service repeats the port it was asked about.
+            if own != port || !streams_to_another(serial, port, ask(None, port)) {
+                return (own, answer.state);
+            }
         }
         taken.insert(port);
         port = pick_unique_stream_port(port, control_port, &taken);
@@ -1081,8 +1097,8 @@ fn port_in_service(
 /// Asked again right before a start, because the device list may be old.
 pub(crate) fn port_for_start(serial: &str, listed_port: u16) -> u16 {
     let control_port = crate::wbeam_control_port();
-    port_in_service(serial, listed_port, control_port, &HashSet::new(), |port| {
-        daemon_status(serial, Some(port))
+    port_in_service(serial, listed_port, control_port, &HashSet::new(), |by, port| {
+        daemon_status(by, Some(port))
     })
     .0
 }
@@ -1095,7 +1111,7 @@ fn resolve_device_stream(
     control_port: u16,
     port_map: &mut HashMap<String, u16>,
     used_ports: &mut HashSet<u16>,
-    ask: impl Fn(u16) -> Option<StatusAnswer>,
+    ask: impl Fn(Option<&str>, u16) -> Option<StatusAnswer>,
 ) -> (u16, String, bool) {
     let fallback_port = default_stream_port_for_index(base_stream_port, control_port, idx);
     let preferred_port = port_map
@@ -1210,7 +1226,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
             control_port,
             &mut port_map,
             &mut used_ports,
-            |port| daemon_status(&serial, Some(port)),
+            |by, port| daemon_status(by, Some(port)),
         );
         port_map_changed |= did_change;
 
@@ -1334,18 +1350,19 @@ mod tests {
 
     /// Answers like the service does while the stream of "other" runs on 5002
     /// and "mine" has the session in `own`.
-    fn service(own: Option<u16>) -> impl Fn(u16) -> Option<StatusAnswer> {
-        move |asked| {
+    fn service(own: Option<u16>) -> impl Fn(Option<&str>, u16) -> Option<StatusAnswer> {
+        move |by, asked| {
             let answer = |serial: &str, state: &str, port: u16| StatusAnswer {
                 target_serial: serial.to_string(),
                 state: state.to_string(),
                 stream_port: Some(port),
             };
-            Some(match (own, asked) {
-                (Some(port), _) => answer("mine", "STREAMING", port),
-                (None, 5002) => answer("other", "STREAMING", 5002),
-                // Without a session the answer repeats the port of the question.
-                (None, port) => answer("mine", "IDLE", port),
+            Some(match (by, own) {
+                (Some(_), Some(port)) => answer("mine", "STREAMING", port),
+                // A device without a session is told so, with the port it named.
+                (Some(serial), None) => answer(serial, "IDLE", asked),
+                // By port alone, the only session answers whatever the port.
+                (None, _) => answer("other", "STREAMING", 5002),
             })
         }
     }
