@@ -16,6 +16,18 @@ final class WbtpFrameIo {
                 | (hdrBuf[3] & 0xFF);
     }
 
+    /**
+     * Waits for the next byte without consuming it, so that a read timeout between
+     * frames cannot drop a partly read header. The input must support mark.
+     */
+    static void awaitByte(InputStream input) throws IOException {
+        input.mark(1);
+        if (input.read() < 0) {
+            throw new IOException("stream closed");
+        }
+        input.reset();
+    }
+
     static void readFully(InputStream input, byte[] buf, int len) throws IOException {
         int read = 0;
         while (read < len) {

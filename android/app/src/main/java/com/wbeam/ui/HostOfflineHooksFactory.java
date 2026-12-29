@@ -8,7 +8,7 @@ public final class HostOfflineHooksFactory {
 
     @FunctionalInterface
     public interface OfflineUiHandler {
-        void apply(boolean wasReachable);
+        void apply();
     }
 
     @FunctionalInterface
@@ -26,11 +26,6 @@ public final class HostOfflineHooksFactory {
         void append(String line);
     }
 
-    @FunctionalInterface
-    public interface ToastHandler {
-        void show(String message);
-    }
-
     private HostOfflineHooksFactory() {
     }
 
@@ -39,8 +34,7 @@ public final class HostOfflineHooksFactory {
             OfflineUiHandler offlineUiHandler,
             StatusRefreshHandler statusRefreshHandler,
             StatusUpdateHandler statusUpdateHandler,
-            ErrorLogHandler errorLogHandler,
-            ToastHandler toastHandler
+            ErrorLogHandler errorLogHandler
     ) {
         return new HostOfflineFlowCoordinator.Hooks() {
             @Override
@@ -49,8 +43,8 @@ public final class HostOfflineHooksFactory {
             }
 
             @Override
-            public void updateOfflineUiState(boolean wasReachable) {
-                offlineUiHandler.apply(wasReachable);
+            public void updateOfflineUiState() {
+                offlineUiHandler.apply();
             }
 
             @Override
@@ -66,11 +60,6 @@ public final class HostOfflineHooksFactory {
             @Override
             public void appendLiveLogError(String line) {
                 errorLogHandler.append(line);
-            }
-
-            @Override
-            public void showLongToast(String message) {
-                toastHandler.show(message);
             }
         };
     }

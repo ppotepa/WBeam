@@ -14,6 +14,6 @@ public final class StartupBuildVersionPresenter {
         if (rev.isEmpty()) {
             rev = "unknown";
         }
-        startupBuildVersionText.setText("build " + rev);
+        startupBuildVersionText.setText("Version " + rev);
     }
 }

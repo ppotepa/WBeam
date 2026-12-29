@@ -49,7 +49,7 @@ public final class VideoTestController {
 
     private MediaPlayer mediaPlayer;
 
-    // Overlay state — read back by MainActivity.updatePreflightOverlay() via getters.
+    // Overlay state — exposed through the getters below.
     private boolean overlayActive = false;
     private String  overlayTitle  = "";
     private String  overlayBody   = "";
@@ -169,7 +169,7 @@ public final class VideoTestController {
         };
     }
 
-    // ── Overlay state getters (read by MainActivity.updatePreflightOverlay) ───
+    // ── Overlay state getters ─────────────────────────────────────────────────
 
     public boolean isOverlayActive() { return overlayActive; }
     public String  getOverlayTitle()  { return overlayTitle;  }

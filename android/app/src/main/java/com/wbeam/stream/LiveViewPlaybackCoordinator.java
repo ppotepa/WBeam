@@ -52,15 +52,13 @@ public final class LiveViewPlaybackCoordinator {
             MetricsSink metricsSink,
             UiThreadRunner uiThreadRunner,
             UiAction onStarted,
-            String stateError,
-            String stateStreaming
+            String stateError
     ) {
         if (surface == null || !surface.isValid()) {
             statusSink.onStatus(stateError, "surface not ready yet", 0);
             return currentPlayer;
         }
         if (currentPlayer != null && currentPlayer.isRunning()) {
-            statusSink.onStatus(stateStreaming, "already running", 0);
             return currentPlayer;
         }
 
@@ -70,13 +68,16 @@ public final class LiveViewPlaybackCoordinator {
         preview.getHolder().setSizeFromLayout();
         logSurfaceFrame(tag, preview);
 
+        PlayerStatusListener listener =
+                new PlayerStatusListener(uiThreadRunner, statusSink, statsSink, metricsSink);
         H264TcpPlayer player = new H264TcpPlayer(
                 surface,
-                buildStatusListener(uiThreadRunner, statusSink, statsSink, metricsSink),
+                listener,
                 cfg.width,
                 cfg.height,
                 frameUs
         );
+        listener.player = player;
         player.start();
         onStarted.run();
         return player;
@@ -98,45 +99,65 @@ public final class LiveViewPlaybackCoordinator {
         return null;
     }
 
-    private static StatusListener buildStatusListener(
-            UiThreadRunner uiThreadRunner,
-            StatusSink statusSink,
-            StatsSink statsSink,
-            MetricsSink metricsSink
-    ) {
-        return new StatusListener() {
-            private String lastStatusState;
-            private String lastStatusInfo;
-            private long lastStatusBps = Long.MIN_VALUE;
-            private String lastStatsLine;
+    private static final class PlayerStatusListener implements StatusListener {
+        private final UiThreadRunner uiThreadRunner;
+        private final StatusSink statusSink;
+        private final StatsSink statsSink;
+        private final MetricsSink metricsSink;
+        /** Set before the player starts. */
+        private volatile H264TcpPlayer player;
+        private String lastStatusState;
+        private String lastStatusInfo;
+        private long lastStatusBps = Long.MIN_VALUE;
+        private String lastStatsLine;
 
-            @Override
-            public void onStatus(String state, String info, long bps) {
-                if (bps == lastStatusBps
-                        && equalsNullable(state, lastStatusState)
-                        && equalsNullable(info, lastStatusInfo)) {
-                    return;
+        PlayerStatusListener(
+                UiThreadRunner uiThreadRunner,
+                StatusSink statusSink,
+                StatsSink statsSink,
+                MetricsSink metricsSink
+        ) {
+            this.uiThreadRunner = uiThreadRunner;
+            this.statusSink = statusSink;
+            this.statsSink = statsSink;
+            this.metricsSink = metricsSink;
+        }
+
+        @Override
+        public void onStatus(String state, String info, long bps) {
+            if (bps == lastStatusBps
+                    && equalsNullable(state, lastStatusState)
+                    && equalsNullable(info, lastStatusInfo)) {
+                return;
+            }
+            lastStatusState = state;
+            lastStatusInfo = info;
+            lastStatusBps = bps;
+            postWhilePlaying(() -> statusSink.onStatus(state, info, bps));
+        }
+
+        @Override
+        public void onStats(String line) {
+            if (equalsNullable(line, lastStatsLine)) {
+                return;
+            }
+            lastStatsLine = line;
+            postWhilePlaying(() -> statsSink.onStats(line));
+        }
+
+        @Override
+        public void onClientMetrics(ClientMetricsSample metrics) {
+            metricsSink.onMetrics(metrics);
+        }
+
+        /** A report that reaches the UI thread after the player was stopped must not revive its state. */
+        private void postWhilePlaying(Runnable report) {
+            uiThreadRunner.post(() -> {
+                if (player.isRunning()) {
+                    report.run();
                 }
-                lastStatusState = state;
-                lastStatusInfo = info;
-                lastStatusBps = bps;
-                uiThreadRunner.post(() -> statusSink.onStatus(state, info, bps));
-            }
-
-            @Override
-            public void onStats(String line) {
-                if (equalsNullable(line, lastStatsLine)) {
-                    return;
-                }
-                lastStatsLine = line;
-                uiThreadRunner.post(() -> statsSink.onStats(line));
-            }
-
-            @Override
-            public void onClientMetrics(ClientMetricsSample metrics) {
-                metricsSink.onMetrics(metrics);
-            }
-        };
+            });
+        }
     }
 
     private static boolean equalsNullable(String left, String right) {

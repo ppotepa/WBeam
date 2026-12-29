@@ -100,7 +100,7 @@ public final class StreamSessionController {
                         callbacks.ensureDecoderRunning();
                     }
                     if (userAction) {
-                        callbacks.showToast("Host stream start requested", false);
+                        callbacks.showToast("Starting the picture", false);
                     }
                 });
             } catch (Exception e) {
@@ -131,7 +131,7 @@ public final class StreamSessionController {
                     callbacks.onDaemonStatusJson(status);
                     callbacks.onStatus("idle", "stream stopped", 0);
                     if (userAction) {
-                        callbacks.showToast("Host stream stopped", false);
+                        callbacks.showToast("Disconnected", false);
                     }
                 });
             } catch (Exception e) {
@@ -163,7 +163,7 @@ public final class StreamSessionController {
                         callbacks.ensureDecoderRunning();
                     }
                     if (toastOnSuccess) {
-                        callbacks.showToast("Applied on host", false);
+                        callbacks.showToast("Settings applied", false);
                     }
                 });
             } catch (Exception e) {

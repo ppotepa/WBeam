@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -7,6 +8,7 @@
 
     <SurfaceView
         android:id="@+id/previewSurface"
+        android:contentDescription="@string/live_picture"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
@@ -218,320 +220,169 @@
             android:textSize="9sp" />
     </FrameLayout>
 
-    <!-- ── Startup / preflight full-screen modal ─────────────────────────── -->
+    <LinearLayout
+        android:id="@+id/liveBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_margin="24dp"
+        android:background="@drawable/status_panel_bg"
+        android:clickable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="20dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/liveBarText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="20dp"
+            android:textColor="#F8FAFC"
+            android:textSize="18sp" />
+
+        <Button
+            android:id="@+id/liveBarDisconnect"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="56dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:letterSpacing="0"
+            android:text="@string/live_disconnect"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            app:backgroundTint="#B91C1C" />
+    </LinearLayout>
+
+    <!-- Everything the user sees while there is no picture, see ConnectionScreen. -->
     <FrameLayout
-        android:id="@+id/preflightOverlay"
+        android:id="@+id/connectionScreen"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#EE020617"
-        android:visibility="gone">
+        android:clickable="true">
 
-        <LinearLayout
+        <ScrollView
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:layout_margin="28dp"
-            android:background="#F0111827"
-            android:orientation="vertical"
-            android:padding="24dp">
-
-            <!-- header -->
-            <TextView
-                android:id="@+id/startupTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:text="@string/app_name"
-                android:textColor="#F8FAFC"
-                android:textSize="22sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/startupSubtitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:text="startup sequence"
-                android:textColor="#475569"
-                android:textSize="11sp" />
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginTop="18dp"
-                android:layout_marginBottom="14dp"
-                android:background="#1E293B" />
+            android:layout_height="match_parent"
+            android:fillViewport="true">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingStart="32dp"
+                android:paddingTop="24dp"
+                android:paddingEnd="32dp"
+                android:paddingBottom="48dp">
 
-                <LinearLayout
-                    android:id="@+id/startupStep1Row"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="@drawable/startup_step_card_bg"
-                    android:orientation="vertical"
-                    android:padding="8dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical">
-
-                        <TextView
-                            android:id="@+id/startupStep1Badge"
-                            android:layout_width="28dp"
-                            android:layout_height="28dp"
-                            android:background="#1E293B"
-                            android:fontFamily="monospace"
-                            android:gravity="center"
-                            android:text="⇄"
-                            android:textColor="#94A3B8"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/startupStep1Status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:fontFamily="monospace"
-                            android:text="WAIT"
-                            android:textColor="#64748B"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/startupStep1Label"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:text="CONTROL"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/startupStep1Detail"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:maxLines="3"
-                        android:text="polling control api..."
-                        android:textColor="#94A3B8"
-                        android:textSize="10sp" />
-                </LinearLayout>
+                <ProgressBar
+                    android:id="@+id/connectionProgress"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_marginBottom="24dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="#93C5FD" />
 
                 <TextView
+                    android:id="@+id/connectionTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:layout_marginEnd="6dp"
-                    android:fontFamily="monospace"
-                    android:text="→"
-                    android:textColor="#475569"
-                    android:textSize="14sp"
+                    android:accessibilityLiveRegion="polite"
+                    android:gravity="center"
+                    android:maxWidth="840dp"
+                    android:textColor="#F8FAFC"
+                    android:textSize="34sp"
                     android:textStyle="bold" />
-
-                <LinearLayout
-                    android:id="@+id/startupStep2Row"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="@drawable/startup_step_card_bg"
-                    android:orientation="vertical"
-                    android:padding="8dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical">
-
-                        <TextView
-                            android:id="@+id/startupStep2Badge"
-                            android:layout_width="28dp"
-                            android:layout_height="28dp"
-                            android:background="#1E293B"
-                            android:fontFamily="monospace"
-                            android:gravity="center"
-                            android:text="⚙"
-                            android:textColor="#94A3B8"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/startupStep2Status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:fontFamily="monospace"
-                            android:text="WAIT"
-                            android:textColor="#64748B"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/startupStep2Label"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:text="HANDSHAKE"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/startupStep2Detail"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:maxLines="3"
-                        android:text="waiting for control link"
-                        android:textColor="#94A3B8"
-                        android:textSize="10sp" />
-                </LinearLayout>
 
                 <TextView
+                    android:id="@+id/connectionText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:layout_marginEnd="6dp"
-                    android:fontFamily="monospace"
-                    android:text="→"
-                    android:textColor="#475569"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="16dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:gravity="center"
+                    android:lineSpacingMultiplier="1.2"
+                    android:maxWidth="760dp"
+                    android:textColor="#CBD5E1"
+                    android:textSize="22sp" />
+
+                <Button
+                    android:id="@+id/connectionTryAgain"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="32dp"
+                    android:minWidth="240dp"
+                    android:minHeight="72dp"
+                    android:letterSpacing="0"
+                    android:text="@string/screen_try_again"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="22sp"
+                    android:visibility="gone"
+                    app:backgroundTint="#2563EB" />
+
+                <Button
+                    android:id="@+id/connectionDetailsButton"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="32dp"
+                    android:minHeight="56dp"
+                    android:letterSpacing="0"
+                    android:text="@string/screen_details_show"
+                    android:textAllCaps="false"
+                    android:textColor="#94A3B8"
+                    android:textSize="16sp" />
 
                 <LinearLayout
-                    android:id="@+id/startupStep3Row"
-                    android:layout_width="0dp"
+                    android:id="@+id/connectionDetails"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="@drawable/startup_step_card_bg"
+                    android:background="@drawable/status_panel_bg"
                     android:orientation="vertical"
-                    android:padding="8dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical">
-
-                        <TextView
-                            android:id="@+id/startupStep3Badge"
-                            android:layout_width="28dp"
-                            android:layout_height="28dp"
-                            android:background="#1E293B"
-                            android:fontFamily="monospace"
-                            android:gravity="center"
-                            android:text="▶"
-                            android:textColor="#94A3B8"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/startupStep3Status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:fontFamily="monospace"
-                            android:text="WAIT"
-                            android:textColor="#64748B"
-                            android:textSize="11sp" />
-                    </LinearLayout>
+                    android:padding="16dp"
+                    android:visibility="gone">
 
                     <TextView
-                        android:id="@+id/startupStep3Label"
-                        android:layout_width="match_parent"
+                        android:id="@+id/connectionDetailsText"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:text="STREAM"
+                        android:lineSpacingMultiplier="1.2"
+                        android:maxWidth="760dp"
                         android:textColor="#CBD5E1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textIsSelectable="true"
+                        android:textSize="16sp" />
 
-                    <TextView
-                        android:id="@+id/startupStep3Detail"
-                        android:layout_width="match_parent"
+                    <Button
+                        android:id="@+id/connectionSettings"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:fontFamily="monospace"
-                        android:maxLines="3"
-                        android:text="waiting for handshake"
-                        android:textColor="#94A3B8"
-                        android:textSize="10sp" />
+                        android:minHeight="56dp"
+                        android:letterSpacing="0"
+                        android:text="@string/screen_settings"
+                        android:textAllCaps="false"
+                        android:textColor="#93C5FD"
+                        android:textSize="16sp" />
                 </LinearLayout>
             </LinearLayout>
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginTop="14dp"
-                android:layout_marginBottom="12dp"
-                android:background="#1E293B" />
-
-            <TextView
-                android:id="@+id/startupInfoText"
-                android:layout_width="match_parent"
-                android:layout_height="120dp"
-                android:background="#0B1322"
-                android:fontFamily="monospace"
-                android:gravity="top|start"
-                android:padding="10dp"
-                android:scrollbars="vertical"
-                android:text="api=... impl=..."
-                android:textColor="#CBD5E1"
-                android:textIsSelectable="true"
-                android:textSize="10sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/preflightRetryButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/preflight_retry" />
-
-                <Button
-                    android:id="@+id/preflightSettingsButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:text="@string/preflight_settings" />
-            </LinearLayout>
-        </LinearLayout>
+        </ScrollView>
 
         <TextView
             android:id="@+id/startupBuildVersion"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
-            android:layout_marginEnd="12dp"
-            android:layout_marginBottom="10dp"
-            android:fontFamily="monospace"
-            android:text="build -"
-            android:textColor="#64748B"
-            android:textSize="10sp" />
+            android:padding="16dp"
+            android:textColor="#94A3B8"
+            android:textSize="14sp" />
     </FrameLayout>
 
     <ScrollView

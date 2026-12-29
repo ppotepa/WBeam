@@ -1,7 +1,6 @@
 package com.wbeam.stream;
 
 import android.media.MediaCodec;
-import android.os.SystemClock;
 import android.util.Log;
 
 import com.wbeam.api.StatusListener;
@@ -26,6 +25,7 @@ final class StreamReconnectLoop {
         void resetSampleSeq();
         void setSocket(Socket socket);
         void closeSocket();
+        void onUnsupportedCodec();
     }
 
     @SuppressWarnings("java:S112")
@@ -44,12 +44,13 @@ final class StreamReconnectLoop {
         final String stateConnecting;
         final String stateStreaming;
         final String stateError;
+        final String stateUnsupportedCodec;
 
         @SuppressWarnings("java:S107")
         Config(String tag, String host, int port, int socketRecvBufferSize,
                RuntimeState runtimeState, StatusListener statusListener,
                StreamWorker streamWorker, String stateConnecting,
-               String stateStreaming, String stateError) {
+               String stateStreaming, String stateError, String stateUnsupportedCodec) {
             this.tag = tag;
             this.host = host;
             this.port = port;
@@ -60,6 +61,7 @@ final class StreamReconnectLoop {
             this.stateConnecting = stateConnecting;
             this.stateStreaming = stateStreaming;
             this.stateError = stateError;
+            this.stateUnsupportedCodec = stateUnsupportedCodec;
         }
     }
 
@@ -78,6 +80,11 @@ final class StreamReconnectLoop {
             try {
                 logConnectionAttempt();
                 connectAndStream(codecHolder);
+            } catch (UnsupportedCodecException e) {
+                Log.e(config.tag, "giving up: " + e.getMessage());
+                config.runtimeState.onUnsupportedCodec();
+                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getCodecName(), 0);
+                return;
             } catch (Exception e) {
                 handleStreamError(e);
             } finally {
@@ -103,11 +110,11 @@ final class StreamReconnectLoop {
 
     private void connectAndStream(MediaCodec[] codecHolder) throws Exception {
         try (Socket socket = new Socket()) {
+            config.runtimeState.setSocket(socket);
             socket.connect(new InetSocketAddress(config.host, config.port), 2000);
             socket.setTcpNoDelay(true);
             socket.setReceiveBufferSize(config.socketRecvBufferSize);
             socket.setSoTimeout(5_000);
-            config.runtimeState.setSocket(socket);
             config.runtimeState.incrementSessionConnectId();
             config.runtimeState.resetSampleSeq();
 
@@ -131,7 +138,7 @@ final class StreamReconnectLoop {
                 config.statusListener.onStatus(config.stateConnecting, "stream reconnecting: " + reason, 0);
             } else {
                 Log.e(config.tag, "stream worker failed", e);
-                config.statusListener.onStatus(config.stateError, "stream error: " + e.getClass().getSimpleName(), 0);
+                config.statusListener.onStatus(config.stateError, "stream error: " + reason, 0);
             }
             config.statusListener.onStats(
                     "fps in/out: - | drops: " + config.runtimeState.getDroppedTotal()
@@ -158,8 +165,12 @@ final class StreamReconnectLoop {
 
     private void sleepWithJitter() {
         long reconnectDelayMs = config.runtimeState.getReconnectDelayMs();
-        long jitterBound = Math.max(1L, reconnectDelayMs / 4L + 1L);
-        long jitterMs = random.nextLong(jitterBound);
-        SystemClock.sleep(reconnectDelayMs + jitterMs);
+        long jitterMs = (long) (random.nextDouble() * (reconnectDelayMs / 4L + 1L));
+        try {
+            // Interruptible: stop() wakes this thread while the UI thread waits for it.
+            Thread.sleep(reconnectDelayMs + jitterMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

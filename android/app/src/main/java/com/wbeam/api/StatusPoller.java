@@ -27,8 +27,11 @@ public final class StatusPoller {
     private static final long STATUS_POLL_STREAMING_HIDDEN_MS   = 1_200L;
     private static final long STATUS_POLL_IDLE_MS               = 3_000L;
     private static final long STATUS_POLL_OFFLINE_MS            = 5_000L;
+    /** After a failed poll that has not taken the computer offline yet. */
+    private static final long STATUS_POLL_FAILING_MS            = 1_000L;
     // /health is mostly static (service + revision), so keep it much less frequent.
     private static final long HEALTH_POLL_INTERVAL_MS  = 20_000L;
+    private static final long HEALTH_RETRY_INTERVAL_MS = 5_000L;
     // When HUD is hidden, host metrics don't need full 5 Hz cadence.
     private static final int  METRICS_POLL_EVERY_STREAMING_HIDDEN = 2;
     private static final long STATUS_UI_HEARTBEAT_MS   = 2_000L;
@@ -66,7 +69,10 @@ public final class StatusPoller {
     private String  buildMismatchSnapshot = "";
 
     // ── Poll bookkeeping ──────────────────────────────────────────────────────
-    private volatile boolean statusPollInFlight = false;
+    private boolean statusPollInFlight = false;
+    /** Incremented when the app switches sessions; results of older polls are dropped. */
+    private int     sessionGeneration = 0;
+    private OfflineDecider offlineDecider = new OfflineDecider();
     private long    statusPollTick   = 0L;
     private long    lastUiDispatchAtMs = 0L;
     private long    lastEnsureDecoderAtMs = 0L;
@@ -83,6 +89,7 @@ public final class StatusPoller {
     private final Handler         uiHandler;
     private final ExecutorService ioExecutor;
     private final BoolProvider    metricsVisibleProvider;
+    private final TimeProvider    lastPictureAtMsProvider;
     private final Callbacks       callbacks;
 
     private final Runnable pollTask = new Runnable() {
@@ -97,6 +104,11 @@ public final class StatusPoller {
 
     public interface BoolProvider {
         boolean get();
+    }
+
+    public interface TimeProvider {
+        /** Elapsed-realtime milliseconds, 0 when it never happened. */
+        long getMs();
     }
 
     public interface Callbacks {
@@ -116,7 +128,7 @@ public final class StatusPoller {
                 JSONObject metrics
         );
 
-        /** Called on UI thread when the daemon is unreachable. */
+        /** Called on UI thread for each failed poll once the daemon counts as unreachable. */
         void onDaemonOffline(boolean wasReachableBeforeThisPoll, Exception e);
 
         /** Called on UI thread when auto-start should be triggered. */
@@ -136,11 +148,13 @@ public final class StatusPoller {
             Handler uiHandler,
             ExecutorService ioExecutor,
             BoolProvider metricsVisibleProvider,
+            TimeProvider lastPictureAtMsProvider,
             Callbacks callbacks
     ) {
         this.uiHandler  = uiHandler;
         this.ioExecutor = ioExecutor;
         this.metricsVisibleProvider = metricsVisibleProvider;
+        this.lastPictureAtMsProvider = lastPictureAtMsProvider;
         this.callbacks  = callbacks;
     }
 
@@ -153,6 +167,23 @@ public final class StatusPoller {
 
     public void stop() {
         uiHandler.removeCallbacks(pollTask);
+    }
+
+    /** Forgets everything known about the previous session. Call on the UI thread, then start(). */
+    public void resetSession() {
+        sessionGeneration++;
+        statusPollInFlight = false;
+        offlineDecider = new OfflineDecider();
+        daemonReachable = false;
+        daemonState = STATE_IDLE;
+        daemonLastError = "";
+        daemonRunId = 0L;
+        daemonService = "-";
+        daemonBuildRevision = "-";
+        daemonStateLogInitialized = false;
+        nextHealthPollAtMs = 0L;
+        autoStartPending = false;
+        reconnectPollCount = 0;
     }
 
     // ── Auto-start helpers (called by StreamSessionController) ────────────────
@@ -196,6 +227,7 @@ public final class StatusPoller {
             return;
         }
         statusPollInFlight = true;
+        int generation = sessionGeneration;
         long pollTick = ++statusPollTick;
         long nowMs = SystemClock.elapsedRealtime();
         boolean metricsVisible = metricsVisibleProvider != null && metricsVisibleProvider.get();
@@ -205,29 +237,47 @@ public final class StatusPoller {
         ioExecutor.execute(() -> {
             try {
                 JSONObject status = HostApiClient.getStatusWithRetry(HostApiClient.API_RETRY_ATTEMPTS);
-                JSONObject health = fetchHealth
-                        ? HostApiClient.getHealthWithRetry(HostApiClient.API_RETRY_ATTEMPTS)
-                        : null;
-                JSONObject metricsPayload = fetchMetrics
-                        ? HostApiClient.getMetricsWithRetry(metricsVisible ? HostApiClient.API_RETRY_ATTEMPTS : 1)
-                        : null;
-                if (health != null) {
-                    nextHealthPollAtMs = SystemClock.elapsedRealtime() + HEALTH_POLL_INTERVAL_MS;
-                }
-                JSONObject metrics = fetchMetrics ? mergeMetricsPayload(metricsPayload) : null;
-                uiHandler.post(() -> processStatusResult(status, health, metrics));
+                // Only /status decides whether the computer is there.
+                JSONObject health = fetchHealth ? fetchOptional(PATH_HEALTH) : null;
+                JSONObject metrics = fetchMetrics ? mergeMetricsPayload(fetchOptional(PATH_METRICS)) : null;
+                postResult(generation, () -> {
+                    if (fetchHealth) {
+                        nextHealthPollAtMs = SystemClock.elapsedRealtime()
+                                + (health != null ? HEALTH_POLL_INTERVAL_MS : HEALTH_RETRY_INTERVAL_MS);
+                    }
+                    processStatusResult(status, health, metrics);
+                });
             } catch (Exception e) {
-                uiHandler.post(() -> processOfflineResult(e));
-            } finally {
-                statusPollInFlight = false;
+                postResult(generation, () -> processStatusFailure(e));
             }
         });
+    }
+
+    private void postResult(int generation, Runnable process) {
+        uiHandler.post(() -> {
+            if (generation == sessionGeneration) {
+                statusPollInFlight = false;
+                process.run();
+            }
+        });
+    }
+
+    private static JSONObject fetchOptional(String path) {
+        try {
+            return PATH_HEALTH.equals(path)
+                    ? HostApiClient.getHealthWithRetry(1)
+                    : HostApiClient.getMetricsWithRetry(1);
+        } catch (Exception e) {
+            Log.w(TAG, path + " failed, keeping the session: " + e);
+            return null;
+        }
     }
 
     private void processStatusResult(JSONObject status, JSONObject health, JSONObject metrics) {
         long nowMs = SystemClock.elapsedRealtime();
         boolean wasReachable = daemonReachable;
         daemonReachable  = true;
+        offlineDecider.onStatusReceived();
 
         daemonHostName   = status.optString("host_name", daemonHostName);
         daemonState      = status.optString("state", STATE_IDLE).toUpperCase(Locale.US);
@@ -306,7 +356,15 @@ public final class StatusPoller {
         }
     }
 
-    private void processOfflineResult(Exception e) {
+    private void processStatusFailure(Exception e) {
+        long lastPictureAtMs = lastPictureAtMsProvider.getMs();
+        long pictureSilenceMs = lastPictureAtMs <= 0L
+                ? Long.MAX_VALUE
+                : SystemClock.elapsedRealtime() - lastPictureAtMs;
+        if (!offlineDecider.onStatusFailed(daemonReachable, pictureSilenceMs)) {
+            Log.w(TAG, "status poll failed, not offline yet: " + e);
+            return;
+        }
         boolean wasReachable = daemonReachable;
         daemonReachable = false;
         daemonState     = STATE_DISCONNECTED;
@@ -332,6 +390,9 @@ public final class StatusPoller {
     private long nextPollDelayMs() {
         if (!daemonReachable) {
             return STATUS_POLL_OFFLINE_MS;
+        }
+        if (offlineDecider.isFailing()) {
+            return STATUS_POLL_FAILING_MS;
         }
         if (autoStartPending
                 || STATE_CONNECTING.equals(daemonState)

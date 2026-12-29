@@ -80,10 +80,9 @@ public final class MainDaemonRuntimeInputFactory {
             MainDaemonRuntimeCoordinator.UiTask updateHostHintTask,
             MainDaemonRuntimeCoordinator.UiTask updatePerfHudUnavailableTask,
             MainDaemonRuntimeCoordinator.UiTask refreshStatusTextTask,
-            MainDaemonRuntimeCoordinator.UiTask updatePreflightOverlayTask,
+            MainDaemonRuntimeCoordinator.UiTask refreshConnectionScreenTask,
             MainDaemonRuntimeCoordinator.UiStatusSink uiStatusSink,
-            MainDaemonRuntimeCoordinator.LineLogger lineLogger,
-            MainDaemonRuntimeCoordinator.UiMessageSink toastSink
+            MainDaemonRuntimeCoordinator.LineLogger lineLogger
     ) {
         MainDaemonRuntimeCoordinator.OfflineContext context =
                 new MainDaemonRuntimeCoordinator.OfflineContext();
@@ -97,10 +96,9 @@ public final class MainDaemonRuntimeInputFactory {
         context.setUpdateHostHintTask(updateHostHintTask);
         context.setUpdatePerfHudUnavailableTask(updatePerfHudUnavailableTask);
         context.setRefreshStatusTextTask(refreshStatusTextTask);
-        context.setUpdatePreflightOverlayTask(updatePreflightOverlayTask);
+        context.setRefreshConnectionScreenTask(refreshConnectionScreenTask);
         context.setUiStatusSink(uiStatusSink);
         context.setLineLogger(lineLogger);
-        context.setToastSink(toastSink);
         return context;
     }
 }

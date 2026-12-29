@@ -9,10 +9,12 @@ import com.wbeam.api.StatusListener;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.util.Locale;
 
 final class FramedPngLoop {
     private static final long BACKLOG_CHECK_INTERVAL_MS = 100L;
+    private static final String STATUS_SHOWING = "showing the picture";
 
     interface RuntimeState {
         boolean isRunning();
@@ -23,6 +25,7 @@ final class FramedPngLoop {
         long getSessionConnectId();
         long nextSampleSeq();
         void resetReconnectDelayMs();
+        void onFramePresented(long nowMs);
     }
 
     @SuppressWarnings("java:S107")
@@ -86,6 +89,11 @@ final class FramedPngLoop {
         PngSurfaceRenderer pngRenderer = new PngSurfaceRenderer(config.surface);
 
         while (config.runtimeState.isRunning()) {
+            try {
+                WbtpFrameIo.awaitByte(input);
+            } catch (SocketTimeoutException stillScreen) {
+                continue;
+            }
             WbtpProtocol.FrameHeader frameHeader = readFrameHeader(input, ctx.hdrBuf);
             if (frameHeader.resynced) {
                 ctx.resyncSuccessSec++;
@@ -201,7 +209,12 @@ final class FramedPngLoop {
         PngSurfaceRenderer.RenderResult renderResult = pngRenderer.render(ctx.payloadBuf, payloadLen);
         if (renderResult.rendered) {
             ctx.outFrames++;
-            ctx.lastPresentMs = SystemClock.elapsedRealtime();
+            ctx.failingSinceMs = 0L;
+            config.runtimeState.onFramePresented(SystemClock.elapsedRealtime());
+            if (!ctx.showing) {
+                ctx.showing = true;
+                config.statusListener.onStatus(config.stateStreaming, STATUS_SHOWING, 0);
+            }
             ctx.presentationMetrics.record(renderResult.presentedAtNs - renderResult.renderNs,
                     renderResult.presentedAtNs);
             ctx.expectedSeq = seqU32 + 1;
@@ -213,11 +226,16 @@ final class FramedPngLoop {
         ctx.decodeNsBuf[(ctx.decodeNsBufN++) & 127] = renderResult.decodeNs;
         ctx.inFrames++;
 
+        if (renderResult.rendered) {
+            return;
+        }
+        // Counted from the first frame that could not be shown, not from the last
+        // picture: a still screen sends nothing for as long as it is still.
         long nowMs = SystemClock.elapsedRealtime();
-        if (nowMs - ctx.lastPresentMs >= config.noPresentHardResetMs) {
-            Log.w(config.tag, "PNG absolute guard: reconnect after 5s with no present");
-            config.statusListener.onStatus(config.stateConnecting, "png stalled >5s: reconnecting", 0);
-            throw new IllegalStateException("PNG absolute guard: no frame presented for " + (nowMs - ctx.lastPresentMs) + "ms");
+        if (ctx.failingSinceMs == 0L) {
+            ctx.failingSinceMs = nowMs;
+        } else if (nowMs - ctx.failingSinceMs >= config.noPresentHardResetMs) {
+            throw new IllegalStateException("no PNG frame shown for " + (nowMs - ctx.failingSinceMs) + "ms");
         }
     }
 
@@ -228,13 +246,19 @@ final class FramedPngLoop {
         }
 
         config.runtimeState.addDroppedTotal(ctx.droppedSec);
-        config.runtimeState.resetReconnectDelayMs();
+        if (ctx.showing) {
+            config.runtimeState.resetReconnectDelayMs();
+        }
 
         int payloadEstimate = Math.max(8 * 1024, ctx.maxPayloadSeen + config.frameHeaderSize);
         int backlogBytes = Math.max(0, input.available());
         int backlogFramesEstimate = payloadEstimate > 0 ? (backlogBytes / payloadEstimate) : 0;
 
-        config.statusListener.onStatus(config.stateStreaming, "rendering live desktop [framed/png]", ctx.bytes);
+        config.statusListener.onStatus(
+                ctx.showing ? config.stateStreaming : config.stateConnecting,
+                ctx.showing ? STATUS_SHOWING : "receiving video, no picture yet",
+                ctx.bytes
+        );
         config.statusListener.onStats(
                 "fps in/out: " + ctx.inFrames + "/" + ctx.outFrames
                         + " | drops: " + config.runtimeState.getDroppedTotal()
@@ -294,7 +318,8 @@ final class FramedPngLoop {
         long resyncSuccessSec = 0L;
         long resyncFailSec = 0L;
         long lastLog = SystemClock.elapsedRealtime();
-        long lastPresentMs = SystemClock.elapsedRealtime();
+        long failingSinceMs = 0L;
+        boolean showing = false;
         long expectedSeq = -1L;
         long lastBacklogCheckMs = 0L;
         final int seqGapBudget;

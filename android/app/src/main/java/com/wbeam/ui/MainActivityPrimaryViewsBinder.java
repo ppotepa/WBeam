@@ -21,7 +21,6 @@ public final class MainActivityPrimaryViewsBinder {
         private final View perfHudPanel;
         private final View debugInfoPanel;
         private final FpsLossGraphView debugFpsGraphView;
-        private final View preflightOverlay;
         private final View debugControlsRow;
         private final View statusLed;
         private final View cursorOverlay;
@@ -43,7 +42,6 @@ public final class MainActivityPrimaryViewsBinder {
                 View perfHudPanel,
                 View debugInfoPanel,
                 FpsLossGraphView debugFpsGraphView,
-                View preflightOverlay,
                 View debugControlsRow,
                 View statusLed,
                 View cursorOverlay,
@@ -64,7 +62,6 @@ public final class MainActivityPrimaryViewsBinder {
             this.perfHudPanel = perfHudPanel;
             this.debugInfoPanel = debugInfoPanel;
             this.debugFpsGraphView = debugFpsGraphView;
-            this.preflightOverlay = preflightOverlay;
             this.debugControlsRow = debugControlsRow;
             this.statusLed = statusLed;
             this.cursorOverlay = cursorOverlay;
@@ -111,10 +108,6 @@ public final class MainActivityPrimaryViewsBinder {
 
         public FpsLossGraphView getDebugFpsGraphView() {
             return debugFpsGraphView;
-        }
-
-        public View getPreflightOverlay() {
-            return preflightOverlay;
         }
 
         public View getDebugControlsRow() {
@@ -172,7 +165,6 @@ public final class MainActivityPrimaryViewsBinder {
                 activity.findViewById(R.id.perfHudPanel),
                 activity.findViewById(R.id.debugInfoPanel),
                 activity.findViewById(R.id.debugFpsGraph),
-                activity.findViewById(R.id.preflightOverlay),
                 activity.findViewById(R.id.debugControlsRow),
                 activity.findViewById(R.id.statusLed),
                 activity.findViewById(R.id.cursorOverlay),

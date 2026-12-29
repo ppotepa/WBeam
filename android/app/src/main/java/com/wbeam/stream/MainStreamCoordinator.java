@@ -22,7 +22,6 @@ public final class MainStreamCoordinator {
     private final LiveViewPlaybackCoordinator.UiAction onStarted;
     private final LiveViewPlaybackCoordinator.UiAction onAfterStop;
     private final String stateError;
-    private final String stateStreaming;
     private final String stateIdle;
     private H264TcpPlayer player;
 
@@ -39,7 +38,6 @@ public final class MainStreamCoordinator {
             LiveViewPlaybackCoordinator.UiAction onStarted,
             LiveViewPlaybackCoordinator.UiAction onAfterStop,
             String stateError,
-            String stateStreaming,
             String stateIdle
     ) {
         this.tag = tag;
@@ -53,7 +51,6 @@ public final class MainStreamCoordinator {
         this.onStarted = onStarted;
         this.onAfterStop = onAfterStop;
         this.stateError = stateError;
-        this.stateStreaming = stateStreaming;
         this.stateIdle = stateIdle;
     }
 
@@ -65,6 +62,21 @@ public final class MainStreamCoordinator {
             return;
         }
         startLiveView(surface);
+    }
+
+    /**
+     * Allows another attempt after the player gave up on an unsupported codec.
+     * Call it for a new daemon run, which may use a different codec.
+     */
+    public void retryUnsupportedCodec() {
+        if (player != null && player.hasUnsupportedCodec()) {
+            stopPlaybackOnly();
+        }
+    }
+
+    /** Elapsed-realtime of the newest frame shown on this device, 0 when there is none. */
+    public long getLastPresentAtMs() {
+        return player == null ? 0L : player.getLastPresentAtMs();
     }
 
     public void startLiveView(Surface surface) {
@@ -80,8 +92,7 @@ public final class MainStreamCoordinator {
                 metricsSink,
                 uiThreadRunner,
                 onStarted,
-                stateError,
-                stateStreaming
+                stateError
         );
     }
 

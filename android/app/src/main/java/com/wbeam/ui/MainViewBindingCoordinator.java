@@ -1,29 +1,15 @@
 package com.wbeam.ui;
 
-import android.os.Handler;
 import android.view.SurfaceView;
-import android.view.View;
-import android.webkit.WebView;
-import android.widget.Button;
-import android.widget.SeekBar;
-import android.widget.Spinner;
-import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.wbeam.R;
 import com.wbeam.input.CursorOverlayController;
 import com.wbeam.input.ImmersiveModeController;
-import com.wbeam.startup.StartupOverlayController;
-import com.wbeam.startup.StartupOverlayViewRenderer;
-import com.wbeam.startup.StartupOverlayViewsBinder;
 
 @SuppressWarnings({"java:S1104", "java:S107"})
 public final class MainViewBindingCoordinator {
-    public interface TickListener {
-        void onTick(int tick);
-    }
-
     @SuppressWarnings("java:S1104")
     public static final class BoundViews {
         private MainActivityPrimaryViewsBinder.Views primaryViews;
@@ -31,8 +17,6 @@ public final class MainViewBindingCoordinator {
         private SurfaceView previewSurface;
         private ImmersiveModeController immersiveModeController;
         private SettingsPanelController settingsPanelController;
-        private TextView startupBuildVersionText;
-        private StartupOverlayController startupOverlayController;
         private CursorOverlayController cursorOverlayController;
 
         public MainActivityPrimaryViewsBinder.Views getPrimaryViews() {
@@ -75,22 +59,6 @@ public final class MainViewBindingCoordinator {
             this.settingsPanelController = settingsPanelController;
         }
 
-        public TextView getStartupBuildVersionText() {
-            return startupBuildVersionText;
-        }
-
-        public void setStartupBuildVersionText(TextView startupBuildVersionText) {
-            this.startupBuildVersionText = startupBuildVersionText;
-        }
-
-        public StartupOverlayController getStartupOverlayController() {
-            return startupOverlayController;
-        }
-
-        public void setStartupOverlayController(StartupOverlayController startupOverlayController) {
-            this.startupOverlayController = startupOverlayController;
-        }
-
         public CursorOverlayController getCursorOverlayController() {
             return cursorOverlayController;
         }
@@ -103,12 +71,7 @@ public final class MainViewBindingCoordinator {
     private MainViewBindingCoordinator() {
     }
 
-    public static BoundViews bind(
-            AppCompatActivity activity,
-            Handler uiHandler,
-            StartupOverlayViewRenderer.Views startupOverlayViews,
-            TickListener tickListener
-        ) {
+    public static BoundViews bind(AppCompatActivity activity) {
         BoundViews out = new BoundViews();
         out.setPrimaryViews(MainActivityPrimaryViewsBinder.bind(activity));
         out.setControlViews(MainActivityControlViewsBinder.bind(activity));
@@ -117,11 +80,6 @@ public final class MainViewBindingCoordinator {
                 new ImmersiveModeController(activity, out.getPrimaryViews().getRootLayout())
         );
         out.setSettingsPanelController(new SettingsPanelController(out.getPrimaryViews().getSettingsPanel()));
-        out.setStartupBuildVersionText(StartupOverlayViewsBinder.bind(activity, startupOverlayViews));
-        out.setStartupOverlayController(
-                new StartupOverlayController(uiHandler, out.getPrimaryViews().getPreflightOverlay())
-        );
-        out.getStartupOverlayController().setTickListener(tickListener::onTick);
         out.setCursorOverlayController(new CursorOverlayController(
                 out.getPrimaryViews().getCursorOverlay(),
                 out.getControlViews().getCursorOverlayButton()

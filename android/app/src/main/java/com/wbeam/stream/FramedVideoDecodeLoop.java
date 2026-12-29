@@ -27,6 +27,7 @@ final class FramedVideoDecodeLoop {
     private static final String SEP_SEQ = " seq=";
     private static final String SEP_PAYLOAD = " payload=";
     private static final String SEP_QDECODE = " qDecode=";
+    private static final String STATUS_SHOWING = "showing the picture";
 
     interface RuntimeState {
         boolean isRunning();
@@ -38,6 +39,7 @@ final class FramedVideoDecodeLoop {
         long getSessionConnectId();
         long nextSampleSeq();
         void resetReconnectDelayMs();
+        void onFramePresented(long nowMs);
     }
 
     private final String tag;
@@ -60,12 +62,7 @@ final class FramedVideoDecodeLoop {
     private final int frameFlagKeyframe;
     private final int framePayloadInitialCap;
     private final int framePayloadHardCap;
-    private final long noPresentFlushMs;
-    private final long noPresentReconnectMs;
-    private final long noPresentHardResetMs;
-    private final int noPresentMinInFramesFlush;
-    private final int noPresentMinInFramesReconnect;
-    private final int noPresentMinInFramesHard;
+    private final NoPresentWatchdog watchdog;
     private final String stateConnecting;
     private final String stateStreaming;
 
@@ -96,12 +93,7 @@ final class FramedVideoDecodeLoop {
             int frameFlagKeyframe,
             int framePayloadInitialCap,
             int framePayloadHardCap,
-            long noPresentFlushMs,
-            long noPresentReconnectMs,
-            long noPresentHardResetMs,
-            int noPresentMinInFramesFlush,
-            int noPresentMinInFramesReconnect,
-            int noPresentMinInFramesHard,
+            NoPresentWatchdog watchdog,
             String stateConnecting,
             String stateStreaming
     ) {
@@ -125,12 +117,7 @@ final class FramedVideoDecodeLoop {
         this.frameFlagKeyframe = frameFlagKeyframe;
         this.framePayloadInitialCap = framePayloadInitialCap;
         this.framePayloadHardCap = framePayloadHardCap;
-        this.noPresentFlushMs = noPresentFlushMs;
-        this.noPresentReconnectMs = noPresentReconnectMs;
-        this.noPresentHardResetMs = noPresentHardResetMs;
-        this.noPresentMinInFramesFlush = noPresentMinInFramesFlush;
-        this.noPresentMinInFramesReconnect = noPresentMinInFramesReconnect;
-        this.noPresentMinInFramesHard = noPresentMinInFramesHard;
+        this.watchdog = watchdog;
         this.stateConnecting = stateConnecting;
         this.stateStreaming = stateStreaming;
     }
@@ -167,11 +154,9 @@ final class FramedVideoDecodeLoop {
         int decodeNsBufN = 0;
         long lastLog = SystemClock.elapsedRealtime();
         long lastPresentMs = SystemClock.elapsedRealtime();
-        long totalInSincePresent = 0L;
         long lastDecodeProgressMs = SystemClock.elapsedRealtime();
         long expectedSeq = -1L;
         StreamTimestampMapper timestampMapper = new StreamTimestampMapper();
-        boolean flushIssued = false;
         boolean waitForKeyframe = false;
         // Number of next rendered frames that must not use drop-late policy
         // after an idle->active transition. This protects the first typed
@@ -182,13 +167,9 @@ final class FramedVideoDecodeLoop {
         int pendingDecodeQueue = 0;
         long lastDrainAttemptMs = 0L;
 
-        // ── Adaptive C5 watchdog thresholds ──────────────────────────────────
-        // Start from the static values; after enough frames are decoded, scale
-        // by observed P90 decode time so that slow devices (ARM v7, low-end SoCs)
-        // do not trigger false flush/reconnect cycles during normal decode.
-        long adaptiveFlushMs     = noPresentFlushMs;
-        long adaptiveReconnectMs = noPresentReconnectMs;
-        long adaptiveHardMs      = noPresentHardResetMs;
+        // After enough frames are decoded, the watchdog is scaled by the observed
+        // P90 decode time so that slow devices (ARM v7, low-end SoCs) do not
+        // trigger false flush/reconnect cycles during normal decode.
         // Update every 64 queued frames to amortise the percentile cost.
         long nextAdaptiveUpdateAt = 64L;
         final long frameBudgetMs = Math.max(1L, frameUs / 1_000L);
@@ -225,11 +206,8 @@ final class FramedVideoDecodeLoop {
         final int seqGapBudget = StreamBufferMath.computeSeqGapBudget(frameUs, isUltraMode);
         final boolean dropLateOutput = isUltraMode;
 
-        if (isHevc && !DecoderSupport.codecSupported(videoMime)) {
-            throw new IOException(
-                    "HEVC (video/hevc) decoder not available on this device "
-                            + "(API " + Build.VERSION.SDK_INT + "). "
-                            + "Configure the host to use H.264 (encoder=h264).");
+        if (!DecoderSupport.codecSupported(videoMime)) {
+            throw new UnsupportedCodecException(isHevc ? "H.265" : "H.264");
         }
 
         final boolean legacyAvcBootstrap = !isHevc
@@ -241,10 +219,10 @@ final class FramedVideoDecodeLoop {
         if (!legacyAvcBootstrap) {
             try {
                 codec = MediaCodec.createDecoderByType(videoMime);
+                codecRef[0] = codec; // released by the caller, also when the setup below fails
                 MediaFormat fmt = MediaFormat.createVideoFormat(videoMime, decodeWidth, decodeHeight);
                 codec.configure(fmt, surface, null, 0);
                 codec.start();
-                codecRef[0] = codec;
             } catch (Exception e) {
                 throw new IOException("decoder init failed for " + videoMime, e);
             }
@@ -259,17 +237,30 @@ final class FramedVideoDecodeLoop {
         }
 
         while (runtimeState.isRunning()) {
-            WbtpProtocol.FrameHeader frameHeader;
+            long checkMs = SystemClock.elapsedRealtime();
+            NoPresentWatchdog.Step stallStep = watchdog.check(checkMs);
+            if (stallStep == NoPresentWatchdog.Step.RECONNECT) {
+                throw new IOException("no picture for " + watchdog.waitedMs(checkMs)
+                        + "ms after a frame arrived (" + watchdog.queuedFrames() + " queued)");
+            }
+            if (stallStep == NoPresentWatchdog.Step.FLUSH) {
+                Log.w(tag, "no picture for " + watchdog.waitedMs(checkMs) + "ms, "
+                        + watchdog.queuedFrames() + " frames queued: flushing decoder");
+                try {
+                    codec.flush();
+                } catch (Exception flushErr) {
+                    throw new IOException("decoder flush failed", flushErr);
+                }
+                watchdog.onFlushed(checkMs);
+                pendingDecodeQueue = 0;
+                waitForKeyframe = true;
+                flushCountSec++;
+                statusListener.onStatus(stateConnecting, "decoder stalled: flushing", 0);
+            }
+
             try {
                 streamSocket.setSoTimeout(HEADER_READ_TIMEOUT_MS);
-                frameHeader = WbtpProtocol.readFrameHeader(
-                        input,
-                        hdrBuf,
-                        frameHeaderSize,
-                        frameMagic,
-                        frameResyncScanLimit,
-                        frameFlagKeyframe
-                );
+                WbtpFrameIo.awaitByte(input);
             } catch (SocketTimeoutException timeout) {
                 long nowAfterDrain = SystemClock.elapsedRealtime();
                 if (codec != null) {
@@ -300,8 +291,7 @@ final class FramedVideoDecodeLoop {
                     if (drainStats.renderedCount > 0) {
                         outFrames += drainStats.renderedCount;
                         lastPresentMs = nowAfterDrain;
-                        totalInSincePresent = 0;
-                        flushIssued = false;
+                        onFramePresented(nowAfterDrain);
                         wakeBurstProtectRenders = Math.max(0, wakeBurstProtectRenders - drainStats.renderedCount);
                     }
                     tooLateSec += drainStats.droppedLateCount;
@@ -309,6 +299,14 @@ final class FramedVideoDecodeLoop {
                 continue;
             }
             streamSocket.setSoTimeout(PAYLOAD_READ_TIMEOUT_MS);
+            WbtpProtocol.FrameHeader frameHeader = WbtpProtocol.readFrameHeader(
+                    input,
+                    hdrBuf,
+                    frameHeaderSize,
+                    frameMagic,
+                    frameResyncScanLimit,
+                    frameFlagKeyframe
+            );
             if (frameHeader.resynced) {
                 resyncSuccessSec++;
             }
@@ -369,8 +367,7 @@ final class FramedVideoDecodeLoop {
                 if (drainStats.renderedCount > 0) {
                     outFrames += drainStats.renderedCount;
                     lastPresentMs = nowAfterDrain;
-                    totalInSincePresent = 0;
-                    flushIssued = false;
+                    onFramePresented(nowAfterDrain);
                     wakeBurstProtectRenders = Math.max(0, wakeBurstProtectRenders - drainStats.renderedCount);
                 }
                 tooLateSec += drainStats.droppedLateCount;
@@ -395,7 +392,7 @@ final class FramedVideoDecodeLoop {
                         long dn = SystemClock.elapsedRealtimeNanos() - t0;
                         decodeNsBuf[(decodeNsBufN++) & 127] = dn;
                         inFrames++;
-                        totalInSincePresent++;
+                        watchdog.onFrameQueued(SystemClock.elapsedRealtime());
                         if (pendingDecodeQueue == 0) {
                             long idleGapMs = Math.max(0L, nowAfterDrain - lastPresentMs);
                             if (idleGapMs >= wakeBurstIdleThresholdMs) {
@@ -465,6 +462,7 @@ final class FramedVideoDecodeLoop {
                             throw new IOException("legacy AVC bootstrap failed", e);
                         }
                     } else {
+                        watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
                         droppedSec++;
                         expectedSeq = seqU32 + 1;
                     }
@@ -500,7 +498,7 @@ final class FramedVideoDecodeLoop {
                             long dn = SystemClock.elapsedRealtimeNanos() - t0;
                             decodeNsBuf[(decodeNsBufN++) & 127] = dn;
                             inFrames++;
-                            totalInSincePresent++;
+                            watchdog.onFrameQueued(SystemClock.elapsedRealtime());
                             if (pendingDecodeQueue == 0) {
                                 long idleGapMs = Math.max(0L, nowAfterDrain - lastPresentMs);
                                 if (idleGapMs >= wakeBurstIdleThresholdMs) {
@@ -519,6 +517,9 @@ final class FramedVideoDecodeLoop {
                         }
                     } else {
                         droppedSec++;
+                        if (waitForKeyframe) {
+                            watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
+                        }
                         if (waitForKeyframe && !isRecovery) {
                             waitGateDropsSec++;
                             if ((waitGateDropsSec & 31) == 1) {
@@ -534,68 +535,27 @@ final class FramedVideoDecodeLoop {
             }
 
             long nowMs = SystemClock.elapsedRealtime();
-            long noPresentMs = nowMs - lastPresentMs;
 
-            // Update adaptive thresholds every 64 queued frames.
+            // Update the scale every 64 queued frames.
             if (inFrames >= nextAdaptiveUpdateAt && decodeNsBufN > 8) {
                 nextAdaptiveUpdateAt = inFrames + 64L;
                 double p90Ms = StreamBufferMath.percentileMs(
                         decodeNsBuf, Math.min(decodeNsBufN, 128), 0.90, decodeNsScratch);
-                if (p90Ms > frameBudgetMs * 1.5) {
-                    // Decoder is slower than 1.5× frame-budget at P90 — scale
-                    // thresholds proportionally (capped at 3× to prevent runaway).
-                    double ratio = Math.min(3.0, p90Ms / Math.max(1.0, frameBudgetMs));
-                    adaptiveFlushMs     = (long) (noPresentFlushMs     * ratio);
-                    adaptiveReconnectMs = (long) (noPresentReconnectMs * ratio);
-                    adaptiveHardMs      = (long) (noPresentHardResetMs * ratio);
-                } else {
-                    adaptiveFlushMs     = noPresentFlushMs;
-                    adaptiveReconnectMs = noPresentReconnectMs;
-                    adaptiveHardMs      = noPresentHardResetMs;
-                }
-            }
-
-            if (!flushIssued
-                    && totalInSincePresent >= noPresentMinInFramesFlush
-                    && noPresentMs >= adaptiveFlushMs) {
-                try {
-                    codec.flush();
-                    pendingDecodeQueue = 0;
-                    flushIssued = true;
-                    waitForKeyframe = true;
-                    flushCountSec++;
-                    Log.w(tag, "C5 ladder L1: codec.flush() due to no-present");
-                    statusListener.onStatus(stateConnecting, "decoder stalled: flushing codec", 0);
-                } catch (Exception flushErr) {
-                    throw new IOException("C5: codec.flush failed", flushErr);
-                }
-            }
-            if (totalInSincePresent >= noPresentMinInFramesReconnect
-                    && noPresentMs >= adaptiveReconnectMs) {
-                Log.w(tag, "C5 ladder L2: reconnect framed stream due to no-present");
-                statusListener.onStatus(stateConnecting, "decoder stalled: reconnecting stream", 0);
-                throw new IOException("C5: no frames presented for " + noPresentMs
-                        + "ms (" + totalInSincePresent + " decoded) – reconnect");
-            }
-            if (totalInSincePresent >= noPresentMinInFramesHard
-                    && noPresentMs >= adaptiveHardMs) {
-                Log.w(tag, "C5 ladder L3: hard reconnect watchdog");
-                statusListener.onStatus(stateConnecting, "decoder watchdog: hard reconnect", 0);
-                throw new IOException("C5: hard watchdog: "
-                        + totalInSincePresent + " frames decoded, 0 presented for "
-                        + noPresentMs + "ms – reconnect");
-            }
-            if (noPresentMs >= adaptiveHardMs) {
-                Log.w(tag, "C5 absolute guard: reconnect after " + adaptiveHardMs + "ms with no present");
-                statusListener.onStatus(stateConnecting, "decoder stalled: reconnecting", 0);
-                throw new IOException("C5 absolute guard: no frame presented for " + noPresentMs + "ms");
+                // Capped at 3x to prevent runaway.
+                watchdog.setScale(p90Ms > frameBudgetMs * 1.5
+                        ? Math.min(3.0, p90Ms / Math.max(1.0, frameBudgetMs))
+                        : 1.0);
             }
 
             if (nowMs - lastLog >= 1000) {
                 runtimeState.addDroppedTotal(droppedSec);
                 runtimeState.addTooLateTotal(tooLateSec);
-                runtimeState.resetReconnectDelayMs();
-                statusListener.onStatus(stateStreaming, "rendering live desktop [framed]", bytes);
+                if (watchdog.isShowing()) {
+                    runtimeState.resetReconnectDelayMs();
+                    statusListener.onStatus(stateStreaming, STATUS_SHOWING, bytes);
+                } else {
+                    statusListener.onStatus(stateConnecting, "receiving video, no picture yet", bytes);
+                }
                 statusListener.onStats(
                         "fps in/out: " + inFrames + "/" + outFrames
                                 + " | drops: " + runtimeState.getDroppedTotal()
@@ -634,7 +594,7 @@ final class FramedVideoDecodeLoop {
                             drainStats.renderedCount > 0 ? 1 : 0,
                             decodeMsP95, renderMsP95,
                             maxPayloadSeen, payloadGrowEvents, flushCountSec, recoveryUnlockSec, waitGateDropsSec, wakeBurstProtectRenders,
-                            resyncSuccessSec, totalInSincePresent, runtimeState.getReconnects()));
+                            resyncSuccessSec, watchdog.queuedFrames(), runtimeState.getReconnects()));
                 }
                 bytes = 0;
                 inFrames = 0;
@@ -649,6 +609,13 @@ final class FramedVideoDecodeLoop {
                 drainStats.presentationMetrics.clearWindow();
                 lastLog = nowMs;
             }
+        }
+    }
+
+    private void onFramePresented(long nowMs) {
+        runtimeState.onFramePresented(nowMs);
+        if (watchdog.onFramePresented()) {
+            statusListener.onStatus(stateStreaming, STATUS_SHOWING, 0);
         }
     }
 }

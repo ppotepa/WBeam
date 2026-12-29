@@ -1,6 +1,5 @@
 package com.wbeam.ui;
 
-import android.os.SystemClock;
 import android.util.Log;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -11,10 +10,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.wbeam.BuildConfig;
 import com.wbeam.R;
 import com.wbeam.api.HostApiClient;
+import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.startup.StartupBuildVersionPresenter;
-import com.wbeam.startup.StartupOverlayController;
-import com.wbeam.startup.StartupOverlayControllerGuard;
 import com.wbeam.stream.DecoderCapabilityInspector;
 import com.wbeam.ui.state.MainUiState;
 
@@ -150,35 +148,31 @@ public final class MainInitializationCoordinator {
         config.setupSurfaceCallbacksTask.run();
         config.setupButtonsTask.run();
         config.loadSavedSettingsTask.run();
+        SessionIdentity session = HostApiClient.getSessionIdentity();
         boolean hwAvcDecodeAvailable = DecoderCapabilityInspector.hasHardwareAvcDecoder(config.logTag);
         Log.i(
                 config.logTag,
                 "startup transport api_impl=" + BuildConfig.WBEAM_API_IMPL
                         + " api=" + HostApiClient.API_BASE
-                        + " stream=tcp://" + BuildConfig.WBEAM_STREAM_HOST + ":" + BuildConfig.WBEAM_STREAM_PORT
+                        + " stream_host=" + BuildConfig.WBEAM_STREAM_HOST
+                        + " session=" + session.getSerial() + ":" + session.getStreamPort()
         );
         return hwAvcDecodeAvailable;
     }
 
     public static final class StartupStateConfig {
         private MainUiState uiState;
-        private StartupOverlayController startupOverlayController;
         private UiStateRefreshTask refreshSettingsUiTask;
         private UiTask setDebugControlsHiddenTask;
         private UiTask applyBuildVariantUiTask;
         private UiTask setDefaultStatsLineTask;
         private UiTask updatePerfHudUnavailableTask;
-        private UiTask updatePreflightOverlayTask;
+        private UiTask refreshConnectionScreenTask;
         private UiTask setIdleWaitingStatusTask;
         private StatusPoller statusPoller;
 
         public StartupStateConfig setUiState(MainUiState uiState) {
             this.uiState = uiState;
-            return this;
-        }
-
-        public StartupStateConfig setStartupOverlayController(StartupOverlayController startupOverlayController) {
-            this.startupOverlayController = startupOverlayController;
             return this;
         }
 
@@ -207,8 +201,8 @@ public final class MainInitializationCoordinator {
             return this;
         }
 
-        public StartupStateConfig setUpdatePreflightOverlayTask(UiTask updatePreflightOverlayTask) {
-            this.updatePreflightOverlayTask = updatePreflightOverlayTask;
+        public StartupStateConfig setRefreshConnectionScreenTask(UiTask refreshConnectionScreenTask) {
+            this.refreshConnectionScreenTask = refreshConnectionScreenTask;
             return this;
         }
 
@@ -229,11 +223,8 @@ public final class MainInitializationCoordinator {
         config.applyBuildVariantUiTask.run();
         config.setDefaultStatsLineTask.run();
         config.updatePerfHudUnavailableTask.run();
-        config.uiState.startupBeganAtMs = SystemClock.elapsedRealtime();
         config.uiState.handshakeResolved = false;
-        config.uiState.startupDismissed = false;
-        StartupOverlayControllerGuard.startPulse(config.startupOverlayController);
-        config.updatePreflightOverlayTask.run();
+        config.refreshConnectionScreenTask.run();
         config.setIdleWaitingStatusTask.run();
         config.statusPoller.start();
     }

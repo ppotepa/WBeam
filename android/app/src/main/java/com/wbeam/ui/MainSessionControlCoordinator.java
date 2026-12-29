@@ -4,7 +4,7 @@ import android.content.Context;
 import android.widget.Toast;
 
 import com.wbeam.BuildConfig;
-import com.wbeam.api.HostApiClient;
+import com.wbeam.R;
 
 @SuppressWarnings("java:S107")
 public final class MainSessionControlCoordinator {
@@ -75,7 +75,6 @@ public final class MainSessionControlCoordinator {
                 input.prefix,
                 input.userAction,
                 input.error,
-                HostApiClient.API_BASE,
                 input.statusSink::onStatus,
                 line -> logger.onLine("E", line)
         );
@@ -103,7 +102,12 @@ public final class MainSessionControlCoordinator {
             );
             input.statusSink.onStatus("error", msg, 0);
             input.lineLogger.onLine("E", msg);
-            Toast.makeText(input.context, msg, Toast.LENGTH_LONG).show();
+            Toast.makeText(
+                    input.context,
+                    input.context.getString(
+                            R.string.screen_versions_text, input.context.getString(R.string.app_name)),
+                    Toast.LENGTH_LONG
+            ).show();
             return;
         }
         input.startRequester.request(input.userAction, input.ensureViewer);

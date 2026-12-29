@@ -36,8 +36,6 @@ public final class HostApiClient {
 
     private static final String HOST = resolveHost();
     private static final int CONTROL_PORT = BuildConfig.WBEAM_CONTROL_PORT;
-    private static final int STREAM_PORT = BuildConfig.WBEAM_STREAM_PORT;
-    private static final String TARGET_SERIAL = resolveTargetSerial();
     public static final String API_BASE = "http://" + HOST + ":" + CONTROL_PORT;
 
     private static final String POST_METHOD = "POST";
@@ -54,9 +52,10 @@ public final class HostApiClient {
     private static final String STATE_STARTING = "STARTING";
     private static final String STATE_IDLE = "IDLE";
     private static final long BITS_PER_BYTE = 8L;
-    private static final String STATUS_SESSION_PATH = appendSessionQuery(STATUS_PATH);
-    private static final String HEALTH_SESSION_PATH = appendSessionQuery(HEALTH_PATH);
-    private static final String METRICS_SESSION_PATH = appendSessionQuery(METRICS_PATH);
+
+    /** Session every request is made for; replaced when the desktop launches the app for another one. */
+    private static volatile SessionIdentity sessionIdentity = SessionIdentity.builtIn(
+            BuildConfig.WBEAM_ANDROID_SERIAL, BuildConfig.WBEAM_STREAM_PORT);
 
     public  static final int  API_RETRY_ATTEMPTS      = 2;
     public  static final long API_RETRY_BASE_DELAY_MS = 300L;
@@ -91,9 +90,6 @@ public final class HostApiClient {
             .connectionPool(HTTP_PROBE_POOL)
             .retryOnConnectionFailure(false)
             .build();
-    private static final Request STATUS_GET_REQUEST = buildGetRequest(STATUS_SESSION_PATH);
-    private static final Request HEALTH_GET_REQUEST = buildGetRequest(HEALTH_SESSION_PATH);
-    private static final Request METRICS_GET_REQUEST = buildGetRequest(METRICS_SESSION_PATH);
 
     // Singleton — no instances needed.
     private HostApiClient() {}
@@ -115,24 +111,19 @@ public final class HostApiClient {
         return BuildConfig.WBEAM_HOST;
     }
 
-    private static String resolveTargetSerial() {
-        String configured = BuildConfig.WBEAM_ANDROID_SERIAL;
-        if (configured == null) {
-            return "";
-        }
-        String trimmed = configured.trim();
-        return trimmed.isEmpty() ? "" : trimmed;
+    public static SessionIdentity getSessionIdentity() {
+        return sessionIdentity;
+    }
+
+    /** Returns true when the app now talks to a different session than before. */
+    public static boolean setSessionIdentity(SessionIdentity next) {
+        boolean changed = !next.sameSession(sessionIdentity);
+        sessionIdentity = next;
+        return changed;
     }
 
     private static String appendSessionQuery(String path) {
-        String normalized = normalizePath(path);
-        StringBuilder sb = new StringBuilder(normalized);
-        String separator = normalized.contains("?") ? "&" : "?";
-        sb.append(separator).append("stream_port=").append(STREAM_PORT);
-        if (!TARGET_SERIAL.isEmpty()) {
-            sb.append("&serial=").append(TARGET_SERIAL);
-        }
-        return sb.toString();
+        return sessionIdentity.appendTo(normalizePath(path));
     }
 
     /**
@@ -148,12 +139,6 @@ public final class HostApiClient {
         if (API_IMPL_LOCAL) {
             return apiRequest(method, path, payload);
         }
-        if (payload == null && GET_METHOD.equalsIgnoreCase(method)) {
-            Request cachedGetRequest = resolveCachedGetRequest(path);
-            if (cachedGetRequest != null) {
-                return apiRequestWithRetry(cachedGetRequest, attempts);
-            }
-        }
         IOException lastIo = null;
         int effectiveAttempts = Math.max(1, attempts);
         for (int i = 0; i < effectiveAttempts; i++) {
@@ -168,8 +153,7 @@ public final class HostApiClient {
                     break;
                 }
                 long baseDelay = Math.min(5000L, API_RETRY_BASE_DELAY_MS * (1L << i));
-                long jitterBound = Math.max(1L, baseDelay / 4L + 1L);
-                long jitter = RANDOM.nextLong(jitterBound);
+                long jitter = (long) (RANDOM.nextDouble() * (baseDelay / 4L + 1L));
                 SystemClock.sleep(baseDelay + jitter);
             }
         }
@@ -198,8 +182,7 @@ public final class HostApiClient {
                     break;
                 }
                 long baseDelay = Math.min(5000L, API_RETRY_BASE_DELAY_MS * (1L << i));
-                long jitterBound = Math.max(1L, baseDelay / 4L + 1L);
-                long jitter = RANDOM.nextLong(jitterBound);
+                long jitter = (long) (RANDOM.nextDouble() * (baseDelay / 4L + 1L));
                 SystemClock.sleep(baseDelay + jitter);
             }
         }
@@ -209,19 +192,19 @@ public final class HostApiClient {
     public static JSONObject getStatusWithRetry(int attempts) throws IOException, JSONException {
         return API_IMPL_LOCAL
                 ? apiRequestWithRetry(GET_METHOD, STATUS_PATH, null, attempts)
-                : apiRequestWithRetry(STATUS_GET_REQUEST, attempts);
+                : apiRequestWithRetry(buildGetRequest(STATUS_PATH), attempts);
     }
 
     public static JSONObject getHealthWithRetry(int attempts) throws IOException, JSONException {
         return API_IMPL_LOCAL
                 ? apiRequestWithRetry(GET_METHOD, HEALTH_PATH, null, attempts)
-                : apiRequestWithRetry(HEALTH_GET_REQUEST, attempts);
+                : apiRequestWithRetry(buildGetRequest(HEALTH_PATH), attempts);
     }
 
     public static JSONObject getMetricsWithRetry(int attempts) throws IOException, JSONException {
         return API_IMPL_LOCAL
                 ? apiRequestWithRetry(GET_METHOD, METRICS_PATH, null, attempts)
-                : apiRequestWithRetry(METRICS_GET_REQUEST, attempts);
+                : apiRequestWithRetry(buildGetRequest(METRICS_PATH), attempts);
     }
 
     /**
@@ -325,26 +308,12 @@ public final class HostApiClient {
         return path.startsWith("/") ? path : ("/" + path);
     }
 
-    private static Request buildGetRequest(String sessionPath) {
+    private static Request buildGetRequest(String path) {
         return new Request.Builder()
-                .url(API_BASE + sessionPath)
+                .url(API_BASE + appendSessionQuery(path))
                 .header("Accept", "application/json")
                 .get()
                 .build();
-    }
-
-    private static Request resolveCachedGetRequest(String path) {
-        String normalized = normalizePath(path);
-        if (STATUS_PATH.equals(normalized)) {
-            return STATUS_GET_REQUEST;
-        }
-        if (HEALTH_PATH.equals(normalized)) {
-            return HEALTH_GET_REQUEST;
-        }
-        if (METRICS_PATH.equals(normalized)) {
-            return METRICS_GET_REQUEST;
-        }
-        return null;
     }
 
     private static synchronized JSONObject localApiRequest(

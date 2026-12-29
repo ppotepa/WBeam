@@ -109,8 +109,9 @@ final class MediaCodecBridge {
             int maxInputSize,
             Surface surface
     ) throws IOException {
+        MediaCodec codec = null;
         try {
-            MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
+            codec = MediaCodec.createDecoderByType("video/avc");
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", decodeWidth, decodeHeight);
             fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputSize);
             if (sps != null) {
@@ -123,6 +124,9 @@ final class MediaCodecBridge {
             codec.start();
             return codec;
         } catch (Exception e) {
+            if (codec != null) {
+                codec.release();
+            }
             throw new IOException("decoder init failed for legacy AVC", e);
         }
     }

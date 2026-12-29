@@ -28,12 +28,11 @@ public final class MainActivityLifecycleCleaner {
     @SuppressWarnings("java:S107")
     public static void cleanup(
             StatusPoller statusPoller,
-            Runnable stopPreflightPulse,
+            Runnable hideLiveBar,
             Handler uiHandler,
             Runnable simpleMenuAutoHideTask,
             Runnable debugInfoFadeTask,
             Runnable debugGraphSampleTask,
-            Runnable debugOverlayToggleTask,
             Runnable releaseVideoTest,
             Runnable stopLiveView,
             ExecutorService controlExecutor,
@@ -42,13 +41,12 @@ public final class MainActivityLifecycleCleaner {
     ) {
         // 1. Stop producers first so no new tasks are submitted.
         if (statusPoller != null) statusPoller.stop();
-        stopPreflightPulse.run();
 
         // 2. Cancel pending UI callbacks.
         uiHandler.removeCallbacks(simpleMenuAutoHideTask);
         uiHandler.removeCallbacks(debugInfoFadeTask);
         uiHandler.removeCallbacks(debugGraphSampleTask);
-        uiHandler.removeCallbacks(debugOverlayToggleTask);
+        hideLiveBar.run();
 
         // 3. Stop media — H264TcpPlayer.stop() joins the decode thread.
         releaseVideoTest.run();

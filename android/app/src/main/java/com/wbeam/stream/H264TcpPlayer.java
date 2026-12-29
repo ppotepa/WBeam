@@ -1,12 +1,12 @@
 package com.wbeam.stream;
 
 import android.media.MediaCodec;
-import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
 import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
 
 import java.io.IOException;
@@ -27,12 +27,13 @@ public final class H264TcpPlayer {
 
     // ── Network ───────────────────────────────────────────────────────────────
     private static final String HOST = resolveHost();
-    private static final int    PORT = BuildConfig.WBEAM_STREAM_PORT;
 
     // ── State strings ─────────────────────────────────────────────────────────
     private static final String STATE_CONNECTING = "connecting";
     private static final String STATE_STREAMING  = "streaming";
     private static final String STATE_ERROR      = "error";
+    /** Final state: the info text is the codec name and no further status follows. */
+    public  static final String STATE_UNSUPPORTED_CODEC = "unsupported-codec";
 
     // ── WBTP/1 framing constants ──────────────────────────────────────────────
     private static final int  FRAME_MAGIC             = 0x57425450; // "WBTP"
@@ -60,15 +61,14 @@ public final class H264TcpPlayer {
     private static final int  DECODE_QUEUE_MAX_FRAMES = 2;
     private static final int  RENDER_QUEUE_MAX_FRAMES = 2;
 
-    // ── Black-screen watchdog (C5 ladder) ─────────────────────────────────────
+    // ── Black-screen watchdog, see NoPresentWatchdog ──────────────────────────
     private static final long NO_PRESENT_FLUSH_MS      = 1_500L;
     private static final long NO_PRESENT_RECONNECT_MS  = 3_000L;
     private static final long NO_PRESENT_HARD_RESET_MS = 5_000L;
     private static final int  NO_PRESENT_MIN_IN_FRAMES_FLUSH      = 12;
-    private static final int  NO_PRESENT_MIN_IN_FRAMES_RECONNECT  = 24;
-    private static final int  NO_PRESENT_MIN_IN_FRAMES_HARD       = 30;
 
     // ── Instance fields ───────────────────────────────────────────────────────
+    private final int            port = HostApiClient.getSessionIdentity().streamSocketPort(isLoopback(HOST));
     private final Surface        surface;
     private final StatusListener statusListener;
     private final int            decodeWidth;
@@ -78,8 +78,10 @@ public final class H264TcpPlayer {
 
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
+    private volatile boolean unsupportedCodec;
+    private volatile long    lastPresentAtMs;
     private Thread           thread;
-    private Socket           socket;
+    private volatile Socket  socket;
     private long reconnects    = 0L;
     private long droppedTotal  = 0L;
     private long tooLateTotal  = 0L;
@@ -128,7 +130,7 @@ public final class H264TcpPlayer {
         running = true;
         Log.i(TAG, String.format(Locale.US,
                 "start stream endpoint=tcp://%s:%d decode=%dx%d frameUs=%d",
-                HOST, PORT, decodeWidth, decodeHeight, frameUs));
+                HOST, port, decodeWidth, decodeHeight, frameUs));
         thread = new Thread(this::runLoop, "wbeam-h264-player");
         thread.start();
     }
@@ -149,8 +151,22 @@ public final class H264TcpPlayer {
         }
     }
 
+    /** Started and not stopped; stays true after giving up on an unsupported codec. */
     public boolean isRunning() {
         return running;
+    }
+
+    public boolean hasUnsupportedCodec() {
+        return unsupportedCodec;
+    }
+
+    /** Elapsed-realtime of the newest frame shown on this device, 0 when there was none. */
+    public long getLastPresentAtMs() {
+        return lastPresentAtMs;
+    }
+
+    private static boolean isLoopback(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host);
     }
 
     // ── Main loop ─────────────────────────────────────────────────────────────
@@ -161,14 +177,15 @@ public final class H264TcpPlayer {
         StreamReconnectLoop.Config config = new StreamReconnectLoop.Config(
                 TAG,
                 HOST,
-                PORT,
+                port,
                 SOCKET_RECV_BUFFER_SIZE,
                 runtimeState,
                 statusListener,
                 this::framedDecodeLoop,
                 STATE_CONNECTING,
                 STATE_STREAMING,
-                STATE_ERROR
+                STATE_ERROR,
+                STATE_UNSUPPORTED_CODEC
         );
         new StreamReconnectLoop(config).run();
     }
@@ -245,12 +262,12 @@ public final class H264TcpPlayer {
                 FRAME_FLAG_KEYFRAME,
                 FRAME_PAYLOAD_INITIAL_CAP,
                 FRAME_PAYLOAD_HARD_CAP,
-                NO_PRESENT_FLUSH_MS,
-                NO_PRESENT_RECONNECT_MS,
-                NO_PRESENT_HARD_RESET_MS,
-                NO_PRESENT_MIN_IN_FRAMES_FLUSH,
-                NO_PRESENT_MIN_IN_FRAMES_RECONNECT,
-                NO_PRESENT_MIN_IN_FRAMES_HARD,
+                new NoPresentWatchdog(
+                        NO_PRESENT_FLUSH_MS,
+                        NO_PRESENT_RECONNECT_MS,
+                        NO_PRESENT_HARD_RESET_MS,
+                        NO_PRESENT_MIN_IN_FRAMES_FLUSH
+                ),
                 STATE_CONNECTING,
                 STATE_STREAMING
         ).run(input, socket, codecRef, helloFlags, streamSessionId, hdrBuf, payloadBuf);
@@ -370,6 +387,16 @@ public final class H264TcpPlayer {
         @Override
         public void resetReconnectDelayMs() {
             reconnectDelayMs = 800L;
+        }
+
+        @Override
+        public void onFramePresented(long nowMs) {
+            lastPresentAtMs = nowMs;
+        }
+
+        @Override
+        public void onUnsupportedCodec() {
+            unsupportedCodec = true;
         }
     }
 

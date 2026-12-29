@@ -3,11 +3,10 @@ package com.wbeam.ui;
 public final class HostOfflineFlowCoordinator {
     public interface Hooks {
         void applyDisconnectedDaemonState();
-        void updateOfflineUiState(boolean wasReachable);
+        void updateOfflineUiState();
         void refreshStatusText();
         void updateStatus(String state, String info, long bps);
         void appendLiveLogError(String line);
-        void showLongToast(String message);
     }
 
     private HostOfflineFlowCoordinator() {
@@ -21,7 +20,7 @@ public final class HostOfflineFlowCoordinator {
             Hooks hooks
     ) {
         hooks.applyDisconnectedDaemonState();
-        hooks.updateOfflineUiState(wasReachable);
+        hooks.updateOfflineUiState();
         if (!wasReachable) {
             hooks.refreshStatusText();
             return;
@@ -29,9 +28,5 @@ public final class HostOfflineFlowCoordinator {
         String shortError = ErrorTextUtil.shortError(e);
         hooks.updateStatus(errorState, "Host API offline: " + shortError, 0);
         hooks.appendLiveLogError("daemon poll failed: " + shortError + " | api=" + apiBase);
-        hooks.showLongToast(
-                "Host API unreachable (" + shortError
-                        + "). Check USB tethering/LAN and host IP: " + apiBase
-        );
     }
 }

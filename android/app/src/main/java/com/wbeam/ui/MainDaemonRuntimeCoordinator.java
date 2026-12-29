@@ -1,7 +1,5 @@
 package com.wbeam.ui;
 
-import android.os.SystemClock;
-
 import com.wbeam.startup.TransportProbeCoordinator;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
@@ -23,10 +21,6 @@ public final class MainDaemonRuntimeCoordinator {
 
     public interface LineLogger {
         void log(String level, String line);
-    }
-
-    public interface UiMessageSink {
-        void show(String message);
     }
 
     public interface UiStatusSink {
@@ -251,10 +245,9 @@ public final class MainDaemonRuntimeCoordinator {
         private UiTask updateHostHintTask;
         private UiTask updatePerfHudUnavailableTask;
         private UiTask refreshStatusTextTask;
-        private UiTask updatePreflightOverlayTask;
+        private UiTask refreshConnectionScreenTask;
         private UiStatusSink uiStatusSink;
         private LineLogger lineLogger;
-        private UiMessageSink toastSink;
 
         public MainDaemonState getDaemon() {
             return daemon;
@@ -336,12 +329,12 @@ public final class MainDaemonRuntimeCoordinator {
             this.refreshStatusTextTask = refreshStatusTextTask;
         }
 
-        public UiTask getUpdatePreflightOverlayTask() {
-            return updatePreflightOverlayTask;
+        public UiTask getRefreshConnectionScreenTask() {
+            return refreshConnectionScreenTask;
         }
 
-        public void setUpdatePreflightOverlayTask(UiTask updatePreflightOverlayTask) {
-            this.updatePreflightOverlayTask = updatePreflightOverlayTask;
+        public void setRefreshConnectionScreenTask(UiTask refreshConnectionScreenTask) {
+            this.refreshConnectionScreenTask = refreshConnectionScreenTask;
         }
 
         public UiStatusSink getUiStatusSink() {
@@ -358,14 +351,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setLineLogger(LineLogger lineLogger) {
             this.lineLogger = lineLogger;
-        }
-
-        public UiMessageSink getToastSink() {
-            return toastSink;
-        }
-
-        public void setToastSink(UiMessageSink toastSink) {
-            this.toastSink = toastSink;
         }
     }
 
@@ -459,28 +444,17 @@ public final class MainDaemonRuntimeCoordinator {
                             context.getUiState().handshakeResolved = false;
                             context.getTransportProbe().markWaitingForControlLink();
                         },
-                        reachableBeforeDrop -> {
+                        () -> {
                             context.getUpdateActionButtonsTask().run();
                             context.getUpdateHostHintTask().run();
                             context.getUpdatePerfHudUnavailableTask().run();
-                            resetStartupAfterDisconnect(context.getUiState(), reachableBeforeDrop);
-                            context.getUpdatePreflightOverlayTask().run();
+                            context.getRefreshConnectionScreenTask().run();
                         },
                         context.getRefreshStatusTextTask()::run,
                         context.getUiStatusSink()::onStatus,
-                        line -> context.getLineLogger().log("E", line),
-                        context.getToastSink()::show
+                        line -> context.getLineLogger().log("E", line)
                 )
         );
-    }
-
-    private static void resetStartupAfterDisconnect(MainUiState uiState, boolean wasReachable) {
-        uiState.preflightComplete = false;
-        uiState.startupDismissed = false;
-        if (wasReachable) {
-            uiState.startupBeganAtMs = SystemClock.elapsedRealtime();
-            uiState.controlRetryCount = 0;
-        }
     }
 
     private static boolean sameText(String left, String right) {

@@ -1,14 +1,13 @@
 package com.wbeam;
 
-import android.Manifest;
-import android.content.pm.PackageManager;
-import android.graphics.Color;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
-import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.View;
@@ -20,28 +19,29 @@ import android.widget.Toast;
 import android.webkit.WebView;
 
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import com.wbeam.api.HostApiClient;
+import com.wbeam.api.SessionIdentity;
 import com.wbeam.hud.HudOverlayDisplay;
 import com.wbeam.hud.MainHudState;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.api.StatusPollerCallbacksFactory;
 import com.wbeam.hud.HudDebugLogLimiter;
+import com.wbeam.hud.LiveStats;
 import com.wbeam.hud.MainHudCoordinator;
 import com.wbeam.hud.MainHudInputFactory;
 import com.wbeam.hud.MetricSeriesBuffer;
 import com.wbeam.hud.ResourceUsageTracker;
 import com.wbeam.input.CursorOverlayController;
 import com.wbeam.input.ImmersiveModeController;
-import com.wbeam.startup.MainStartupCoordinator;
-import com.wbeam.startup.MainStartupInputFactory;
-import com.wbeam.startup.StartupOverlayControllerGuard;
-import com.wbeam.startup.StartupOverlayController;
-import com.wbeam.startup.StartupOverlayViewRenderer;
-import com.wbeam.startup.StartupOverlayViewsBinder;
+import com.wbeam.startup.ConnectionScreen;
+import com.wbeam.startup.ConnectionScreenView;
+import com.wbeam.startup.HostError;
+import com.wbeam.startup.HostErrorTracker;
+import com.wbeam.startup.LocalVideoState;
+import com.wbeam.startup.TransportProbeCallbacksFactory;
 import com.wbeam.startup.TransportProbeCoordinator;
+import com.wbeam.startup.TransportProbeRuntimeCoordinator;
 import com.wbeam.stream.MainStreamCoordinator;
 import com.wbeam.stream.SessionUiBridge;
 import com.wbeam.stream.SessionUiBridgeFactory;
@@ -51,7 +51,7 @@ import com.wbeam.stream.VideoTestCallbacksFactory;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
 import com.wbeam.telemetry.ClientMetricsReporter;
-import com.wbeam.ui.ErrorTextUtil;
+import com.wbeam.ui.LiveBarController;
 import com.wbeam.ui.LiveLogBuffer;
 import com.wbeam.ui.LiveLogUiAppender;
 import com.wbeam.ui.MainDaemonRuntimeCoordinator;
@@ -92,6 +92,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String STATE_CONNECTING = "connecting";
     private static final String STATE_STREAMING = "streaming";
     private static final String STATE_ERROR = "error";
+    /** Placeholder of the daemon state for values it has not reported. */
+    private static final String UNKNOWN_VALUE = "-";
 
     private static final long HUD_ADB_LOG_INTERVAL_MS = 1000;
     private static final int TRANSPORT_QUEUE_MAX_FRAMES = 3;
@@ -120,12 +122,10 @@ public class MainActivity extends AppCompatActivity {
     private static final long DEBUG_INFO_ALPHA_RESET_MS = 1300L;
     private static final long DEBUG_FPS_SAMPLE_MS = 1000L;
     private static final int DEBUG_FPS_GRAPH_POINTS = 180;
-    private static final long DEBUG_OVERLAY_TOGGLE_HOLD_MS = 650L;
     private static final long PRESENT_FPS_STALE_GRACE_MS = 2500L;
     private static final long METRICS_STALE_GRACE_MS = 3000L;
     private static final int HUD_TEXT_COLOR_OFFLINE = 0xFFFCA5A5;
     private static final int HUD_TEXT_COLOR_LIVE = 0xB3EAF4FF;
-    private static final int STARTUP_VIDEO_TEST_HINT_COLOR = 0xFFFDE68A;
     // Denser chart history so adjacent samples are visually closer at 4 Hz.
     private static final int HUD_RESOURCE_SERIES_MAX = 120;
     private static final double FPS_LOW_ANCHOR = 10.0;
@@ -138,7 +138,6 @@ public class MainActivity extends AppCompatActivity {
     private View perfHudPanel;
     private View debugInfoPanel;
     private FpsLossGraphView debugFpsGraphView;
-    private View preflightOverlay;
     private View debugControlsRow;
     private View statusLed;
     private SurfaceView previewSurface;
@@ -149,9 +148,6 @@ public class MainActivity extends AppCompatActivity {
     private TextView perfHudText;
     private WebView perfHudWebView;
     private TextView debugInfoText;
-    // ── Startup overlay ────────────────────────────────────────────────────────
-    private final StartupOverlayViewRenderer.Views startupOverlayViews = new StartupOverlayViewRenderer.Views();
-    private TextView startupBuildVersionText;
     private TextView liveLogText;
     private TextView resValueText;
     private TextView fpsValueText;
@@ -193,8 +189,13 @@ public class MainActivity extends AppCompatActivity {
     private final MainUiState uiState = new MainUiState();
     private final MainDaemonState daemon = new MainDaemonState();
     private final MainHudState hudState = new MainHudState();
-    private final MainActivityInteractionPolicy.ToggleState debugToggleState =
-            new MainActivityInteractionPolicy.ToggleState();
+    private final LocalVideoState localVideo = new LocalVideoState();
+    private final LiveStats liveStats = new LiveStats();
+    private final HostErrorTracker hostErrorTracker = new HostErrorTracker();
+    /** See {@link HostErrorTracker#update}. */
+    private String hostError;
+    /** False until the computer has answered or failed to answer. */
+    private boolean hostPolled = false;
     private final HudDebugLogLimiter hudDebugLogLimiter = new HudDebugLogLimiter(HUD_ADB_LOG_INTERVAL_MS);
     private final MainStatusState statusState =
             new MainStatusState(STATE_IDLE, "tap Settings -> Start Live");
@@ -219,7 +220,8 @@ public class MainActivity extends AppCompatActivity {
     private VideoTestController videoTestController;
     private final TransportProbeCoordinator transportProbe = new TransportProbeCoordinator();
     private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
-    private StartupOverlayController startupOverlayController;
+    private ConnectionScreenView connectionScreenView;
+    private LiveBarController liveBar;
     private CursorOverlayController cursorOverlayController;
     private ImmersiveModeController immersiveModeController;
     private SettingsPanelController settingsPanelController;
@@ -245,24 +247,6 @@ public class MainActivity extends AppCompatActivity {
             uiHandler.postDelayed(this, DEBUG_FPS_SAMPLE_MS);
         }
     };
-    private final Runnable debugOverlayToggleTask = () -> {
-        if (!BuildConfig.DEBUG) {
-            return;
-        }
-        if (debugToggleState.isVolumeUpHeld()
-                && debugToggleState.isVolumeDownHeld()
-                && !debugToggleState.isDebugOverlayToggleArmed()) {
-            debugToggleState.setDebugOverlayToggleArmed(true);
-            boolean nextVisible = !uiState.debugOverlayVisible;
-            setDebugOverlayVisible(nextVisible);
-            Toast.makeText(
-                    this,
-                    nextVisible ? "Debug overlay ON" : "Debug overlay OFF",
-                    Toast.LENGTH_SHORT
-            ).show();
-        }
-    };
-
     // ══════════════════════════════════════════════════════════════════════════
     // Lifecycle
     // ══════════════════════════════════════════════════════════════════════════
@@ -270,12 +254,80 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // The saved session is newer than the intent, which stays that of the first launch.
+        if (!applySession(savedInstanceState)) {
+            applySession(extrasOf(getIntent()));
+        }
         setContentView(R.layout.activity_main);
 
         initializeUiBindings();
-        ensureNotificationPermissionIfNeeded();
         initializeControllers();
         initializeStartupState();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        SessionIdentity previous = HostApiClient.getSessionIdentity();
+        if (applySession(extrasOf(intent))
+                && !HostApiClient.getSessionIdentity().sameSession(previous)) {
+            forgetSession();
+        }
+        // onResume follows and polls at once.
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        SessionIdentity session = HostApiClient.getSessionIdentity();
+        if (session.isFromLaunch()) {
+            outState.putString(SessionIdentity.EXTRA_SERIAL, session.getSerial());
+            outState.putInt(SessionIdentity.EXTRA_STREAM_PORT, session.getStreamPort());
+        }
+    }
+
+    private static Bundle extrasOf(Intent intent) {
+        return intent == null ? null : intent.getExtras();
+    }
+
+    /**
+     * Uses the session named by the launch extras. Any app can send them, so an
+     * invalid pair is refused as a whole and the current session stays.
+     */
+    private static boolean applySession(Bundle extras) {
+        SessionIdentity session = null;
+        try {
+            if (extras == null || !extras.containsKey(SessionIdentity.EXTRA_SERIAL)) {
+                return false;
+            }
+            session = SessionIdentity.fromLaunch(
+                    extras.getString(SessionIdentity.EXTRA_SERIAL),
+                    extras.getInt(SessionIdentity.EXTRA_STREAM_PORT, 0)
+            );
+        } catch (RuntimeException e) {
+            Log.w(TAG, "unreadable launch extras: " + e.getClass().getSimpleName());
+        }
+        if (session == null) {
+            Log.w(TAG, "launch extras refused, keeping the current session");
+            return false;
+        }
+        HostApiClient.setSessionIdentity(session);
+        return true;
+    }
+
+    /** Drops everything known about the previous session after a switch to another one. */
+    private void forgetSession() {
+        stopLiveView();
+        statusPoller.resetSession();
+        localVideo.reset();
+        liveStats.reset();
+        hostErrorTracker.reset();
+        hostError = null;
+        hostPolled = false;
+        uiState.handshakeResolved = false;
+        daemon.applySnapshot(false, UNKNOWN_VALUE, "IDLE", "", 0L, 0L, UNKNOWN_VALUE, UNKNOWN_VALUE);
+        refreshUiAfterDaemonStateChange();
     }
 
     private void initializeUiBindings() {
@@ -298,21 +350,6 @@ public class MainActivity extends AppCompatActivity {
         );
     }
 
-    private void ensureNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return;
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                == PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-        ActivityCompat.requestPermissions(
-                this,
-                new String[]{Manifest.permission.POST_NOTIFICATIONS},
-                1001
-        );
-    }
-
     private void initializeControllers() {
         metricsReporter = new ClientMetricsReporter(telemetryExecutor, msg -> appendLiveLog("W", msg));
         videoTestController = createVideoTestController();
@@ -327,23 +364,33 @@ public class MainActivity extends AppCompatActivity {
                 previewSurface,
                 videoTestController,
                 this::effectiveStreamConfig,
-                this::updateStatus,
+                this::onPlayerStatus,
                 this::updateStatsLine,
-                metricsReporter::push,
+                this::onPlayerMetrics,
                 this::runOnUiThread,
                 this::hideSettingsPanel,
                 this::hideCursorOverlay,
                 STATE_ERROR,
-                STATE_STREAMING,
                 STATE_IDLE
         );
+    }
+
+    private void onPlayerStatus(String state, String info, long bps) {
+        localVideo.onPlayerStatus(state, info);
+        updateStatus(state, info, bps);
+        refreshConnectionScreen();
+    }
+
+    /** Called on the player thread. */
+    private void onPlayerMetrics(ClientMetricsSample sample) {
+        liveStats.onPlayerSample(sample.presentFps, sample.recvBps, SystemClock.elapsedRealtime());
+        metricsReporter.push(sample);
     }
 
     private void initializeStartupState() {
         MainInitializationCoordinator.initializeStartupState(
                 new MainInitializationCoordinator.StartupStateConfig()
                         .setUiState(uiState)
-                        .setStartupOverlayController(startupOverlayController)
                         .setRefreshSettingsUiTask(this::refreshSettingsUi)
                         .setSetDebugControlsHiddenTask(() -> setDebugControlsVisible(false))
                         .setApplyBuildVariantUiTask(this::applyBuildVariantUi)
@@ -351,7 +398,7 @@ public class MainActivity extends AppCompatActivity {
                                 () -> updateStatsLine(MainActivityStatusPresenter.DEFAULT_STATS_LINE)
                         )
                         .setUpdatePerfHudUnavailableTask(this::updatePerfHudUnavailable)
-                        .setUpdatePreflightOverlayTask(this::updatePreflightOverlay)
+                        .setRefreshConnectionScreenTask(this::refreshConnectionScreen)
                         .setSetIdleWaitingStatusTask(
                                 () -> updateStatus(STATE_IDLE, "waiting for desktop connect", 0)
                         )
@@ -377,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
                         msg -> appendLiveLog("I", msg),
                         msg -> appendLiveLog("W", msg),
                         msg -> appendLiveLog("E", msg),
-                        this::updatePreflightOverlay,
+                        this::refreshConnectionScreen,
                         visible -> {
                             uiState.liveLogVisible = visible;
                             if (liveLogText != null) {
@@ -412,6 +459,7 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler,
                 probeExecutor,
                 () -> uiState.debugOverlayVisible,
+                () -> streamCoordinator == null ? 0L : streamCoordinator.getLastPresentAtMs(),
                 StatusPollerCallbacksFactory.create(
                         (
                                 reachable,
@@ -467,11 +515,28 @@ public class MainActivity extends AppCompatActivity {
                     this::updatePerfHud
             );
         }
+        noteDaemonStatus(input.getState(), input.getRunId(), input.getLastError());
+        liveStats.onHostMetrics(input.getMetrics());
         MainDaemonRuntimeCoordinator.onStatusUpdate(input, daemonStatusContext);
+        refreshConnectionScreen();
+    }
+
+    /** Call before the daemon snapshot is replaced. */
+    private void noteDaemonStatus(String state, long runId, String lastError) {
+        hostPolled = true;
+        hostError = hostErrorTracker.update(state, lastError);
+        localVideo.onDaemonState(state, SystemClock.elapsedRealtime());
+        if (runId != daemon.runId && streamCoordinator != null) {
+            streamCoordinator.retryUnsupportedCodec();
+        }
     }
 
     private void handleDaemonOffline(boolean wasReachable, Exception e) {
         if (activityTornDown) return;
+        hostPolled = true;
+        hostErrorTracker.reset();
+        hostError = null;
+        localVideo.reset();
         MainDaemonRuntimeCoordinator.OfflineContext context =
                 MainDaemonRuntimeInputFactory.createOfflineContext(
                         daemon,
@@ -483,14 +548,9 @@ public class MainActivity extends AppCompatActivity {
                         this::updateHostHint,
                         this::updatePerfHudUnavailable,
                         this::refreshStatusText,
-                        this::updatePreflightOverlay,
+                        this::refreshConnectionScreen,
                         this::updateStatus,
-                        this::appendLiveLog,
-                        message -> Toast.makeText(
-                                MainActivity.this,
-                                message,
-                                Toast.LENGTH_LONG
-                        ).show()
+                        this::appendLiveLog
                 );
 
         MainDaemonRuntimeCoordinator.onOffline(wasReachable, e, context);
@@ -540,12 +600,11 @@ public class MainActivity extends AppCompatActivity {
         activityTornDown = true;
         MainActivityLifecycleCleaner.cleanup(
                 statusPoller,
-                () -> StartupOverlayControllerGuard.stopPulse(startupOverlayController),
+                liveBar::hide,
                 uiHandler,
                 simpleMenuAutoHideTask,
                 debugInfoFadeTask,
                 debugGraphSampleTask,
-                debugOverlayToggleTask,
                 videoTestController::release,
                 this::stopLiveView,
                 controlExecutor,
@@ -559,11 +618,10 @@ public class MainActivity extends AppCompatActivity {
         updateActionButtonsEnabled();
         updateHostHint();
         refreshStatusText();
-        updatePreflightOverlay();
+        refreshConnectionScreen();
     }
 
     private void notifyConnectedHost(String hostName) {
-        Toast.makeText(MainActivity.this, "Connected to " + hostName, Toast.LENGTH_SHORT).show();
         appendLiveLog("I", "connected to host " + hostName);
     }
 
@@ -580,61 +638,12 @@ public class MainActivity extends AppCompatActivity {
         super.onBackPressed();
     }
 
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        MainActivityInteractionPolicy.ToggleAction action =
-                MainActivityInteractionPolicy.handleDebugToggleKeyDown(
-                        debugToggleState,
-                        BuildConfig.DEBUG,
-                        keyCode,
-                        event.getRepeatCount()
-                );
-        if (action.isHandled()) {
-            if (action.isCancelScheduledToggle()) {
-                uiHandler.removeCallbacks(debugOverlayToggleTask);
-            }
-            if (action.isScheduleToggle()) {
-                uiHandler.postDelayed(debugOverlayToggleTask, DEBUG_OVERLAY_TOGGLE_HOLD_MS);
-            }
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
-    }
-
-    @Override
-    public boolean onKeyUp(int keyCode, KeyEvent event) {
-        MainActivityInteractionPolicy.ToggleAction action =
-                MainActivityInteractionPolicy.handleDebugToggleKeyUp(
-                        debugToggleState,
-                        BuildConfig.DEBUG,
-                        keyCode
-                );
-        if (action.isHandled()) {
-            if (action.isCancelScheduledToggle()) {
-                uiHandler.removeCallbacks(debugOverlayToggleTask);
-            }
-            if (action.isResetArmed()) {
-                debugToggleState.setDebugOverlayToggleArmed(false);
-            }
-            return true;
-        }
-        return super.onKeyUp(keyCode, event);
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     // View setup
     // ══════════════════════════════════════════════════════════════════════════
 
     private void bindViews() {
-        MainViewBindingCoordinator.BoundViews bound = MainViewBindingCoordinator.bind(
-                this,
-                uiHandler,
-                startupOverlayViews,
-                animTick -> {
-                    uiState.preflightAnimTick = animTick;
-                    updatePreflightOverlay();
-                }
-        );
+        MainViewBindingCoordinator.BoundViews bound = MainViewBindingCoordinator.bind(this);
         MainActivityPrimaryViewsBinder.Views primaryViews = bound.getPrimaryViews();
         topBar = primaryViews.getTopBar();
         quickActionRow = primaryViews.getQuickActionRow();
@@ -643,7 +652,6 @@ public class MainActivity extends AppCompatActivity {
         perfHudPanel = primaryViews.getPerfHudPanel();
         debugInfoPanel = primaryViews.getDebugInfoPanel();
         debugFpsGraphView = primaryViews.getDebugFpsGraphView();
-        preflightOverlay = primaryViews.getPreflightOverlay();
         debugControlsRow = primaryViews.getDebugControlsRow();
         statusLed = primaryViews.getStatusLed();
         statusText = primaryViews.getStatusText();
@@ -657,8 +665,18 @@ public class MainActivity extends AppCompatActivity {
 
         immersiveModeController = bound.getImmersiveModeController();
         settingsPanelController = bound.getSettingsPanelController();
-        startupBuildVersionText = bound.getStartupBuildVersionText();
-        startupOverlayController = bound.getStartupOverlayController();
+        connectionScreenView = new ConnectionScreenView(
+                this,
+                this::retryConnection,
+                () -> MainUiControlsCoordinator.showSettingsPanel(settingsPanelController)
+        );
+        liveBar = new LiveBarController(
+                findViewById(R.id.liveBar),
+                uiHandler,
+                this::liveBarText,
+                () -> sessionController.requestStop(true)
+        );
+        bindLiveViewTouch();
         MainActivityControlViewsBinder.Views controlViews = bound.getControlViews();
         liveLogText = controlViews.getLiveLogText();
         resValueText = controlViews.getResValueText();
@@ -698,6 +716,22 @@ public class MainActivity extends AppCompatActivity {
         hudInput = null;
     }
 
+    private void bindLiveViewTouch() {
+        previewSurface.setOnClickListener(v -> onPreviewTapped());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            previewSurface.setDefaultFocusHighlightEnabled(false);
+        }
+        // The debug HUD covers the picture; it has nothing to touch itself.
+        perfHudWebView.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                onPreviewTapped();
+            }
+            return true;
+        });
+        findViewById(R.id.startupBuildVersion).setOnLongClickListener(v -> toggleDebugOverlay());
+        findViewById(R.id.liveBarText).setOnLongClickListener(v -> toggleDebugOverlay());
+    }
+
     private void applyBuildVariantUi() {
         hideSettingsPanel();
         hideSimpleMenu();
@@ -733,21 +767,12 @@ public class MainActivity extends AppCompatActivity {
                 cursorOverlayController,
                 (nextSurface, ready) -> {
                     surface = nextSurface;
-                    uiState.surfaceReady = ready;
-                    updatePreflightOverlay();
                     updateStatus(STATE_IDLE, "surface ready", 0);
                 },
-                (nextSurface, ready) -> {
-                    surface = nextSurface;
-                    uiState.surfaceReady = ready;
-                    updatePreflightOverlay();
-                },
+                (nextSurface, ready) -> surface = nextSurface,
                 () -> {
                     stopLiveView();
                     surface = null;
-                    uiState.surfaceReady = false;
-                    uiState.preflightComplete = false;
-                    updatePreflightOverlay();
                     hideCursorOverlay();
                     updateStatus(STATE_IDLE, "surface destroyed", 0);
                 },
@@ -845,17 +870,6 @@ public class MainActivity extends AppCompatActivity {
         bindButton(R.id.qualityMedButton, () -> applySettingsPreset(SettingsPresets.QUALITY_MEDIUM));
         bindButton(R.id.qualityHighButton, () -> applySettingsPreset(SettingsPresets.QUALITY_HIGH));
         bindButton(R.id.advancedToggleButton, this::toggleAdvancedSettings);
-        // Preflight overlay remains interactive when the host is offline:
-        // Settings stays accessible and Retry triggers a fresh status check.
-        bindButton(R.id.preflightSettingsButton, () ->
-                MainUiControlsCoordinator.showSettingsPanel(settingsPanelController));
-        bindButton(R.id.preflightRetryButton, () -> {
-            if (statusPoller != null) statusPoller.start();
-            uiState.startupDismissed = false;
-            uiState.preflightComplete = false;
-            updatePreflightOverlay();
-            Toast.makeText(this, R.string.preflight_retry_requested, Toast.LENGTH_SHORT).show();
-        });
     }
 
     private void bindButton(int id, Runnable action) {
@@ -1016,12 +1030,16 @@ public class MainActivity extends AppCompatActivity {
                     if (status == null) {
                         return;
                     }
+                    String state = status.optString("state", "IDLE").toUpperCase(Locale.US);
+                    String lastError = status.optString("last_error", daemon.lastError);
+                    long runId = status.optLong("run_id", daemon.runId);
+                    noteDaemonStatus(state, runId, lastError);
                     daemon.applySnapshot(
                             true,
                             status.optString("host_name", daemon.hostName),
-                            status.optString("state", "IDLE").toUpperCase(Locale.US),
-                            status.optString("last_error", daemon.lastError),
-                            status.optLong("run_id", daemon.runId),
+                            state,
+                            lastError,
+                            runId,
                             status.optLong("uptime", daemon.uptimeSec),
                             daemon.service,
                             daemon.buildRevision
@@ -1044,6 +1062,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleApiFailure(String prefix, boolean userAction, Exception e) {
+        liveBar.hide();
         MainSessionControlCoordinator.handleApiFailure(
                 new MainSessionControlCoordinator.ApiFailureInput()
                         .setContext(this)
@@ -1372,54 +1391,90 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // UI - preflight overlay
+    // UI - connection screen and live bar
     // ══════════════════════════════════════════════════════════════════════════
 
-    private void updatePreflightOverlay() {
-        MainStartupCoordinator.Input input = MainStartupInputFactory.create(
-                preflightOverlay,
-                startupOverlayController,
-                startupOverlayViews,
-                videoTestController,
-                STARTUP_VIDEO_TEST_HINT_COLOR,
-                transportProbe,
-                probeExecutor,
-                uiHandler,
-                daemon.reachable,
+    private void refreshConnectionScreen() {
+        if (connectionScreenView == null) {
+            return;
+        }
+        long nowMs = SystemClock.elapsedRealtime();
+        ConnectionScreen.Input input = new ConnectionScreen.Input();
+        input.polled = hostPolled;
+        input.reachable = daemon.reachable;
+        input.versionsDiffer = isBuildMismatch();
+        input.daemonState = daemon.state;
+        input.hostError = hostError;
+        input.hostName = UNKNOWN_VALUE.equals(daemon.hostName) ? null : daemon.hostName;
+        input.video = localVideo;
+        input.nowMs = nowMs;
+        connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
+        if (!localVideo.isShowing()) {
+            liveBar.hide();
+        }
+    }
+
+    private String connectionDetails() {
+        SessionIdentity session = HostApiClient.getSessionIdentity();
+        String details = getString(
+                R.string.screen_details,
+                BuildConfig.WBEAM_BUILD_REV,
+                daemon.buildRevision,
                 daemon.hostName,
                 daemon.service,
-                daemon.buildRevision,
-                daemon.state,
-                daemon.lastError,
-                uiState.handshakeResolved,
-                BuildConfig.WBEAM_API_IMPL,
                 HostApiClient.API_BASE,
-                BuildConfig.WBEAM_API_HOST,
-                BuildConfig.WBEAM_STREAM_HOST,
-                BuildConfig.WBEAM_STREAM_PORT,
-                BuildConfig.WBEAM_BUILD_REV,
-                statusState.getUiInfo(),
-                hudState.latestPresentFps,
-                statusState.getStatsLine(),
-                ErrorTextUtil.compactDaemonErrorForUi(daemon.lastError),
-                uiState.preflightAnimTick,
-                uiState.startupBeganAtMs,
-                uiState.controlRetryCount,
-                uiState.startupDismissed,
-                uiState.preflightComplete,
-                this::isBuildMismatch,
-                this::effectiveDaemonStateUi,
-                this::updatePreflightOverlay,
-                line -> appendLiveLog("I", line),
-                line -> appendLiveLog("W", line)
+                session.getSerial().isEmpty() ? UNKNOWN_VALUE : session.getSerial(),
+                session.getStreamPort(),
+                daemon.state.toLowerCase(Locale.US),
+                statusState.getUiInfo()
         );
+        String lastMessage = HostError.readable(daemon.lastError);
+        return lastMessage == null || lastMessage.isEmpty()
+                ? details
+                : details + "\n" + getString(R.string.screen_details_error, lastMessage);
+    }
 
-        com.wbeam.startup.StartupOverlayStateSync.StateValues synced =
-                MainStartupCoordinator.updatePreflightOverlay(input);
-        uiState.startupBeganAtMs = synced.getStartupBeganAtMs();
-        uiState.controlRetryCount = synced.getControlRetryCount();
-        uiState.startupDismissed = synced.isStartupDismissed();
-        uiState.preflightComplete = synced.isPreflightComplete();
+    private String liveBarText() {
+        long nowMs = SystemClock.elapsedRealtime();
+        int fps = liveStats.fps(nowMs);
+        String line = getString(R.string.live_rate, fps, liveStats.mbps(nowMs));
+        if (liveStats.latencyMs() >= 0) {
+            line = getString(R.string.live_latency, line, liveStats.latencyMs());
+        }
+        if (fps < 2) {
+            line = getString(R.string.live_still, line);
+        }
+        String host = UNKNOWN_VALUE.equals(daemon.hostName)
+                ? getString(R.string.screen_unknown_host)
+                : daemon.hostName;
+        return getString(R.string.live_host, host) + "\n" + line;
+    }
+
+    private void onPreviewTapped() {
+        if (localVideo.isShowing()) {
+            liveBar.toggle();
+        }
+    }
+
+    private void retryConnection() {
+        hostPolled = false; // back to "Looking for the computer" until the poll answers
+        refreshConnectionScreen();
+        statusPoller.start();
+    }
+
+    /** Debug builds only; the volume keys keep their normal function. */
+    private boolean toggleDebugOverlay() {
+        if (!BuildConfig.DEBUG) {
+            return false;
+        }
+        boolean nextVisible = !uiState.debugOverlayVisible;
+        setDebugOverlayVisible(nextVisible);
+        Toast.makeText(
+                this,
+                nextVisible ? "Debug overlay ON" : "Debug overlay OFF",
+                Toast.LENGTH_SHORT
+        ).show();
+        return true;
     }
 
     private String effectiveDaemonStateUi() {
@@ -1432,7 +1487,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean requiresTransportProbeNow() {
-        return MainStartupCoordinator.requiresTransportProbeNow(
+        return TransportProbeRuntimeCoordinator.requiresProbe(
                 transportProbe,
                 daemon.reachable,
                 uiState.handshakeResolved,
@@ -1442,14 +1497,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void maybeStartTransportProbeNow(boolean requiresProbe) {
-        MainStartupCoordinator.maybeStartTransportProbeNow(
+        TransportProbeRuntimeCoordinator.maybeStartProbe(
                 transportProbe,
                 requiresProbe,
                 probeExecutor,
                 uiHandler,
-                line -> appendLiveLog("I", line),
-                line -> appendLiveLog("W", line),
-                this::updatePreflightOverlay
+                TransportProbeCallbacksFactory.create(
+                        line -> appendLiveLog("I", line),
+                        line -> appendLiveLog("W", line),
+                        this::refreshConnectionScreen
+                )
         );
     }
 
