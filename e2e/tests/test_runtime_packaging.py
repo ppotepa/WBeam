@@ -293,6 +293,9 @@ class RuntimePackagingTests(unittest.TestCase):
                 self.assertIn(f"Version: 0.1.3~rc.2+{target}\n", control)
                 self.assertIn("libevdi0" if target == "bookworm" else "libevdi1", control)
                 self.assertIn("gstreamer1.0-plugins-ugly", control)
+                depends = next(line for line in control.splitlines() if line.startswith("Depends:"))
+                for package in ("gstreamer1.0-plugins-bad", "gstreamer1.0-pipewire", "pkexec"):
+                    self.assertIn(f" {package}", depends)
 
     def test_rpm_rejects_broken_evdi_runtime_abi(self):
         for override in ({"WBEAM_TEST_ACTUAL_SONAME": "libevdi.so.1"},
@@ -308,6 +311,8 @@ class RuntimePackagingTests(unittest.TestCase):
         self.assert_package(package)
         self.assertIn("Requires:       gstreamer1-plugin-openh264", (self.capture / "wbeam.spec").read_text())
         spec = (self.capture / "wbeam.spec").read_text()
+        for requirement in ("gstreamer1-plugins-bad-free", "pipewire-gstreamer", "polkit"):
+            self.assertIn(f"Requires:       {requirement}\n", spec)
         manifest = spec.split("\n%files\n", 1)[1].split("\n%changelog", 1)[0].splitlines()
         owned = [line.strip() for line in manifest if line.strip() and not line.startswith("#")]
         self.assertTrue(all(path.startswith("/") for path in owned), owned)

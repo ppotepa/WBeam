@@ -221,6 +221,9 @@ evdi_log="$tmp/evdi-steps.log"
   BACKEND=evdi DRY_RUN=0
   install_system_deps > "$tmp/evdi-install.out" 2>&1
   grep -Fq 'evdi-dkms' "$evdi_log"
+  for package in gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-pipewire pkexec; do
+    grep -Eq "apt-get install .* $package( |\$)" "$evdi_log"
+  done
   grep -Fq 'modprobe evdi initial_device_count=4' "$evdi_log"
   grep -Fq 'udevadm control --reload-rules' "$evdi_log"
   grep -Fq 'evdi_write_configuration' "$evdi_log"

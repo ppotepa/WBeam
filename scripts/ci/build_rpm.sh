@@ -91,6 +91,9 @@ Requires:       curl
 Requires:       binutils
 Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugin-openh264
+Requires:       gstreamer1-plugins-bad-free
+Requires:       pipewire-gstreamer
+Requires:       polkit
 
 %description
 ${WBEAM_PRODUCT_NAME} host runtime package built by GitLab CI.

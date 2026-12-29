@@ -426,7 +426,8 @@ install_system_deps() {
         build-essential pkg-config libssl-dev libdbus-1-dev \
         libx11-dev libxrandr-dev libxfixes-dev libxext-dev libxrender-dev \
         libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-        gstreamer1.0-plugins-ugly "$evdi_dev_package"
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+        gstreamer1.0-pipewire pkexec "$evdi_dev_package"
       if [[ "$BACKEND" == "evdi" ]]; then
         run_cmd "${apt_cmd[@]}" install -y --no-install-recommends \
           dkms "linux-headers-$(uname -r)" evdi-dkms

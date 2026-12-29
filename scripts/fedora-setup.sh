@@ -251,18 +251,20 @@ ensure_android_sdk() {
 }
 
 detect_fedora() {
-  if [[ ! -f /etc/os-release ]]; then
+  local release="${WBEAM_OS_RELEASE_FILE:-/etc/os-release}"
+  if [[ ! -f "$release" ]]; then
     return 1
   fi
-  # shellcheck disable=SC1091
-  . /etc/os-release
+  # shellcheck disable=SC1090
+  . "$release"
   [[ "${ID:-}" == "fedora" ]]
 }
 
 fedora_version_id() {
-  if [[ -f /etc/os-release ]]; then
-    # shellcheck disable=SC1091
-    . /etc/os-release
+  local release="${WBEAM_OS_RELEASE_FILE:-/etc/os-release}"
+  if [[ -f "$release" ]]; then
+    # shellcheck disable=SC1090
+    . "$release"
     echo "${VERSION_ID:-unknown}"
     return 0
   fi
@@ -635,10 +637,13 @@ BASE_PACKAGES=(
   glib2-devel
   gstreamer1-devel
   gstreamer1-plugins-base-devel
+  gstreamer1-plugins-base
   gstreamer1-plugins-good
   gstreamer1-plugins-bad-free
   gstreamer1-plugin-openh264
   gstreamer1-vaapi
+  pipewire-gstreamer
+  polkit
   webkit2gtk4.1-devel
   libappindicator-gtk3-devel
   librsvg2-devel
