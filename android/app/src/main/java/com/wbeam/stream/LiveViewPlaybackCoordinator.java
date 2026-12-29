@@ -46,6 +46,7 @@ public final class LiveViewPlaybackCoordinator {
             Surface surface,
             H264TcpPlayer currentPlayer,
             SurfaceView preview,
+            VideoFrameFitter frameFitter,
             StreamConfigResolver.Resolved cfg,
             StatusSink statusSink,
             StatsSink statsSink,
@@ -64,12 +65,12 @@ public final class LiveViewPlaybackCoordinator {
 
         long frameUs = Math.max(1L, 1_000_000L / Math.max(1, cfg.fps));
         logStartLiveViewConfig(tag, cfg, preview, surface);
-        // Keep Surface buffer sized by layout to avoid centered "small video" rendering.
+        // The layout sizes the surface: VideoFrameFitter gives it the shape of the video.
         preview.getHolder().setSizeFromLayout();
         logSurfaceFrame(tag, preview);
 
         PlayerStatusListener listener =
-                new PlayerStatusListener(uiThreadRunner, statusSink, statsSink, metricsSink);
+                new PlayerStatusListener(uiThreadRunner, frameFitter, statusSink, statsSink, metricsSink);
         H264TcpPlayer player = new H264TcpPlayer(
                 surface,
                 listener,
@@ -101,6 +102,7 @@ public final class LiveViewPlaybackCoordinator {
 
     private static final class PlayerStatusListener implements StatusListener {
         private final UiThreadRunner uiThreadRunner;
+        private final VideoFrameFitter frameFitter;
         private final StatusSink statusSink;
         private final StatsSink statsSink;
         private final MetricsSink metricsSink;
@@ -113,11 +115,13 @@ public final class LiveViewPlaybackCoordinator {
 
         PlayerStatusListener(
                 UiThreadRunner uiThreadRunner,
+                VideoFrameFitter frameFitter,
                 StatusSink statusSink,
                 StatsSink statsSink,
                 MetricsSink metricsSink
         ) {
             this.uiThreadRunner = uiThreadRunner;
+            this.frameFitter = frameFitter;
             this.statusSink = statusSink;
             this.statsSink = statsSink;
             this.metricsSink = metricsSink;
@@ -134,6 +138,11 @@ public final class LiveViewPlaybackCoordinator {
             lastStatusInfo = info;
             lastStatusBps = bps;
             postWhilePlaying(() -> statusSink.onStatus(state, info, bps));
+        }
+
+        @Override
+        public void onVideoSize(int width, int height) {
+            postWhilePlaying(() -> frameFitter.onVideoSize(width, height));
         }
 
         @Override

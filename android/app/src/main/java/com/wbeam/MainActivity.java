@@ -718,6 +718,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void bindLiveViewTouch() {
         previewSurface.setOnClickListener(v -> onPreviewTapped());
+        // The black bars around a picture of another shape.
+        findViewById(R.id.rootLayout).setOnClickListener(v -> onPreviewTapped());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             previewSurface.setDefaultFocusHighlightEnabled(false);
         }

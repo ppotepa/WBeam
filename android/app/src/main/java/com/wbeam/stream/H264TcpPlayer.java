@@ -233,6 +233,7 @@ public final class H264TcpPlayer {
                 streamSessionId, codecLabel, modeLabel,
                 resolvedWidth, resolvedHeight,
                 (hello.width > 0) ? "" : " (fallback)"));
+        statusListener.onVideoSize(resolvedWidth, resolvedHeight);
 
         if (isPng) {
             framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode);

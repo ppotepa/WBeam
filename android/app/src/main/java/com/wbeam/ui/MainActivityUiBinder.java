@@ -168,7 +168,7 @@ public final class MainActivityUiBinder {
             if (!callbacks.isCursorOverlayEnabled()) {
                 return false;
             }
-            callbacks.onCursorOverlayMotion(event.getX(), event.getY(), event.getActionMasked());
+            callbacks.onCursorOverlayMotion(v.getX() + event.getX(), v.getY() + event.getY(), event.getActionMasked());
             return false;
         });
 
@@ -178,7 +178,7 @@ public final class MainActivityUiBinder {
             }
             if (event.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE
                     || event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                callbacks.onCursorOverlayMotion(event.getX(), event.getY(), event.getActionMasked());
+                callbacks.onCursorOverlayMotion(v.getX() + event.getX(), v.getY() + event.getY(), event.getActionMasked());
             }
             return false;
         });

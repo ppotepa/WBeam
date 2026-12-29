@@ -10,6 +10,9 @@ public interface StatusListener {
     /** Player state + info + byte throughput changed. */
     void onStatus(String state, String info, long bps);
 
+    /** The size of the pictures in the stream that just began. */
+    void onVideoSize(int width, int height);
+
     /** One-second stats line (fps, drops, queue depths, reconnects). */
     void onStats(String line);
 

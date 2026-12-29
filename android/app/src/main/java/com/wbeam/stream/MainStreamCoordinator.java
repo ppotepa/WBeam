@@ -13,6 +13,7 @@ public final class MainStreamCoordinator {
 
     private final String tag;
     private final SurfaceView previewSurface;
+    private final VideoFrameFitter frameFitter;
     private final VideoTestController videoTestController;
     private final ConfigProvider configProvider;
     private final LiveViewPlaybackCoordinator.StatusSink statusSink;
@@ -42,6 +43,7 @@ public final class MainStreamCoordinator {
     ) {
         this.tag = tag;
         this.previewSurface = previewSurface;
+        this.frameFitter = new VideoFrameFitter(previewSurface);
         this.videoTestController = videoTestController;
         this.configProvider = configProvider;
         this.statusSink = statusSink;
@@ -86,6 +88,7 @@ public final class MainStreamCoordinator {
                 surface,
                 player,
                 previewSurface,
+                frameFitter,
                 configProvider.get(),
                 statusSink,
                 statsSink,
