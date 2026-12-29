@@ -1,7 +1,18 @@
+//! KDE's displays, through `kscreen-doctor`. A start changes the display that
+//! it added and no other one: the rest is how the user arranged the desktop.
+
 use std::collections::HashSet;
-use std::process::Command;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind};
+use std::time::Duration;
 
 use serde_json::Value;
+use tokio::time::Instant;
+use tracing::info;
+
+/// kscreen-doctor answers at once, or it hangs.
+const ANSWER_WITHIN: Duration = Duration::from_secs(3);
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub(crate) struct KscreenOutput {
@@ -17,37 +28,8 @@ pub(crate) struct KscreenOutput {
     pub(crate) height: i32,
 }
 
-pub(crate) fn command_exists(name: &str) -> bool {
-    Command::new("sh")
-        .args(["-c", &format!("command -v {name} >/dev/null 2>&1")])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-pub(crate) fn kscreen_enabled_output_names() -> Result<HashSet<String>, String> {
-    let outputs = kscreen_query_outputs()?;
-    Ok(outputs
-        .into_iter()
-        .filter(output_active)
-        .map(|o| o.name)
-        .collect())
-}
-
-pub(crate) fn kscreen_query_outputs() -> Result<Vec<KscreenOutput>, String> {
-    let output = Command::new("kscreen-doctor")
-        .arg("-j")
-        .output()
-        .map_err(|e| format!("failed to execute kscreen-doctor -j: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("kscreen-doctor -j failed with status {}", output.status)
-        } else {
-            format!("kscreen-doctor -j failed: {stderr}")
-        });
-    }
-    let root: Value = serde_json::from_slice(&output.stdout)
+fn parse_outputs(json: &[u8]) -> Result<Vec<KscreenOutput>, String> {
+    let root: Value = serde_json::from_slice(json)
         .map_err(|e| format!("failed to parse kscreen-doctor json: {e}"))?;
     let Some(outputs) = root.get("outputs").and_then(|v| v.as_array()) else {
         return Ok(Vec::new());
@@ -130,58 +112,6 @@ pub(crate) fn output_name_looks_virtual(name: &str) -> bool {
         || low.contains("dummy")
         || low.contains("evdi")
         || low.starts_with("dvi-")
-}
-
-pub(crate) fn build_non_overlapping_layout_commands(
-    outputs: &[KscreenOutput],
-    mapped: Option<&HashSet<String>>,
-) -> Vec<String> {
-    let managed = outputs
-        .iter()
-        .filter(|o| output_ready_for_layout(o))
-        .filter(|o| {
-            if let Some(names) = mapped {
-                if !names.is_empty() {
-                    return names.contains(&o.name);
-                }
-            }
-            output_name_looks_virtual(&o.name)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if managed.len() < 2 {
-        return Vec::new();
-    }
-    if !has_overlap(&managed) {
-        return Vec::new();
-    }
-
-    let managed_names: HashSet<String> = managed.iter().map(|o| o.name.clone()).collect();
-    let mut anchor_x = outputs
-        .iter()
-        .filter(|o| output_ready_for_layout(o))
-        .filter(|o| !managed_names.contains(&o.name))
-        .map(|o| o.x.saturating_add(o.width.max(320)))
-        .max()
-        .unwrap_or(0);
-    if anchor_x < 0 {
-        anchor_x = 0;
-    }
-
-    let mut ordered = managed;
-    ordered.sort_by(|a, b| {
-        a.x.cmp(&b.x)
-            .then_with(|| a.y.cmp(&b.y))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-
-    let mut commands = Vec::new();
-    let mut x = anchor_x;
-    for output in ordered {
-        commands.push(format!("output.{}.position.{},{}", output.name, x, 0));
-        x = x.saturating_add(output.width.max(320));
-    }
-    commands
 }
 
 pub(crate) fn build_virtual_replication_commands(
@@ -292,17 +222,6 @@ pub(crate) fn build_virtual_extend_commands(
     commands
 }
 
-fn has_overlap(outputs: &[KscreenOutput]) -> bool {
-    for (idx, left) in outputs.iter().enumerate() {
-        for right in outputs.iter().skip(idx + 1) {
-            if rects_overlap(left, right) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn rects_overlap(a: &KscreenOutput, b: &KscreenOutput) -> bool {
     let aw = a.width.max(1);
     let ah = a.height.max(1);
@@ -315,17 +234,290 @@ fn rects_overlap(a: &KscreenOutput, b: &KscreenOutput) -> bool {
     a.x < bx2 && ax2 > b.x && a.y < by2 && ay2 > b.y
 }
 
-pub(crate) fn apply_kscreen_layout(commands: &[String]) -> Result<(), String> {
-    if commands.is_empty() {
-        return Ok(());
+pub(crate) struct Kscreen {
+    /// The program and what goes before its arguments.
+    command: Vec<OsString>,
+    time_limit: Duration,
+}
+
+impl Default for Kscreen {
+    fn default() -> Self {
+        Self {
+            command: vec!["kscreen-doctor".into()],
+            time_limit: ANSWER_WITHIN,
+        }
     }
-    let status = Command::new("kscreen-doctor")
-        .args(commands)
-        .status()
-        .map_err(|e| format!("failed to execute kscreen-doctor layout: {e}"))?;
-    if status.success() {
+}
+
+/// What to do with the display that a start added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrange {
+    /// A screen of its own, to the right of the others.
+    Extend,
+    /// The picture of the primary display.
+    Mirror,
+    /// Move it only if it covers another one.
+    Uncover,
+}
+
+impl Kscreen {
+    async fn run(&self, args: &[String]) -> io::Result<Vec<u8>> {
+        let mut command = tokio::process::Command::new(&self.command[0]);
+        command
+            .args(&self.command[1..])
+            .args(args)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(self.time_limit, command.output())
+            .await
+            .map_err(|_| {
+                io::Error::new(ErrorKind::TimedOut, "kscreen-doctor did not answer in time")
+            })??;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        Err(io::Error::other(format!(
+            "kscreen-doctor failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+
+    pub(crate) async fn outputs(&self) -> io::Result<Vec<KscreenOutput>> {
+        let json = self.run(&["-j".to_string()]).await?;
+        parse_outputs(&json).map_err(io::Error::other)
+    }
+
+    async fn apply(&self, commands: &[String]) -> io::Result<()> {
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.run(commands).await?;
+        info!(?commands, "changed the KDE display layout");
         Ok(())
-    } else {
-        Err(format!("kscreen-doctor layout failed with status {status}"))
+    }
+
+    /// The name of the one virtual display that is on now and was not there
+    /// `before`. None if there are several, or if none appears within `wait`.
+    pub(crate) async fn wait_for_new_output(
+        &self,
+        before: &HashSet<String>,
+        wait: Duration,
+    ) -> Option<String> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let outputs = self.outputs().await.unwrap_or_default();
+            let new: Vec<&KscreenOutput> = outputs
+                .iter()
+                .filter(|o| o.connected && !before.contains(&o.name))
+                .filter(|o| output_name_looks_virtual(&o.name))
+                .collect();
+            match new.as_slice() {
+                [one] if output_active(one) => return Some(one.name.clone()),
+                [_, _, ..] => return None,
+                _ if Instant::now() >= deadline => return None,
+                _ => tokio::time::sleep(ASK_AGAIN_AFTER).await,
+            }
+        }
+    }
+
+    pub(crate) async fn arrange(&self, name: &str, arrange: Arrange) -> io::Result<()> {
+        let only = HashSet::from([name.to_string()]);
+        let mut outputs = self.outputs().await?;
+        if arrange == Arrange::Mirror {
+            let commands = build_virtual_replication_commands(&outputs, Some(&only));
+            return self.apply(&commands).await;
+        }
+        let unmirror = build_virtual_unmirror_commands(&outputs, Some(&only));
+        if !unmirror.is_empty() {
+            self.apply(&unmirror).await?;
+            outputs = self.outputs().await?;
+        }
+        if arrange == Arrange::Uncover && !covers_another(&outputs, name) {
+            return Ok(());
+        }
+        self.apply(&build_virtual_extend_commands(&outputs, Some(&only)))
+            .await
+    }
+}
+
+fn covers_another(outputs: &[KscreenOutput], name: &str) -> bool {
+    let Some(ours) = outputs.iter().find(|o| o.name == name) else {
+        return false;
+    };
+    outputs
+        .iter()
+        .filter(|o| o.name != name && output_ready_for_layout(o))
+        .any(|other| rects_overlap(ours, other))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// Answers `-j` with the list in `before`, from the call named in `appears`
+    /// on with `after`, and once something was unmirrored with `unmirrored`.
+    /// Notes down what it is asked to change.
+    const STUB: &str = r#"
+dir=$(dirname "$0")
+if [ "$1" != "-j" ]; then echo "$@" >> "$dir/applied"; exit 0; fi
+echo >> "$dir/calls"
+if grep -q mirror.none "$dir/applied" 2>/dev/null; then cat "$dir/unmirrored"
+elif [ "$(wc -l < "$dir/calls")" -ge "$(cat "$dir/appears")" ]; then cat "$dir/after"
+else cat "$dir/before"
+fi
+"#;
+
+    /// Name, left edge and the output it mirrors, each 1920x1080 and on.
+    type Shown = (&'static str, i32, i64);
+    const LAPTOP: Shown = ("eDP-1", 0, 0);
+    /// A real monitor whose name looks like one of ours.
+    const MONITOR: Shown = ("DVI-D-1", 0, 0);
+    const OURS: Shown = ("DVI-I-1", 0, 0);
+
+    fn listing(shown: &[Shown]) -> String {
+        let outputs: Vec<_> = (1..)
+            .zip(shown)
+            .map(|(id, (name, x, mirrors))| {
+                json!({
+                    "id": id, "name": name, "enabled": true, "connected": true,
+                    "priority": id, "replicationSource": mirrors,
+                    "pos": {"x": x, "y": 0}, "size": {"width": 1920, "height": 1080},
+                })
+            })
+            .collect();
+        json!({ "outputs": outputs }).to_string()
+    }
+
+    struct Desktop {
+        dir: PathBuf,
+        kscreen: Kscreen,
+        before: HashSet<String>,
+    }
+
+    impl Desktop {
+        /// The new list is shown from the third question on.
+        fn new(name: &str, before: &[Shown], after: &[Shown]) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("wbeam-kscreen-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let unmirrored: Vec<Shown> = after.iter().map(|(n, x, _)| (*n, *x, 0)).collect();
+            for (file, text) in [
+                ("kscreen-doctor", STUB.to_string()),
+                ("before", listing(before)),
+                ("after", listing(after)),
+                ("unmirrored", listing(&unmirrored)),
+                ("appears", "3".to_string()),
+            ] {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            // Through sh: a file written a moment ago may not start by itself.
+            let kscreen = Kscreen {
+                command: vec!["sh".into(), dir.join("kscreen-doctor").into()],
+                time_limit: Duration::from_secs(5),
+            };
+            let before = before.iter().map(|(name, ..)| name.to_string()).collect();
+            Self {
+                dir,
+                kscreen,
+                before,
+            }
+        }
+
+        /// What a start does, and what it changed.
+        async fn start(&self, arrange: Arrange) -> (Option<String>, Vec<String>) {
+            let wait = Duration::from_millis(1_500);
+            let new = self.kscreen.wait_for_new_output(&self.before, wait).await;
+            if let Some(name) = &new {
+                self.kscreen.arrange(name, arrange).await.unwrap();
+            }
+            let applied = std::fs::read_to_string(self.dir.join("applied")).unwrap_or_default();
+            std::fs::remove_dir_all(&self.dir).unwrap();
+            (new, applied.lines().map(str::to_string).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_new_display_is_unmirrored_and_placed() {
+        let monitor = ("DVI-D-1", 1920, 0);
+        let desktop = Desktop::new(
+            "new",
+            &[LAPTOP, monitor],
+            &[LAPTOP, monitor, ("DVI-I-1", 0, 1)],
+        );
+        let (new, applied) = desktop.start(Arrange::Extend).await;
+        assert_eq!(new.as_deref(), Some("DVI-I-1"));
+        assert_eq!(
+            applied,
+            [
+                "output.DVI-I-1.mirror.none",
+                "output.DVI-I-1.position.3840,0"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mirror_is_asked_for_the_new_display_only() {
+        let desktop = Desktop::new("mirror", &[LAPTOP, MONITOR], &[LAPTOP, MONITOR, OURS]);
+        let (_, applied) = desktop.start(Arrange::Mirror).await;
+        assert_eq!(applied, ["output.DVI-I-1.replicationSource.1"]);
+    }
+
+    #[tokio::test]
+    async fn a_shared_screen_moves_only_when_it_covers_another() {
+        let apart = ("Virtual-wbeam", 1920, 0);
+        let desktop = Desktop::new("apart", &[LAPTOP], &[LAPTOP, apart]);
+        assert_eq!(desktop.start(Arrange::Uncover).await.1, [""; 0]);
+
+        let covering = ("Virtual-wbeam", 100, 0);
+        let desktop = Desktop::new("covering", &[LAPTOP], &[LAPTOP, covering]);
+        assert_eq!(
+            desktop.start(Arrange::Uncover).await.1,
+            ["output.Virtual-wbeam.position.1920,0"]
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_changes_when_it_is_unclear_which_display_is_new() {
+        for (name, before, after) in [
+            ("none", &[LAPTOP, MONITOR][..], &[LAPTOP, MONITOR][..]),
+            ("two", &[LAPTOP], &[LAPTOP, OURS, ("DVI-I-2", 0, 0)]),
+            // Plugged in by the user while the stream starts.
+            ("hdmi", &[LAPTOP], &[LAPTOP, ("HDMI-A-1", 0, 0)]),
+        ] {
+            let desktop = Desktop::new(name, before, after);
+            let (new, applied) = desktop.start(Arrange::Extend).await;
+            assert_eq!((new, applied), (None, Vec::new()), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kscreen_doctor_that_hangs_is_stopped() {
+        let mut desktop = Desktop::new("hangs", &[], &[]);
+        std::fs::write(
+            desktop.dir.join("kscreen-doctor"),
+            "echo $$ > \"$(dirname \"$0\")/pid\"\nexec sleep 20\n",
+        )
+        .unwrap();
+        desktop.kscreen.time_limit = Duration::from_millis(500);
+        let asked = Instant::now();
+        let error = desktop.kscreen.outputs().await.unwrap_err();
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+
+        let pid = std::fs::read_to_string(desktop.dir.join("pid")).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        // Gone, or dead and not yet collected.
+        assert!(
+            state.map_or(true, |stat| stat.contains(") Z ")),
+            "still running"
+        );
+        std::fs::remove_dir_all(&desktop.dir).unwrap();
     }
 }

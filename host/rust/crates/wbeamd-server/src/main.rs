@@ -19,7 +19,7 @@ use wbeamd_api::{
 use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
-use server::kscreen_layout;
+use server::kscreen_layout::{Arrange, Kscreen};
 use server::routes::build_router;
 use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
@@ -32,6 +32,8 @@ mod session_tests;
 /// How long a lifecycle request waits before it answers with the current
 /// status. The transition continues; the Android client gives up after 1.5 s.
 const TRANSITION_RESPONSE_BUDGET: Duration = Duration::from_millis(1000);
+/// How long KDE may take to show the display of a start.
+const NEW_OUTPUT_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Parser)]
 #[command(name = "wbeamd-rust", about = "WayBeam host daemon in Rust")]
@@ -623,7 +625,7 @@ async fn start_session(
         };
         let is_wayland_portal = backend == "wayland_portal";
         let is_evdi = backend == "evdi";
-        let pre_enabled_outputs = pre_enabled_outputs_for_backend(is_wayland_portal, is_evdi);
+        let outputs_before = outputs_before_start(is_wayland_portal, is_evdi).await;
         let result = run_start_with_portal_gate(
             &state,
             &core,
@@ -639,9 +641,8 @@ async fn start_session(
                     post_start_output_layout(
                         &state,
                         query.serial.as_deref(),
-                        pre_enabled_outputs.as_ref(),
+                        outputs_before.as_ref(),
                         is_wayland_portal,
-                        is_evdi,
                     )
                     .await;
                 });
@@ -654,14 +655,26 @@ async fn start_session(
     }
 }
 
-fn pre_enabled_outputs_for_backend(
-    is_wayland_portal: bool,
-    is_evdi: bool,
-) -> Option<HashSet<String>> {
-    if is_wayland_portal || is_evdi {
-        kscreen_layout::kscreen_enabled_output_names().ok()
-    } else {
-        None
+/// The displays that KDE has before a start, to tell the new one apart.
+/// None on other desktops, which arrange their displays themselves.
+async fn outputs_before_start(is_wayland_portal: bool, is_evdi: bool) -> Option<HashSet<String>> {
+    if !is_wayland_portal && !is_evdi {
+        return None;
+    }
+    match Kscreen::default().outputs().await {
+        Ok(outputs) => Some(
+            outputs
+                .into_iter()
+                .filter(|output| output.connected)
+                .map(|output| output.name)
+                .collect(),
+        ),
+        // Not KDE.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            warn!(error = %err, "cannot read the displays; their layout is left as it is");
+            None
+        }
     }
 }
 
@@ -680,26 +693,47 @@ async fn run_start_with_portal_gate(
     }
 }
 
+/// Places the display that the start added. Changes nothing else.
 async fn post_start_output_layout(
     state: &AppState,
     serial: Option<&str>,
-    pre_enabled_outputs: Option<&std::collections::HashSet<String>>,
+    outputs_before: Option<&HashSet<String>>,
     is_wayland_portal: bool,
-    is_evdi: bool,
 ) {
-    if is_wayland_portal {
-        if let Err(err) =
-            auto_layout_wayland_portal_outputs(state.sessions.clone(), serial, pre_enabled_outputs)
-                .await
-        {
-            warn!(error = %err, "wayland portal output auto-layout failed");
-        }
+    let Some(before) = outputs_before else {
         return;
-    }
-    if is_evdi {
-        if let Err(err) = auto_configure_evdi_outputs(pre_enabled_outputs).await {
-            warn!(error = %err, "evdi output auto-layout failed");
+    };
+    let arrange = if is_wayland_portal {
+        if !wayland_portal_auto_layout_enabled() {
+            return;
         }
+        Arrange::Uncover
+    } else if evdi_auto_mirror_enabled() {
+        Arrange::Mirror
+    } else {
+        Arrange::Extend
+    };
+    let kscreen = Kscreen::default();
+    let Some(output) = kscreen.wait_for_new_output(before, NEW_OUTPUT_WAIT).await else {
+        info!("no single new display appeared; the layout is left as it is");
+        return;
+    };
+    let serial = serial.map(str::trim).filter(|serial| !serial.is_empty());
+    if let Some(serial) = serial.filter(|_| is_wayland_portal) {
+        state
+            .sessions
+            .map_wayland_output_for_serial(serial, &output)
+            .await;
+        let mapped = state.sessions.mapped_wayland_output_names().await;
+        info!(
+            serial,
+            output,
+            ?mapped,
+            "wayland portal output mapped for serial"
+        );
+    }
+    if let Err(err) = kscreen.arrange(&output, arrange).await {
+        warn!(error = %err, output, "display auto-layout failed");
     }
 }
 
@@ -813,133 +847,6 @@ async fn post_client_metrics(
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => core_error_response(core, err).await,
     }
-}
-
-async fn auto_layout_wayland_portal_outputs(
-    sessions: Arc<SessionRegistry>,
-    serial: Option<&str>,
-    pre_enabled_outputs: Option<&std::collections::HashSet<String>>,
-) -> Result<(), String> {
-    if !wayland_portal_auto_layout_enabled() {
-        return Ok(());
-    }
-    if !kscreen_layout::command_exists("kscreen-doctor") {
-        return Ok(());
-    }
-
-    let outputs = kscreen_layout::kscreen_query_outputs()?;
-    let enabled_now: HashSet<String> = outputs
-        .iter()
-        .filter(|o| kscreen_layout::output_ready_for_layout(o))
-        .map(|o| o.name.clone())
-        .collect();
-
-    if let Some(raw_serial) = serial {
-        let serial_trimmed = raw_serial.trim();
-        if !serial_trimmed.is_empty() {
-            if let Some(before) = pre_enabled_outputs {
-                let mut new_names: Vec<String> = enabled_now.difference(before).cloned().collect();
-                new_names.sort();
-                if let Some(chosen) = new_names
-                    .iter()
-                    .find(|name| kscreen_layout::output_name_looks_virtual(name))
-                    .or_else(|| new_names.first())
-                {
-                    sessions
-                        .map_wayland_output_for_serial(serial_trimmed, chosen)
-                        .await;
-                    info!(
-                        serial = serial_trimmed,
-                        output = chosen,
-                        "wayland portal output mapped for serial"
-                    );
-                }
-            }
-        }
-    }
-
-    let mapped = sessions.mapped_wayland_output_names().await;
-    let mut commands =
-        kscreen_layout::build_non_overlapping_layout_commands(&outputs, Some(&mapped));
-    if commands.is_empty() {
-        commands = kscreen_layout::build_non_overlapping_layout_commands(&outputs, None);
-    }
-    if commands.is_empty() {
-        return Ok(());
-    }
-
-    kscreen_layout::apply_kscreen_layout(&commands)?;
-    info!(commands = ?commands, "applied wayland portal non-overlap layout");
-    Ok(())
-}
-
-async fn auto_configure_evdi_outputs(
-    pre_enabled_outputs: Option<&std::collections::HashSet<String>>,
-) -> Result<(), String> {
-    if !kscreen_layout::command_exists("kscreen-doctor") {
-        return Ok(());
-    }
-
-    let outputs = kscreen_layout::kscreen_query_outputs()?;
-    let enabled_now: HashSet<String> = outputs
-        .iter()
-        .filter(|o| kscreen_layout::output_active(o))
-        .map(|o| o.name.clone())
-        .collect();
-
-    let mut preferred_targets = HashSet::new();
-    if let Some(before) = pre_enabled_outputs {
-        let mut new_names: Vec<String> = enabled_now.difference(before).cloned().collect();
-        new_names.sort();
-        preferred_targets.extend(
-            new_names
-                .into_iter()
-                .filter(|name| kscreen_layout::output_name_looks_virtual(name)),
-        );
-    }
-
-    let preferred = if preferred_targets.is_empty() {
-        None
-    } else {
-        Some(&preferred_targets)
-    };
-
-    if evdi_auto_mirror_enabled() {
-        let commands = kscreen_layout::build_virtual_replication_commands(&outputs, preferred);
-        if commands.is_empty() {
-            return Ok(());
-        }
-
-        kscreen_layout::apply_kscreen_layout(&commands)?;
-        info!(commands = ?commands, "applied evdi auto-mirror layout");
-        return Ok(());
-    }
-
-    // Unmirror and extend ALL virtual outputs, not just newly-appeared ones.
-    // KDE may re-mirror previously-configured virtual outputs when a new
-    // display appears, so we must always fix the full set.
-    let unmirror_commands = kscreen_layout::build_virtual_unmirror_commands(&outputs, None);
-    if !unmirror_commands.is_empty() {
-        kscreen_layout::apply_kscreen_layout(&unmirror_commands)?;
-        info!(commands = ?unmirror_commands, "applied evdi mirror detach");
-    }
-
-    let latest_outputs = if unmirror_commands.is_empty() {
-        outputs
-    } else {
-        kscreen_layout::kscreen_query_outputs()?
-    };
-    let extend_commands = kscreen_layout::build_virtual_extend_commands(
-        &latest_outputs,
-        None,
-    );
-    if extend_commands.is_empty() {
-        return Ok(());
-    }
-
-    kscreen_layout::apply_kscreen_layout(&extend_commands)?;
-    info!(commands = ?extend_commands, "applied evdi non-overlap layout");
-    Ok(())
 }
 
 fn wayland_portal_auto_layout_enabled() -> bool {
