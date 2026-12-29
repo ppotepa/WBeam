@@ -164,15 +164,16 @@ impl SessionRegistry {
             // another device's on the requested port.
             let (in_the_way, renamed) = {
                 let mut guard = self.maps().await;
+                let requested = requested_stream_port.filter(|_| !port_in_use);
+                // Also the one that another start of this device just made.
                 if let Some(core) = Self::reuse_serial_core_from_guard(
                     &guard,
                     normalized,
-                    requested_stream_port,
+                    requested,
                     legacy_android_port,
                 ) {
                     return core;
                 }
-                let requested = requested_stream_port.filter(|_| !port_in_use);
                 if let Some(entry) = Self::under_another_name(&guard, normalized) {
                     (entry.clone(), true)
                 } else {
@@ -589,8 +590,9 @@ impl SessionRegistry {
         guard.insert(trimmed_serial.to_string(), trimmed_output.to_string());
     }
 
-    pub(crate) async fn mapped_wayland_output_names(&self) -> HashSet<String> {
-        let guard = self.portal_output_by_serial.lock().await;
-        guard.values().cloned().collect()
+    /// Holds back every lookup, so that a test can let several go at once.
+    #[cfg(test)]
+    pub(crate) async fn paused(&self) -> impl Sized + '_ {
+        self.sessions.lock().await
     }
 }

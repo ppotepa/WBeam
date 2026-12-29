@@ -716,13 +716,7 @@ async fn post_start_output_layout(
             .sessions
             .map_wayland_output_for_serial(serial, &output)
             .await;
-        let mapped = state.sessions.mapped_wayland_output_names().await;
-        info!(
-            serial,
-            output,
-            ?mapped,
-            "wayland portal output mapped for serial"
-        );
+        info!(serial, output, "wayland portal output mapped for serial");
     }
     if let Err(err) = kscreen.arrange(&output, arrange).await {
         warn!(error = %err, output, "display auto-layout failed");
@@ -783,8 +777,8 @@ async fn post_apply(
         }
     }
 
-    // The Android app sends its settings with /apply right before /start, so
-    // keep them for that start instead of opening a session here.
+    // Kept for the next start of the device instead of opening a session here.
+    // Older versions of the app send their settings right before /start.
     match state.sessions.save_config_for_next_start(
         query.serial.as_deref(),
         query.stream_port,

@@ -673,3 +673,20 @@ async fn a_stop_while_a_start_waits_for_its_turn_wins() {
     assert_eq!(launches(7411), Vec::<String>::new());
     assert!(registered(&state, "TESTPADqueued").await.is_none());
 }
+
+#[tokio::test]
+async fn two_starts_at_once_on_a_busy_port_make_one_session() {
+    let state = new_state();
+    start(&state, synthetic("dev-busy", 7421), json!({})).await;
+    wait_for(&state, "dev-busy", "STREAMING").await;
+
+    let paused = state.sessions.paused().await;
+    let session_for_start = || state.sessions.resolve_core(Some("dev-twice"), Some(7421));
+    // Both wait for the maps, so they go through every step side by side.
+    let (first, second, ()) =
+        tokio::join!(session_for_start(), session_for_start(), async { drop(paused) });
+    assert!(Arc::ptr_eq(&first, &second));
+    let busy = registered(&state, "dev-busy").await.unwrap();
+    assert!(!Arc::ptr_eq(&first, &busy) && busy.is_live().await);
+    stop(&state, session("dev-busy", 7421)).await;
+}
