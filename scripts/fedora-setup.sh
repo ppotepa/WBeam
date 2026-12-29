@@ -3,6 +3,7 @@ set -euo pipefail
 
 DRY_RUN=0
 YES=0
+EVDI_ONLY=0
 WITH_EVDI=0
 ENABLE_EVDI_COPR=0
 LOAD_EVDI=1
@@ -37,6 +38,8 @@ Options:
   --enable-evdi-copr    try displaylink-rpm/displaylink COPR before GitHub RPM fallback
   --no-evdi-load        do not run modprobe evdi after EVDI install
   --no-group            skip "c-development" group install
+  --evdi-only           only the EVDI part: no base packages, group or Android SDK
+                        (implies --with-evdi, --no-group, --no-android-sdk)
   -h, --help            show this help
 
 Notes:
@@ -89,6 +92,10 @@ while [[ $# -gt 0 ]]; do
       INSTALL_GROUP=0
       shift
       ;;
+    --evdi-only)
+      EVDI_ONLY=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -100,6 +107,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$EVDI_ONLY" -eq 1 ]]; then
+  WITH_EVDI=1
+  INSTALL_GROUP=0
+  WITH_ANDROID_SDK=0
+fi
 
 command_exists() {
   command -v "$1" >/dev/null 2>&1
@@ -159,6 +172,23 @@ target_home() {
     return 0
   fi
   echo "$HOME"
+}
+
+# The panel runs this script through pkexec, which sets PKEXEC_UID, not SUDO_USER.
+invoking_user() {
+  local name
+  if [[ -n "${SUDO_USER:-}" ]]; then
+    echo "$SUDO_USER"
+    return 0
+  fi
+  if [[ -n "${PKEXEC_UID:-}" ]]; then
+    name="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+    if [[ -n "$name" ]]; then
+      echo "$name"
+      return 0
+    fi
+  fi
+  whoami
 }
 
 android_sdk_root() {
@@ -656,18 +686,20 @@ BASE_PACKAGES=(
   kernel-headers
 )
 
-echo "[fedora-setup] Installing Fedora dependencies for WayBeam"
+if [[ "$EVDI_ONLY" -eq 0 ]]; then
+  echo "[fedora-setup] Installing Fedora dependencies for WayBeam"
 
-if [[ "$INSTALL_GROUP" -eq 1 ]]; then
-  dnf_group_install "c-development"
-fi
+  if [[ "$INSTALL_GROUP" -eq 1 ]]; then
+    dnf_group_install "c-development"
+  fi
 
-dnf_install "${BASE_PACKAGES[@]}"
+  dnf_install "${BASE_PACKAGES[@]}"
 
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "[fedora-setup] DRY-RUN: verify GStreamer encoders after installing packages"
-else
-  verify_gstreamer_encoders
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "[fedora-setup] DRY-RUN: verify GStreamer encoders after installing packages"
+  else
+    verify_gstreamer_encoders
+  fi
 fi
 
 if [[ "$WITH_ANDROID_SDK" -eq 1 ]]; then
@@ -686,12 +718,13 @@ if [[ "$WITH_EVDI" -eq 1 ]]; then
   install_evdi_packages
   ensure_displaylink_libevdi_ldconfig
 
-  if ! groups "${SUDO_USER:-$(whoami)}" | grep -qw video; then
-    with_sudo usermod -a -G video "${SUDO_USER:-$(whoami)}" || true
+  video_user="$(invoking_user)"
+  if ! groups "$video_user" | grep -qw video; then
+    with_sudo usermod -a -G video "$video_user" || true
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      echo "[fedora-setup] Would add ${SUDO_USER:-$(whoami)} to video group."
+      echo "[fedora-setup] Would add $video_user to video group."
     else
-      echo "[fedora-setup] Added ${SUDO_USER:-$(whoami)} to video group. Log out and back in for this to apply."
+      echo "[fedora-setup] Added $video_user to video group. Log out and back in for this to apply."
     fi
   fi
 

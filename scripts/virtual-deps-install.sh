@@ -90,6 +90,24 @@ with_sudo() {
   fi
 }
 
+fedora_release() {
+  local release="${WBEAM_OS_RELEASE_FILE:-/etc/os-release}" id=""
+  if [[ -r "$release" ]]; then
+    id="$(. "$release" && printf '%s' "${ID:-}")"
+  fi
+  [[ "$id" == "fedora" ]]
+}
+
+# Fedora's own setup has one more source: the DisplayLink RPM from GitHub.
+fedora_evdi_only_setup() {
+  local args=(--evdi-only --yes)
+  fedora_release || return 1
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    args+=(--dry-run)
+  fi
+  bash "$SCRIPT_DIR/fedora-setup.sh" "${args[@]}"
+}
+
 platform="$(detect_os)"
 if [[ "$platform" == "windows" ]]; then
   echo "[virtual-deps] platform=windows"
@@ -126,7 +144,8 @@ case "$manager" in
     ;;
   rpm-dnf)
     with_sudo dnf install -y dkms "kernel-devel-$(uname -r)" akmod-evdi \
-      || with_sudo dnf install -y dkms "kernel-devel-$(uname -r)" evdi-dkms
+      || with_sudo dnf install -y dkms "kernel-devel-$(uname -r)" evdi-dkms \
+      || fedora_evdi_only_setup
     ;;
   rpm-yum)
     with_sudo yum install -y dkms kernel-devel evdi-dkms
