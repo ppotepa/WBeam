@@ -3,6 +3,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::device_name::device_of;
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StreamStats {
@@ -39,7 +41,7 @@ fn flag(value: &Value, pointer: &str) -> bool {
 // For an unknown device the daemon answers with its default session. Only an
 // answer that names this device counts.
 fn parse_stats(json: &Value, serial: &str) -> Option<StreamStats> {
-    if text(json, "/target_serial").trim() != serial {
+    if device_of(text(json, "/target_serial").trim()) != device_of(serial) {
         return None;
     }
     let first = |pointers: [&str; 2]| {
@@ -114,6 +116,9 @@ mod tests {
     #[test]
     fn answers_about_another_session_are_ignored() {
         assert_eq!(parse_stats(&answer(), "phone"), None);
+        let mut renamed = answer();
+        renamed["target_serial"] = json!("adb-TESTPAD1-aB3dE9._adb-tls-connect._tcp");
+        assert!(parse_stats(&renamed, "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp").is_some());
         let mut default_session = answer();
         default_session.as_object_mut().unwrap().remove("target_serial");
         assert_eq!(parse_stats(&default_session, "tablet"), None);

@@ -245,7 +245,7 @@ async fn a_report_with_an_unknown_serial_reaches_the_live_stream_on_its_port() {
     report(&state, session("TESTPAD1", 7131)).await;
     let core = registered(&state, wireless).await.unwrap();
     assert!(core.metrics().await.metrics.latest_client_metrics.is_some());
-    assert!(registered(&state, "TESTPAD1").await.is_none());
+    assert!(Arc::ptr_eq(&registered(&state, "TESTPAD1").await.unwrap(), &core));
     // A serial that only looks alike is another device.
     let (_, other) = report(&state, session("TESTPAD", 7131)).await;
     assert_eq!(other["action"], "ignored:no-session");
@@ -556,4 +556,48 @@ async fn a_stream_of_no_device_is_still_found_by_its_port() {
     let seen = state.sessions.resolve_core_readonly(Some("dev-z"), Some(7351)).await;
     assert!(seen.is_some_and(|core| Arc::ptr_eq(&core, &by_port)));
     by_port.close().await.unwrap();
+}
+
+/// The two names that one tablet has over Wi-Fi.
+fn wireless_names(device: &str) -> [String; 2] {
+    ["", " (2)"].map(|copy| format!("adb-{device}-aB3dE9{copy}._adb-tls-connect._tcp"))
+}
+
+#[tokio::test]
+async fn a_stream_is_found_under_the_other_name_of_its_device() {
+    let state = new_state();
+    let [before, after] = wireless_names("TESTPADfound");
+    start(&state, synthetic(&before, 7361), json!({})).await;
+    wait_for(&state, &before, "STREAMING").await;
+
+    // The panel may ask for another port, or for none.
+    let query = Query(session(&after, 7369));
+    let (_, resp) = read(get_status(State(state.clone()), query).await).await;
+    assert_eq!(
+        (&resp["state"], &resp["target_serial"], &resp["stream_port"]),
+        (&json!("STREAMING"), &json!(before), &json!(7361))
+    );
+    let core = registered(&state, &before).await.unwrap();
+    assert!(Arc::ptr_eq(&registered(&state, &after).await.unwrap(), &core));
+
+    stop(&state, session(&after, 7369)).await;
+    assert!(core.is_closed());
+}
+
+#[tokio::test]
+async fn a_start_under_a_new_name_replaces_the_stream_of_the_device() {
+    for (device, first_port, next_port) in [("TESTPADsame", 7371, 7371), ("TESTPADmoved", 7381, 7389)] {
+        let state = new_state();
+        let [before, after] = wireless_names(device);
+        start(&state, synthetic(&before, first_port), json!({})).await;
+        wait_for(&state, &before, "STREAMING").await;
+        let old = registered(&state, &before).await.unwrap();
+
+        start(&state, synthetic(&after, next_port), json!({})).await;
+        wait_for(&state, &after, "STREAMING").await;
+        assert!(old.is_closed(), "two streams for one device");
+        let new = registered(&state, &after).await.unwrap();
+        assert!(Arc::ptr_eq(&registered(&state, &before).await.unwrap(), &new));
+        stop(&state, session(&after, next_port)).await;
+    }
 }

@@ -2,6 +2,9 @@
 
 mod adb;
 mod branding;
+// The service's own rule for which adb names are one device.
+#[path = "../../../../../host/rust/crates/wbeamd-core/src/domain/device_name.rs"]
+mod device_name;
 mod device_setup;
 mod profiles;
 mod process_timeout;

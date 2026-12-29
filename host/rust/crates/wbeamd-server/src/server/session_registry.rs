@@ -160,8 +160,9 @@ impl SessionRegistry {
 
         let mut port_in_use = false;
         loop {
-            // Another device's session on the requested port.
-            let other = {
+            // A session in the way: the device's own under an earlier name, or
+            // another device's on the requested port.
+            let (in_the_way, renamed) = {
                 let mut guard = self.maps().await;
                 if let Some(core) = Self::reuse_serial_core_from_guard(
                     &guard,
@@ -172,23 +173,41 @@ impl SessionRegistry {
                     return core;
                 }
                 let requested = requested_stream_port.filter(|_| !port_in_use);
-                match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
-                    Some(entry) if Self::serves_another_device(&guard, &entry.core, normalized) => {
-                        entry.core
-                    }
-                    Some(entry) => return Self::bind_serial(&mut guard, normalized, entry),
-                    None => {
-                        let stream_port = requested.unwrap_or_else(|| self.free_port(&guard));
-                        let core = self.create_serial_core(&mut guard, normalized, stream_port);
-                        drop(guard);
-                        if let Some(launch) = previous_launch {
-                            core.adopt_launch_request(launch).await;
+                if let Some(entry) = Self::under_another_name(&guard, normalized) {
+                    (entry.clone(), true)
+                } else {
+                    match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
+                        Some(entry)
+                            if Self::serves_another_device(&guard, &entry.core, normalized) =>
+                        {
+                            (entry, false)
                         }
-                        return core;
+                        Some(entry) => return Self::bind_serial(&mut guard, normalized, entry),
+                        None => {
+                            let stream_port = requested.unwrap_or_else(|| self.free_port(&guard));
+                            let core =
+                                self.create_serial_core(&mut guard, normalized, stream_port);
+                            drop(guard);
+                            if let Some(launch) = previous_launch {
+                                core.adopt_launch_request(launch).await;
+                            }
+                            return core;
+                        }
                     }
                 }
             };
-            if other.is_live().await {
+            let other = in_the_way.core.clone();
+            if renamed {
+                // One device never gets two streams.
+                previous_launch = Some(
+                    self.release_mismatched_serial_core(
+                        normalized,
+                        requested_stream_port,
+                        in_the_way,
+                    )
+                    .await,
+                );
+            } else if other.is_live().await {
                 info!(
                     serial = normalized,
                     requested_stream_port = requested_stream_port.unwrap_or_default(),
@@ -310,6 +329,23 @@ impl SessionRegistry {
             .any(|(other, bound)| other != serial && Arc::ptr_eq(&bound.core, core))
     }
 
+    /// The session that the device of `serial` has under another of its names.
+    fn under_another_name<'a>(guard: &'a SessionMaps, serial: &str) -> Option<&'a SessionCore> {
+        let device = device_of(serial);
+        guard
+            .by_serial
+            .iter()
+            .find(|(name, _)| *name != serial && device_of(name) == device)
+            .map(|(_, entry)| entry)
+    }
+
+    fn session_of_device<'a>(guard: &'a SessionMaps, serial: &str) -> Option<&'a SessionCore> {
+        guard
+            .by_serial
+            .get(serial)
+            .or_else(|| Self::under_another_name(guard, serial))
+    }
+
     /// The session on a port as a device without one of its own may see it:
     /// never the one of another device.
     fn port_session_for(
@@ -318,12 +354,8 @@ impl SessionRegistry {
         serial: &str,
         stream_port: u16,
     ) -> Option<Arc<DaemonCore>> {
-        let device = device_of(serial);
-        self.lookup_by_port_or_default(guard, stream_port).filter(|core| {
-            !guard.by_serial.iter().any(|(other, bound)| {
-                device_of(other) != device && Arc::ptr_eq(&bound.core, core)
-            })
-        })
+        self.lookup_by_port_or_default(guard, stream_port)
+            .filter(|core| !Self::serves_another_device(guard, core, serial))
     }
 
     fn bind_serial(guard: &mut SessionMaps, normalized: &str, entry: SessionCore) -> Arc<DaemonCore> {
@@ -376,7 +408,7 @@ impl SessionRegistry {
 
     /// Session that a request about an existing session refers to.
     ///
-    /// Never creates, rebinds or stops one. A known serial decides alone,
+    /// Never creates, rebinds or stops one. A known device decides alone,
     /// because the port baked into the Android build may differ from the one
     /// the host uses. A serial without a session is looked up by port, but only
     /// among live streams of no device: the app remembers its port, which by
@@ -396,7 +428,7 @@ impl SessionRegistry {
         let port = self.normalize_requested_port(requested_stream_port);
         let by_port = {
             let guard = self.maps().await;
-            if let Some(existing) = guard.by_serial.get(serial) {
+            if let Some(existing) = Self::session_of_device(&guard, serial) {
                 return Some(existing.core.clone());
             }
             self.port_session_for(&guard, serial, port?)?
@@ -460,7 +492,7 @@ impl SessionRegistry {
         requested_stream_port: Option<u16>,
     ) -> Option<Arc<DaemonCore>> {
         let guard = self.maps().await;
-        if let Some(existing) = guard.by_serial.get(normalized) {
+        if let Some(existing) = Self::session_of_device(&guard, normalized) {
             if let Some(port) = requested_stream_port.filter(|p| *p != existing.stream_port) {
                 info!(
                     serial = normalized,

@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::device_name::device_of;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeviceBasic {
@@ -808,6 +810,7 @@ pub(crate) fn daemon_stream_state_and_port(
     stream_port: Option<u16>,
 ) -> Option<(String, u16)> {
     // Ignore default/non-matching daemon sessions when querying per-device state.
+    // Only the session's own name, so that the scan shows that connection.
     let answer =
         daemon_status(Some(serial), stream_port).filter(|answer| answer.target_serial == serial)?;
     Some((answer.state, answer.stream_port.or(stream_port).unwrap_or(0)))
@@ -1065,7 +1068,7 @@ fn remove_stale_port_map_entries(
 fn streams_to_another(serial: &str, port: u16, holder: Option<StatusAnswer>) -> bool {
     holder.is_some_and(|holder| {
         !holder.target_serial.is_empty()
-            && holder.target_serial != serial
+            && device_of(&holder.target_serial) != device_of(serial)
             && holder.stream_port == Some(port)
             && !matches!(holder.state.as_str(), "IDLE" | "ERROR")
     })
@@ -1086,10 +1089,12 @@ fn port_in_service(
     // There are never that many streams; do not ask without end.
     for _ in 0..16 {
         let Some(answer) = ask(Some(serial), port) else { break };
-        if answer.target_serial == serial {
+        if device_of(&answer.target_serial) == device_of(serial) {
             let own = answer.stream_port.filter(|p| *p > 0).unwrap_or(port);
-            // Without a session the service repeats the port it was asked about.
-            if own != port || !streams_to_another(serial, port, ask(None, port)) {
+            // Without a session the service repeats the serial and port it was
+            // asked about.
+            let session = answer.target_serial != serial || own != port;
+            if session || !streams_to_another(serial, port, ask(None, port)) {
                 return (own, answer.state);
             }
         }
@@ -1391,6 +1396,25 @@ mod tests {
         assert_eq!(port_of_mine(Some(5007), &[]), (5007, "STREAMING".to_string()));
         // Also when an earlier device of the list was given that port by default.
         assert_eq!(port_of_mine(Some(5007), &[5007]), (5007, "STREAMING".to_string()));
+    }
+
+    #[test]
+    fn a_session_under_another_name_of_the_device_is_its_own() {
+        let renamed = "adb-TESTPAD1-aB3dE9._adb-tls-connect._tcp";
+        let answer = |target: &str, port: u16| StatusAnswer {
+            target_serial: target.to_string(),
+            state: "STREAMING".to_string(),
+            stream_port: Some(port),
+        };
+        let ask = |_: Option<&str>, _| Some(answer(renamed, 5007));
+        let found = port_in_service(WIFI_SERIAL, 5002, 5001, &HashSet::new(), ask);
+        assert_eq!(found, (5007, "STREAMING".to_string()));
+
+        // A name that only looks alike is another device.
+        let other = "adb-TESTPAD11-aB3dE9._adb-tls-connect._tcp";
+        let ask = |_: Option<&str>, _| Some(answer(other, 5002));
+        let found = port_in_service(WIFI_SERIAL, 5002, 5001, &HashSet::new(), ask);
+        assert_eq!(found.1, "unknown");
     }
 
     #[test]
