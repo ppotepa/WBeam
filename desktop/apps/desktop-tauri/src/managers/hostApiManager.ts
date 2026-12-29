@@ -11,13 +11,28 @@ import type {
   VirtualDoctor,
 } from "../types";
 
-function normalizeApiError(err: unknown): string {
+type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
+
+const TIMEOUT_TEXT: Record<ApiOperation, string> = {
+  device: "The device did not answer in time. Wake and unlock it, then try again.",
+  service: "The background service did not answer in time. Open Settings and start it again.",
+  driver: "Checking the display driver took too long. Try again.",
+  list: "Reading the device list took too long. It is tried again automatically.",
+  touch: "Changing the touch setting took too long. Try again.",
+};
+
+const UNREACHABLE_TEXT = "The background service does not answer. Open Settings and start it.";
+
+function normalizeApiError(err: unknown, operation: ApiOperation): string {
   const text = formatUnknownError(err);
-  if (text.toLowerCase().includes("timeout")) {
-    return "Host API timeout. Check service state and USB connectivity.";
+  const lower = text.toLowerCase();
+  if (lower.includes("timeout") || lower.includes("timed out")) {
+    console.warn(text);
+    return TIMEOUT_TEXT[operation];
   }
   if (text.includes("curl")) {
-    return "Host API unreachable. Verify desktop service is running.";
+    console.warn(text);
+    return UNREACHABLE_TEXT;
   }
   return text;
 }
@@ -38,16 +53,27 @@ function formatUnknownError(err: unknown): string {
   return "unknown error";
 }
 
+class PanelTimeoutError extends Error {}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error(`${label} timeout after ${ms}ms`)), ms);
+    timeoutId = setTimeout(() => reject(new PanelTimeoutError(`${label} timeout after ${ms}ms`)), ms);
   });
   try {
     return await Promise.race([promise, timeout]);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
+}
+
+// Only the panel's own time limit gets the device message; other errors pass unchanged.
+function rethrowOwnTimeout(err: unknown): never {
+  if (err instanceof PanelTimeoutError) {
+    console.warn(err.message);
+    throw new Error(TIMEOUT_TEXT.device);
+  }
+  throw err;
 }
 
 export class HostApiManager {
@@ -59,7 +85,7 @@ export class HostApiManager {
     try {
       return await withTimeout(invoke<ServiceStatus>("service_status"), 2000, "service_status");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "service"));
     }
   }
 
@@ -67,7 +93,7 @@ export class HostApiManager {
     try {
       return await withTimeout(invoke<HostProbeBrief>("host_probe_brief"), 2000, "host_probe_brief");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "service"));
     }
   }
 
@@ -75,7 +101,7 @@ export class HostApiManager {
     try {
       return await withTimeout(invoke<DevicesBasicResponse>("list_devices_basic"), 3500, "list_devices_basic");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "list"));
     }
   }
 
@@ -83,7 +109,7 @@ export class HostApiManager {
     try {
       return await withTimeout(invoke<ServiceStatus>(action), 6000, action); // NOSONAR - S6551: dynamic action names are intentional
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "service"));
     }
   }
 
@@ -113,7 +139,7 @@ export class HostApiManager {
         "device_connect",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "device"));
     }
   }
 
@@ -125,7 +151,7 @@ export class HostApiManager {
     try {
       await withTimeout(invoke("set_screen_keyboard", { on }), 7_000, "set_screen_keyboard");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "touch"));
     }
   }
 
@@ -134,7 +160,7 @@ export class HostApiManager {
     try {
       await withTimeout(invoke("touch_allow"), 185_000, "touch_allow");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "touch"));
     }
   }
 
@@ -142,7 +168,7 @@ export class HostApiManager {
     try {
       return await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "driver"));
     }
   }
 
@@ -154,7 +180,7 @@ export class HostApiManager {
         "list_trained_profiles",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "list"));
     }
   }
 
@@ -166,7 +192,7 @@ export class HostApiManager {
         "virtual_install_deps_start",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "driver"));
     }
   }
 
@@ -178,7 +204,7 @@ export class HostApiManager {
         "virtual_install_deps_status",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "driver"));
     }
   }
 
@@ -190,7 +216,7 @@ export class HostApiManager {
         "device_disconnect",
       );
     } catch (err) {
-      throw new Error(normalizeApiError(err));
+      throw new Error(normalizeApiError(err, "device"));
     }
   }
 
@@ -205,14 +231,26 @@ export class HostApiManager {
   // Copying the package over Wi-Fi can take a while; the native side has its
   // own, slightly shorter limit and reports the real reason.
   async installApp(device: DeviceBasic): Promise<string> {
-    return withTimeout(invoke<string>("device_install_app", { serial: device.serial }), 190_000, "device_install_app");
+    try {
+      return await withTimeout(invoke<string>("device_install_app", { serial: device.serial }), 190_000, "device_install_app");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
   }
 
   async pairDevice(address: string, code: string): Promise<string> {
-    return withTimeout(invoke<string>("adb_pair_device", { address, code }), 25_000, "adb_pair_device");
+    try {
+      return await withTimeout(invoke<string>("adb_pair_device", { address, code }), 25_000, "adb_pair_device");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
   }
 
   async connectWireless(address: string): Promise<string> {
-    return withTimeout(invoke<string>("adb_connect_device", { address }), 20_000, "adb_connect_device");
+    try {
+      return await withTimeout(invoke<string>("adb_connect_device", { address }), 20_000, "adb_connect_device");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
   }
 }
