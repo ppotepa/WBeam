@@ -15,14 +15,11 @@ public final class MainStreamCoordinator {
     private final String tag;
     private final SurfaceView previewSurface;
     private final VideoFrameFitter frameFitter;
-    private final VideoTestController videoTestController;
     private final ConfigProvider configProvider;
     private final LiveViewPlaybackCoordinator.StatusSink statusSink;
     private final LiveViewPlaybackCoordinator.StatsSink statsSink;
     private final LiveViewPlaybackCoordinator.MetricsSink metricsSink;
     private final LiveViewPlaybackCoordinator.UiThreadRunner uiThreadRunner;
-    private final LiveViewPlaybackCoordinator.UiAction onStarted;
-    private final LiveViewPlaybackCoordinator.UiAction onAfterStop;
     private final String stateError;
     private final String stateIdle;
     private H264TcpPlayer player;
@@ -31,28 +28,22 @@ public final class MainStreamCoordinator {
     public MainStreamCoordinator(
             String tag,
             SurfaceView previewSurface,
-            VideoTestController videoTestController,
             ConfigProvider configProvider,
             LiveViewPlaybackCoordinator.StatusSink statusSink,
             LiveViewPlaybackCoordinator.StatsSink statsSink,
             LiveViewPlaybackCoordinator.MetricsSink metricsSink,
             LiveViewPlaybackCoordinator.UiThreadRunner uiThreadRunner,
-            LiveViewPlaybackCoordinator.UiAction onStarted,
-            LiveViewPlaybackCoordinator.UiAction onAfterStop,
             String stateError,
             String stateIdle
     ) {
         this.tag = tag;
         this.previewSurface = previewSurface;
         this.frameFitter = new VideoFrameFitter(previewSurface);
-        this.videoTestController = videoTestController;
         this.configProvider = configProvider;
         this.statusSink = statusSink;
         this.statsSink = statsSink;
         this.metricsSink = metricsSink;
         this.uiThreadRunner = uiThreadRunner;
-        this.onStarted = onStarted;
-        this.onAfterStop = onAfterStop;
         this.stateError = stateError;
         this.stateIdle = stateIdle;
     }
@@ -93,7 +84,6 @@ public final class MainStreamCoordinator {
     }
 
     public void startLiveView(Surface surface) {
-        videoTestController.release();
         player = LiveViewPlaybackCoordinator.start(
                 tag,
                 surface,
@@ -105,7 +95,6 @@ public final class MainStreamCoordinator {
                 statsSink,
                 metricsSink,
                 uiThreadRunner,
-                onStarted,
                 stateError
         );
     }
@@ -113,10 +102,6 @@ public final class MainStreamCoordinator {
     public void stopLiveView() {
         player = LiveViewPlaybackCoordinator.stop(
                 player,
-                () -> {
-                    videoTestController.release();
-                    onAfterStop.run();
-                },
                 statsSink,
                 statusSink,
                 stateIdle

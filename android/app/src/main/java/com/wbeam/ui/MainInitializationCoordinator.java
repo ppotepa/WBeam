@@ -1,8 +1,6 @@
 package com.wbeam.ui;
 
 import android.util.Log;
-import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
@@ -22,25 +20,11 @@ public final class MainInitializationCoordinator {
         void run();
     }
 
-    public interface UiStateRefreshTask {
-        void refresh(boolean includeSimpleMenuButtons);
-    }
-
-    public interface CursorPolicyTask {
-        void apply(boolean persist);
-    }
-
     public static final class UiBindingsConfig {
         private String logTag;
         private AppCompatActivity activity;
-        private String[] profileOptions;
-        private String[] encoderOptions;
-        private String[] cursorOptions;
         private UiTask bindViewsTask;
         private UiTask setupSurfaceCallbacksTask;
-        private UiTask setupButtonsTask;
-        private UiTask loadSavedSettingsTask;
-        private UiTask updateSettingValueLabelsTask;
 
         public UiBindingsConfig setLogTag(String logTag) {
             this.logTag = logTag;
@@ -49,21 +33,6 @@ public final class MainInitializationCoordinator {
 
         public UiBindingsConfig setActivity(AppCompatActivity activity) {
             this.activity = activity;
-            return this;
-        }
-
-        public UiBindingsConfig setProfileOptions(String[] profileOptions) {
-            this.profileOptions = profileOptions;
-            return this;
-        }
-
-        public UiBindingsConfig setEncoderOptions(String[] encoderOptions) {
-            this.encoderOptions = encoderOptions;
-            return this;
-        }
-
-        public UiBindingsConfig setCursorOptions(String[] cursorOptions) {
-            this.cursorOptions = cursorOptions;
             return this;
         }
 
@@ -76,71 +45,17 @@ public final class MainInitializationCoordinator {
             this.setupSurfaceCallbacksTask = setupSurfaceCallbacksTask;
             return this;
         }
-
-        public UiBindingsConfig setSetupButtonsTask(UiTask setupButtonsTask) {
-            this.setupButtonsTask = setupButtonsTask;
-            return this;
-        }
-
-        public UiBindingsConfig setLoadSavedSettingsTask(UiTask loadSavedSettingsTask) {
-            this.loadSavedSettingsTask = loadSavedSettingsTask;
-            return this;
-        }
-
-        public UiBindingsConfig setUpdateSettingValueLabelsTask(UiTask updateSettingValueLabelsTask) {
-            this.updateSettingValueLabelsTask = updateSettingValueLabelsTask;
-            return this;
-        }
     }
 
     private MainInitializationCoordinator() {
     }
 
-    @SuppressWarnings("java:S1172")
-    public static boolean initializeUiBindings(
-            UiBindingsConfig config,
-            UiTask updateIntraOnlyButtonTask,
-            UiTask updateHostHintTask,
-            CursorPolicyTask enforceCursorOverlayPolicyTask
-    ) {
+    public static boolean initializeUiBindings(UiBindingsConfig config) {
         config.bindViewsTask.run();
 
         TextView startupBuildVersionText = config.activity.findViewById(R.id.startupBuildVersion);
-        Spinner profileSpinner = config.activity.findViewById(R.id.profileSpinner);
-        Spinner encoderSpinner = config.activity.findViewById(R.id.encoderSpinner);
-        Spinner cursorSpinner = config.activity.findViewById(R.id.cursorSpinner);
-        SeekBar resolutionSeek = config.activity.findViewById(R.id.resolutionSeek);
-        SeekBar fpsSeek = config.activity.findViewById(R.id.fpsSeek);
-        SeekBar bitrateSeek = config.activity.findViewById(R.id.bitrateSeek);
-
         StartupBuildVersionPresenter.apply(startupBuildVersionText, BuildConfig.WBEAM_BUILD_REV);
-        MainActivitySpinnersSetup.setup(
-                new MainActivitySpinnersSetup.SetupConfig()
-                        .setActivity(config.activity)
-                        .setProfileSpinner(profileSpinner)
-                        .setEncoderSpinner(encoderSpinner)
-                        .setCursorSpinner(cursorSpinner)
-                        .setProfileOptions(config.profileOptions)
-                        .setEncoderOptions(config.encoderOptions)
-                        .setCursorOptions(config.cursorOptions)
-                        .setOnProfileOrEncoderChange(() -> {
-                            updateIntraOnlyButtonTask.run();
-                            updateHostHintTask.run();
-                        })
-                        .setOnCursorChange(() -> {
-                            enforceCursorOverlayPolicyTask.apply(false);
-                            updateHostHintTask.run();
-                        })
-        );
-        MainActivityUiBinder.setupSeekbars(
-                resolutionSeek,
-                fpsSeek,
-                bitrateSeek,
-                config.updateSettingValueLabelsTask::run
-        );
         config.setupSurfaceCallbacksTask.run();
-        config.setupButtonsTask.run();
-        config.loadSavedSettingsTask.run();
         SessionIdentity session = HostApiClient.getSessionIdentity();
         boolean hwAvcDecodeAvailable = DecoderCapabilityInspector.hasHardwareAvcDecoder(config.logTag);
         Log.i(
@@ -155,8 +70,6 @@ public final class MainInitializationCoordinator {
 
     public static final class StartupStateConfig {
         private MainUiState uiState;
-        private UiStateRefreshTask refreshSettingsUiTask;
-        private UiTask setDebugControlsHiddenTask;
         private UiTask applyBuildVariantUiTask;
         private UiTask setDefaultStatsLineTask;
         private UiTask updatePerfHudUnavailableTask;
@@ -166,16 +79,6 @@ public final class MainInitializationCoordinator {
 
         public StartupStateConfig setUiState(MainUiState uiState) {
             this.uiState = uiState;
-            return this;
-        }
-
-        public StartupStateConfig setRefreshSettingsUiTask(UiStateRefreshTask refreshSettingsUiTask) {
-            this.refreshSettingsUiTask = refreshSettingsUiTask;
-            return this;
-        }
-
-        public StartupStateConfig setSetDebugControlsHiddenTask(UiTask setDebugControlsHiddenTask) {
-            this.setDebugControlsHiddenTask = setDebugControlsHiddenTask;
             return this;
         }
 
@@ -211,8 +114,6 @@ public final class MainInitializationCoordinator {
     }
 
     public static void initializeStartupState(StartupStateConfig config) {
-        config.refreshSettingsUiTask.refresh(false);
-        config.setDebugControlsHiddenTask.run();
         config.applyBuildVariantUiTask.run();
         config.setDefaultStatsLineTask.run();
         config.updatePerfHudUnavailableTask.run();

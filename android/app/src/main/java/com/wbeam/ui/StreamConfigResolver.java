@@ -1,9 +1,15 @@
 package com.wbeam.ui;
 
 /**
- * Resolves outgoing stream dimensions and limits from UI selections.
+ * What playback assumes about the stream. The computer chooses the stream; its size arrives
+ * with the video and replaces the one here.
  */
 public final class StreamConfigResolver {
+    public static final int WIDTH = 1920;
+    public static final int HEIGHT = 1080;
+    public static final int FPS = 60;
+    private static final int BITRATE_MBPS = 25;
+
     private StreamConfigResolver() {}
 
     public static final class Resolved {
@@ -20,34 +26,10 @@ public final class StreamConfigResolver {
         }
     }
 
-    @SuppressWarnings("java:S1172")
-    public static int[] computeScaledSize(String profile, int resScalePercent) {
-        int baseW = 1920;
-        int baseH = 1080;
-        int w = Math.max(640, (baseW * resScalePercent / 100) & ~1);
-        int h = Math.max(360, (baseH * resScalePercent / 100) & ~1);
-        return new int[]{w, h};
-    }
-
-    public static Resolved resolve(
-            String profile,
-            int resScalePercent,
-            int selectedFps,
-            int selectedBitrateMbps,
-            boolean legacyAndroidDevice
-    ) {
-        int[] size = computeScaledSize(profile, resScalePercent);
-        int width = size[0];
-        int height = size[1];
-        int fps = selectedFps;
-        int bitrateMbps = selectedBitrateMbps;
-
+    public static Resolved resolve(boolean legacyAndroidDevice) {
         if (legacyAndroidDevice) {
-            width = 640;
-            height = 360;
-            fps = Math.min(fps, 24);
-            bitrateMbps = Math.min(bitrateMbps, 2);
+            return new Resolved(640, 360, 24, 2);
         }
-        return new Resolved(width, height, fps, bitrateMbps);
+        return new Resolved(WIDTH, HEIGHT, FPS, BITRATE_MBPS);
     }
 }

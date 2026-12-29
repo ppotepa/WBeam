@@ -11,9 +11,6 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.View;
-import android.widget.Button;
-import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.webkit.WebView;
@@ -33,7 +30,6 @@ import com.wbeam.hud.MainHudCoordinator;
 import com.wbeam.hud.MainHudInputFactory;
 import com.wbeam.hud.MetricSeriesBuffer;
 import com.wbeam.hud.ResourceUsageTracker;
-import com.wbeam.input.CursorOverlayController;
 import com.wbeam.input.ImmersiveModeController;
 import com.wbeam.input.TouchSender;
 import com.wbeam.startup.ConnectionScreen;
@@ -47,9 +43,7 @@ import com.wbeam.startup.TransportProbeRuntimeCoordinator;
 import com.wbeam.stream.MainStreamCoordinator;
 import com.wbeam.stream.SessionUiBridge;
 import com.wbeam.stream.SessionUiBridgeFactory;
-import com.wbeam.stream.VideoTestController;
 import com.wbeam.stream.StreamSessionController;
-import com.wbeam.stream.VideoTestCallbacksFactory;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
 import com.wbeam.telemetry.ClientMetricsReporter;
@@ -59,11 +53,8 @@ import com.wbeam.ui.LiveLogUiAppender;
 import com.wbeam.ui.MainDaemonRuntimeCoordinator;
 import com.wbeam.ui.MainDaemonRuntimeInputFactory;
 import com.wbeam.ui.MainActivityRuntimeStateView;
-import com.wbeam.ui.MainActivityInteractionPolicy;
-import com.wbeam.ui.MainActivityControlViewsBinder;
 import com.wbeam.ui.MainActivityLifecycleCleaner;
 import com.wbeam.ui.MainActivityPrimaryViewsBinder;
-import com.wbeam.ui.MainActivitySimpleMenuCoordinator;
 import com.wbeam.ui.MainActivityUiBinder;
 import com.wbeam.ui.MainInitializationCoordinator;
 import com.wbeam.ui.MainSessionControlCoordinator;
@@ -72,10 +63,6 @@ import com.wbeam.ui.MainStatusCoordinator;
 import com.wbeam.ui.MainUiControlsCoordinator;
 import com.wbeam.ui.MainViewBehaviorCoordinator;
 import com.wbeam.ui.MainViewBindingCoordinator;
-import com.wbeam.ui.SettingsSelectionReader;
-import com.wbeam.ui.SettingsUiSupport;
-import com.wbeam.ui.SettingsPresets;
-import com.wbeam.ui.SettingsPanelController;
 import com.wbeam.ui.StreamConfigResolver;
 import com.wbeam.ui.state.MainStatusState;
 import com.wbeam.widget.FpsLossGraphView;
@@ -101,23 +88,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int DECODE_QUEUE_MAX_FRAMES = 2;
     private static final int RENDER_QUEUE_MAX_FRAMES = 2;
 
+    /** Named by the debug HUD only: the computer chooses the real ones. */
     private static final String DEFAULT_PROFILE = "default";
-    private static final String ADAPTIVE_PROFILE = "adaptive";
-    private static final String DEFAULT_CURSOR_MODE = "embedded";
-    private static final String[] PROFILE_OPTIONS = {ADAPTIVE_PROFILE, DEFAULT_PROFILE};
-    /**
-     * Default to H.264 because fresh Fedora installs provide OpenH264, while H.265
-     * host encoders are optional.
-     */
-    static final String PREFERRED_VIDEO = "h264";
-    private static final String[] ENCODER_OPTIONS = {"h264", "h265", "raw-png"};
-    private static final String[] CURSOR_OPTIONS = {DEFAULT_CURSOR_MODE, "hidden", "metadata"};
-    private static final int DEFAULT_RES_SCALE = 100;
-    private static final int DEFAULT_FPS = 60;
-    private static final int DEFAULT_BITRATE_MBPS = 25;
+    private static final String PREFERRED_VIDEO = "h264";
 
     private static final int LIVE_LOG_MAX_LINES = 80;
-    private static final long SIMPLE_MENU_AUTO_HIDE_MS = 10_000L;
     private static final float DEBUG_INFO_ALPHA_IDLE = 0.55f;
     private static final float DEBUG_INFO_ALPHA_TOUCH = 0.92f;
     private static final long DEBUG_INFO_ALPHA_RESET_MS = 1300L;
@@ -132,14 +107,10 @@ public class MainActivity extends AppCompatActivity {
     private static final double FPS_LOW_ANCHOR = 10.0;
 
     // ── Views ──────────────────────────────────────────────────────────────────
-    private View topBar;
-    private View quickActionRow;
-    private View simpleMenuPanel;
     private View statusPanel;
     private View perfHudPanel;
     private View debugInfoPanel;
     private FpsLossGraphView debugFpsGraphView;
-    private View debugControlsRow;
     private View statusLed;
     private SurfaceView previewSurface;
     private TextView statusText;
@@ -150,43 +121,8 @@ public class MainActivity extends AppCompatActivity {
     private WebView perfHudWebView;
     private TextView debugInfoText;
     private TextView liveLogText;
-    private TextView resValueText;
-    private TextView fpsValueText;
-    private TextView bitrateValueText;
-    private TextView hostHintText;
-
-    private Spinner profileSpinner;
-    private Spinner encoderSpinner;
-    private Spinner cursorSpinner;
-    private SeekBar resolutionSeek;
-    private SeekBar fpsSeek;
-    private SeekBar bitrateSeek;
-
-    private Button settingsButton;
-    private Button logButton;
-    private Button settingsCloseButton;
-    private Button quickStartButton;
-    private Button quickStopButton;
-    private Button quickTestButton;
-    private Button startButton;
-    private Button stopButton;
-    private Button testButton;
-    private Button fullscreenButton;
-    private Button intraOnlyButton;
-    private Button simpleModeH265Button;
-    private Button simpleModeRawButton;
-    private Button simpleFps30Button;
-    private Button simpleFps45Button;
-    private Button simpleFps60Button;
-    private Button simpleFps90Button;
-    private Button simpleFps120Button;
-    private Button simpleFps144Button;
-    private Button simpleApplyButton;
 
     // ── UI state ───────────────────────────────────────────────────────────────
-    private boolean intraOnlyEnabled = false;
-    private final MainActivitySimpleMenuCoordinator.State simpleMenuState =
-            new MainActivitySimpleMenuCoordinator.State();
     private final MainUiState uiState = new MainUiState();
     private final MainDaemonState daemon = new MainDaemonState();
     private final MainHudState hudState = new MainHudState();
@@ -199,7 +135,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean hostPolled = false;
     private final HudDebugLogLimiter hudDebugLogLimiter = new HudDebugLogLimiter(HUD_ADB_LOG_INTERVAL_MS);
     private final MainStatusState statusState =
-            new MainStatusState(STATE_IDLE, "tap Settings -> Start Live");
+            new MainStatusState(STATE_IDLE, "waiting for desktop connect");
     private final HudOverlayDisplay.State hudOverlayState = new HudOverlayDisplay.State();
     private final LiveLogBuffer liveLogBuffer = new LiveLogBuffer(LIVE_LOG_MAX_LINES);
     private final ResourceUsageTracker resourceUsageTracker = new ResourceUsageTracker(HUD_RESOURCE_SERIES_MAX);
@@ -218,23 +154,19 @@ public class MainActivity extends AppCompatActivity {
     private StatusPoller statusPoller;
     private StreamSessionController sessionController;
     private ClientMetricsReporter metricsReporter;
-    private VideoTestController videoTestController;
     private final TransportProbeCoordinator transportProbe = new TransportProbeCoordinator();
     private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
     /** Null while the finger on the picture is meant for the app itself. */
     private TouchSender gestureTarget;
-    private CursorOverlayController cursorOverlayController;
     private ImmersiveModeController immersiveModeController;
-    private SettingsPanelController settingsPanelController;
     private MainHudCoordinator.Input hudInput;
 
     // ── Media ──────────────────────────────────────────────────────────────────
     private Surface surface;
     private MainStreamCoordinator streamCoordinator;
     // ── Runnables ──────────────────────────────────────────────────────────────
-    private final Runnable simpleMenuAutoHideTask = this::hideSimpleMenu;
     private final Runnable debugInfoFadeTask = () -> {
         if (debugInfoPanel != null) {
             debugInfoPanel.setAlpha(DEBUG_INFO_ALPHA_IDLE);
@@ -343,23 +275,13 @@ public class MainActivity extends AppCompatActivity {
                 new MainInitializationCoordinator.UiBindingsConfig()
                         .setLogTag(TAG)
                         .setActivity(this)
-                        .setProfileOptions(PROFILE_OPTIONS)
-                        .setEncoderOptions(ENCODER_OPTIONS)
-                        .setCursorOptions(CURSOR_OPTIONS)
                         .setBindViewsTask(this::bindViews)
                         .setSetupSurfaceCallbacksTask(this::setupSurfaceCallbacks)
-                        .setSetupButtonsTask(this::setupButtons)
-                        .setLoadSavedSettingsTask(this::loadSavedSettings)
-                        .setUpdateSettingValueLabelsTask(this::updateSettingValueLabels),
-                this::updateIntraOnlyButton,
-                this::updateHostHint,
-                this::enforceCursorOverlayPolicy
         );
     }
 
     private void initializeControllers() {
         metricsReporter = new ClientMetricsReporter(telemetryExecutor, msg -> appendLiveLog("W", msg));
-        videoTestController = createVideoTestController();
         statusPoller = createStatusPoller();
         sessionController = createSessionController();
         streamCoordinator = createStreamCoordinator();
@@ -369,14 +291,11 @@ public class MainActivity extends AppCompatActivity {
         return new MainStreamCoordinator(
                 TAG,
                 previewSurface,
-                videoTestController,
                 this::effectiveStreamConfig,
                 this::onPlayerStatus,
                 this::updateStatsLine,
                 this::onPlayerMetrics,
                 this::runOnUiThread,
-                this::hideSettingsPanel,
-                this::hideCursorOverlay,
                 STATE_ERROR,
                 STATE_IDLE
         );
@@ -398,8 +317,6 @@ public class MainActivity extends AppCompatActivity {
         MainInitializationCoordinator.initializeStartupState(
                 new MainInitializationCoordinator.StartupStateConfig()
                         .setUiState(uiState)
-                        .setRefreshSettingsUiTask(this::refreshSettingsUi)
-                        .setSetDebugControlsHiddenTask(() -> setDebugControlsVisible(false))
                         .setApplyBuildVariantUiTask(this::applyBuildVariantUi)
                         .setSetDefaultStatsLineTask(
                                 () -> updateStatsLine(MainActivityStatusPresenter.DEFAULT_STATS_LINE)
@@ -410,54 +327,6 @@ public class MainActivity extends AppCompatActivity {
                                 () -> updateStatus(STATE_IDLE, "waiting for desktop connect", 0)
                         )
                         .setStatusPoller(statusPoller)
-        );
-    }
-
-    private VideoTestController createVideoTestController() {
-        return new VideoTestController(
-                uiHandler,
-                probeExecutor,
-                VideoTestCallbacksFactory.create(
-                        () -> surface,
-                        () -> {
-                            if (streamCoordinator != null) {
-                                streamCoordinator.stopPlaybackOnly();
-                            }
-                        },
-                        () -> daemon.state,
-                        () -> daemon.reachable,
-                        this::updateStatus,
-                        this::updateStatsLine,
-                        msg -> appendLiveLog("I", msg),
-                        msg -> appendLiveLog("W", msg),
-                        msg -> appendLiveLog("E", msg),
-                        this::refreshConnectionScreen,
-                        visible -> {
-                            uiState.liveLogVisible = visible;
-                            if (liveLogText != null) {
-                                liveLogText.setVisibility(visible ? View.VISIBLE : View.GONE);
-                            }
-                        },
-                        (msg, longToast) -> Toast.makeText(
-                                MainActivity.this,
-                                msg,
-                                longToast ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT
-                        ).show(),
-                        this::buildVideoTestConfig
-                )
-        );
-    }
-
-    private VideoTestController.TestConfig buildVideoTestConfig() {
-        int[] sz = computeScaledSize();
-        return new VideoTestController.TestConfig(
-                getSelectedProfile(),
-                getSelectedEncoder(),
-                getSelectedCursorMode(),
-                sz[0],
-                sz[1],
-                getSelectedFps(),
-                getSelectedBitrateMbps()
         );
     }
 
@@ -549,8 +418,6 @@ public class MainActivity extends AppCompatActivity {
                         transportProbe,
                         STATE_ERROR,
                         this::stopLiveView,
-                        this::updateActionButtonsEnabled,
-                        this::updateHostHint,
                         this::updatePerfHudUnavailable,
                         this::refreshStatusText,
                         this::refreshConnectionScreen,
@@ -606,10 +473,8 @@ public class MainActivity extends AppCompatActivity {
                 statusPoller,
                 liveBar::hide,
                 uiHandler,
-                simpleMenuAutoHideTask,
                 debugInfoFadeTask,
                 debugGraphSampleTask,
-                videoTestController::release,
                 this::stopLiveView,
                 controlExecutor,
                 telemetryExecutor,
@@ -619,27 +484,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshUiAfterDaemonStateChange() {
         if (activityTornDown) return;
-        updateActionButtonsEnabled();
-        updateHostHint();
         refreshStatusText();
         refreshConnectionScreen();
     }
 
     private void notifyConnectedHost(String hostName) {
         appendLiveLog("I", "connected to host " + hostName);
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (MainActivityInteractionPolicy.handleBackNavigation(
-                simpleMenuState.isVisible(),
-                settingsPanelController != null && settingsPanelController.isVisible(),
-                this::hideSimpleMenu,
-                this::hideSettingsPanel
-        )) {
-            return;
-        }
-        super.onBackPressed();
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -649,14 +499,10 @@ public class MainActivity extends AppCompatActivity {
     private void bindViews() {
         MainViewBindingCoordinator.BoundViews bound = MainViewBindingCoordinator.bind(this);
         MainActivityPrimaryViewsBinder.Views primaryViews = bound.getPrimaryViews();
-        topBar = primaryViews.getTopBar();
-        quickActionRow = primaryViews.getQuickActionRow();
-        simpleMenuPanel = primaryViews.getSimpleMenuPanel();
         statusPanel = primaryViews.getStatusPanel();
         perfHudPanel = primaryViews.getPerfHudPanel();
         debugInfoPanel = primaryViews.getDebugInfoPanel();
         debugFpsGraphView = primaryViews.getDebugFpsGraphView();
-        debugControlsRow = primaryViews.getDebugControlsRow();
         statusLed = primaryViews.getStatusLed();
         statusText = primaryViews.getStatusText();
         detailText = primaryViews.getDetailText();
@@ -665,10 +511,10 @@ public class MainActivity extends AppCompatActivity {
         perfHudText = primaryViews.getPerfHudText();
         perfHudWebView = primaryViews.getPerfHudWebView();
         debugInfoText = primaryViews.getDebugInfoText();
+        liveLogText = primaryViews.getLiveLogText();
         previewSurface = bound.getPreviewSurface();
 
         immersiveModeController = bound.getImmersiveModeController();
-        settingsPanelController = bound.getSettingsPanelController();
         connectionScreenView = new ConnectionScreenView(
                 this,
                 this::retryConnection
@@ -681,42 +527,13 @@ public class MainActivity extends AppCompatActivity {
                 () -> sessionController.requestStop(true)
         );
         bindLiveViewTouch();
-        MainActivityControlViewsBinder.Views controlViews = bound.getControlViews();
-        liveLogText = controlViews.getLiveLogText();
-        resValueText = controlViews.getResValueText();
-        fpsValueText = controlViews.getFpsValueText();
-        bitrateValueText = controlViews.getBitrateValueText();
-        hostHintText = controlViews.getHostHintText();
-
-        profileSpinner = controlViews.getProfileSpinner();
-        encoderSpinner = controlViews.getEncoderSpinner();
-        cursorSpinner = controlViews.getCursorSpinner();
-
-        resolutionSeek = controlViews.getResolutionSeek();
-        fpsSeek = controlViews.getFpsSeek();
-        bitrateSeek = controlViews.getBitrateSeek();
-
-        settingsButton = controlViews.getSettingsButton();
-        logButton = controlViews.getLogButton();
-        settingsCloseButton = controlViews.getSettingsCloseButton();
-        quickStartButton = controlViews.getQuickStartButton();
-        quickStopButton = controlViews.getQuickStopButton();
-        quickTestButton = controlViews.getQuickTestButton();
-        startButton = controlViews.getStartButton();
-        stopButton = controlViews.getStopButton();
-        testButton = controlViews.getTestButton();
-        fullscreenButton = controlViews.getFullscreenButton();
-        intraOnlyButton = controlViews.getIntraOnlyButton();
-        simpleModeH265Button = controlViews.getSimpleModeH265Button();
-        simpleModeRawButton = controlViews.getSimpleModeRawButton();
-        simpleFps30Button = controlViews.getSimpleFps30Button();
-        simpleFps45Button = controlViews.getSimpleFps45Button();
-        simpleFps60Button = controlViews.getSimpleFps60Button();
-        simpleFps90Button = controlViews.getSimpleFps90Button();
-        simpleFps120Button = controlViews.getSimpleFps120Button();
-        simpleFps144Button = controlViews.getSimpleFps144Button();
-        simpleApplyButton = controlViews.getSimpleApplyButton();
-        cursorOverlayController = bound.getCursorOverlayController();
+        MainActivityUiBinder.bindDebugInfoTouchFade(
+                debugInfoPanel,
+                uiHandler,
+                debugInfoFadeTask,
+                DEBUG_INFO_ALPHA_TOUCH,
+                DEBUG_INFO_ALPHA_RESET_MS
+        );
         hudInput = null;
     }
 
@@ -739,19 +556,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyBuildVariantUi() {
-        hideSettingsPanel();
-        hideSimpleMenu();
-        setDebugControlsVisible(false);
-        MainActivityUiBinder.applyVisibility(
-                View.GONE,
-                topBar,
-                quickActionRow,
-                statusPanel,
-                perfHudPanel,
-                settingsButton,
-                logButton,
-                fullscreenButton
-        );
+        MainActivityUiBinder.applyVisibility(View.GONE, statusPanel, perfHudPanel);
         MainViewBehaviorCoordinator.applyBuildVariantUi(
                 new MainViewBehaviorCoordinator.BuildVariantUiInput()
                         .setBuildDebug(BuildConfig.DEBUG)
@@ -759,7 +564,7 @@ public class MainActivity extends AppCompatActivity {
                         .setDebugFpsGraphView(debugFpsGraphView)
                         .setDebugFpsGraphPoints(DEBUG_FPS_GRAPH_POINTS)
                         .setDebugInfoPanel(debugInfoPanel)
-                        .setForceFullscreenTask(() -> setFullscreen(true))
+                        .setForceFullscreenTask(() -> MainUiControlsCoordinator.enterFullscreen(immersiveModeController))
                         .setOverlayVisibilityApplier(this::setDebugOverlayVisible)
                         .setStartDebugGraphSamplingTask(this::startDebugGraphSampling)
                         .setRefreshDebugInfoOverlayTask(this::refreshDebugInfoOverlay)
@@ -770,7 +575,6 @@ public class MainActivity extends AppCompatActivity {
     private void setupSurfaceCallbacks() {
         MainViewBehaviorCoordinator.setupSurfaceCallbacks(
                 previewSurface,
-                cursorOverlayController,
                 (nextSurface, ready) -> {
                     surface = nextSurface;
                     updateStatus(STATE_IDLE, "surface ready", 0);
@@ -779,10 +583,8 @@ public class MainActivity extends AppCompatActivity {
                 () -> {
                     stopLiveView();
                     surface = null;
-                    hideCursorOverlay();
                     updateStatus(STATE_IDLE, "surface destroyed", 0);
-                },
-                this::updateCursorOverlay
+                }
         );
         previewSurface.setOnTouchListener(this::onPreviewTouch);
     }
@@ -802,127 +604,7 @@ public class MainActivity extends AppCompatActivity {
             gestureTarget.send(event, picture.getWidth(), picture.getHeight());
             return true;
         }
-        if (cursorOverlayController.isOverlayEnabled()) {
-            updateCursorOverlay(
-                    picture.getX() + event.getX(), picture.getY() + event.getY(), event.getActionMasked());
-        }
         return false;
-    }
-
-    private void setupButtons() {
-        MainViewBehaviorCoordinator.setupButtons(
-                new MainViewBehaviorCoordinator.SetupButtonsInput()
-                        .setSettingsCloseButton(settingsCloseButton)
-                        .setSimpleMenuPanel(simpleMenuPanel)
-                        .setDebugInfoPanel(debugInfoPanel)
-                        .setUiHandler(uiHandler)
-                        .setDebugInfoFadeTask(debugInfoFadeTask)
-                        .setDebugInfoAlphaTouch(DEBUG_INFO_ALPHA_TOUCH)
-                        .setDebugInfoAlphaResetMs(DEBUG_INFO_ALPHA_RESET_MS)
-                        .setSimpleModeH265Button(simpleModeH265Button)
-                        .setSimpleModeRawButton(simpleModeRawButton)
-                        .setPreferredVideo(PREFERRED_VIDEO)
-                        .setOnModeSelected(mode -> {
-                            simpleMenuState.setMode(mode);
-                            refreshSimpleMenuButtons();
-                            scheduleSimpleMenuAutoHide();
-                        })
-                        .setSimpleFps30Button(simpleFps30Button)
-                        .setSimpleFps45Button(simpleFps45Button)
-                        .setSimpleFps60Button(simpleFps60Button)
-                        .setSimpleFps90Button(simpleFps90Button)
-                        .setSimpleFps120Button(simpleFps120Button)
-                        .setSimpleFps144Button(simpleFps144Button)
-                        .setOnFpsSelected(this::selectSimpleFps)
-                        .setSimpleApplyButton(simpleApplyButton)
-                        .setHideSettingsPanelTask(this::hideSettingsPanel)
-                        .setScheduleSimpleMenuAutoHideTask(this::scheduleSimpleMenuAutoHide)
-                        .setOnApplyAndStartTask(() -> {
-                            applySimpleMenuToSettings();
-                            hideSimpleMenu();
-                        })
-        );
-        bindPrimaryActions();
-        updateActionButtonsEnabled();
-    }
-
-    // Bind primary controls by their current view IDs. The simple menu bindings
-    // above remain owned by MainViewBehaviorCoordinator.
-    private void bindPrimaryActions() {
-        bindButton(R.id.settingsButton,
-                () -> MainUiControlsCoordinator.toggleSettingsPanel(settingsPanelController));
-        bindButton(R.id.logButton,
-                () -> uiState.liveLogVisible = MainActivityUiBinder.applyLiveLogPanelState(
-                        uiState.liveLogVisible, liveLogText, logButton));
-        bindButton(R.id.quickStopButton, () -> {
-            if (sessionController != null) sessionController.requestStop(true);
-        });
-        bindButton(R.id.stopButton, () -> {
-            if (sessionController != null) sessionController.requestStop(true);
-        });
-        bindButton(R.id.quickTestButton, () -> {
-            if (videoTestController != null) videoTestController.startBandwidthTest();
-        });
-        bindButton(R.id.testButton, () -> {
-            if (videoTestController != null) videoTestController.startBandwidthTest();
-        });
-        Button testControl = findViewById(R.id.testButton);
-        if (testControl != null) {
-            testControl.setOnLongClickListener(v -> {
-                if (videoTestController == null) return false;
-                videoTestController.startPublicVideoTest();
-                return true;
-            });
-        }
-        bindButton(R.id.fullscreenButton,
-                () -> MainUiControlsCoordinator.toggleFullscreen(
-                        immersiveModeController, BuildConfig.DEBUG, topBar, statusPanel,
-                        this::hideSettingsPanel));
-        bindButton(R.id.cursorOverlayButton, this::toggleCursorOverlayMode);
-        bindButton(R.id.intraOnlyButton, () -> {
-            intraOnlyEnabled = !intraOnlyEnabled;
-            updateIntraOnlyButton();
-            updateHostHint();
-        });
-        bindButton(R.id.applySettingsButton, () -> {
-            refreshSettingsUi(true);
-            hideSettingsPanel();
-        });
-
-        bindButton(R.id.modeLowLatencyButton, () -> applySettingsPreset(SettingsPresets.LOW_LATENCY));
-        bindButton(R.id.modeSmoothButton, () -> applySettingsPreset(SettingsPresets.SMOOTH));
-        bindButton(R.id.qualityLowButton, () -> applySettingsPreset(SettingsPresets.QUALITY_LOW));
-        bindButton(R.id.qualityMedButton, () -> applySettingsPreset(SettingsPresets.QUALITY_MEDIUM));
-        bindButton(R.id.qualityHighButton, () -> applySettingsPreset(SettingsPresets.QUALITY_HIGH));
-        bindButton(R.id.advancedToggleButton, this::toggleAdvancedSettings);
-    }
-
-    private void bindButton(int id, Runnable action) {
-        Button button = findViewById(id);
-        if (button != null) button.setOnClickListener(v -> action.run());
-    }
-
-    private void applySettingsPreset(SettingsPresets.Preset preset) {
-        if (resolutionSeek != null) resolutionSeek.setProgress(preset.resolutionScalePercent - 50);
-        if (fpsSeek != null && preset.fps > 0) fpsSeek.setProgress(preset.fps - 24);
-        if (bitrateSeek != null) bitrateSeek.setProgress(preset.bitrateMbps - 5);
-        SettingsUiSupport.setSpinnerSelection(profileSpinner, PROFILE_OPTIONS, DEFAULT_PROFILE);
-        if (preset.forceH264) {
-            SettingsUiSupport.setSpinnerSelection(encoderSpinner, ENCODER_OPTIONS, PREFERRED_VIDEO);
-        }
-        simpleMenuState.setMode(getSelectedEncoder());
-        simpleMenuState.setFps(getSelectedFps());
-        refreshSettingsUi(true);
-        Toast.makeText(this, "Preset selected. Tap Apply to restart streaming.", Toast.LENGTH_SHORT).show();
-    }
-
-    private void toggleAdvancedSettings() {
-        View advancedPanel = findViewById(R.id.advancedPanel);
-        Button toggle = findViewById(R.id.advancedToggleButton);
-        if (advancedPanel == null || toggle == null) return;
-        boolean show = advancedPanel.getVisibility() != View.VISIBLE;
-        advancedPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        toggle.setText(show ? "▼ Advanced" : "▶ Advanced");
     }
 
     private void setDebugOverlayVisible(boolean visible) {
@@ -942,98 +624,6 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         stopDebugGraphSampling();
-    }
-
-    private void updateActionButtonsEnabled() {
-        MainViewBehaviorCoordinator.updateActionButtonsEnabled(
-                daemon.reachable,
-                quickStartButton,
-                quickStopButton,
-                quickTestButton,
-                startButton,
-                stopButton,
-                testButton
-        );
-    }
-
-    private void setDebugControlsVisible(boolean visible) {
-        MainViewBehaviorCoordinator.setDebugControlsVisible(
-                uiState,
-                visible,
-                debugControlsRow,
-                testButton
-        );
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // Settings
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void loadSavedSettings() {
-        MainUiControlsCoordinator.loadSavedSettings(
-                profileSpinner,
-                encoderSpinner,
-                cursorSpinner,
-                resolutionSeek,
-                fpsSeek,
-                bitrateSeek,
-                PROFILE_OPTIONS,
-                ENCODER_OPTIONS,
-                CURSOR_OPTIONS,
-                DEFAULT_PROFILE,
-                PREFERRED_VIDEO,
-                DEFAULT_CURSOR_MODE,
-                DEFAULT_RES_SCALE,
-                DEFAULT_FPS,
-                DEFAULT_BITRATE_MBPS,
-                cursorOverlayController,
-                simpleMenuState,
-                () -> enforceCursorOverlayPolicy(false),
-                this::refreshSettingsUi
-        );
-        intraOnlyEnabled = false;
-    }
-
-    private void updateSettingValueLabels() {
-        int scale = getResolutionScalePercent();
-        int fps = getSelectedFps();
-        int bitrate = getSelectedBitrateMbps();
-        int[] sz = computeScaledSize();
-        MainUiControlsCoordinator.updateSettingValueLabels(
-                resValueText,
-                fpsValueText,
-                bitrateValueText,
-                scale,
-                fps,
-                bitrate,
-                sz[0],
-                sz[1]
-        );
-    }
-
-    private void updateIntraOnlyButton() {
-        intraOnlyEnabled = MainUiControlsCoordinator.updateIntraOnlyButton(
-                intraOnlyButton,
-                getSelectedEncoder(),
-                intraOnlyEnabled
-        );
-    }
-
-    private void updateHostHint() {
-        StreamConfigResolver.Resolved cfg = effectiveStreamConfig();
-        MainUiControlsCoordinator.updateHostHint(
-                hostHintText,
-                daemon.reachable,
-                HostApiClient.API_BASE,
-                daemon.hostName,
-                effectiveDaemonStateUi(),
-                daemon.service,
-                getSelectedProfile(),
-                cfg,
-                getSelectedEncoder(),
-                intraOnlyEnabled,
-                getSelectedCursorMode()
-        );
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -1115,27 +705,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // UI - settings panel
+    // UI - fullscreen
     // ══════════════════════════════════════════════════════════════════════════
-
-    private void hideSettingsPanel() {
-        MainUiControlsCoordinator.hideSettingsPanel(settingsPanelController);
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // UI - fullscreen / cursor
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void setFullscreen(boolean enable) {
-        MainUiControlsCoordinator.setFullscreen(
-                immersiveModeController,
-                enable,
-                BuildConfig.DEBUG,
-                topBar,
-                statusPanel,
-                this::hideSettingsPanel
-        );
-    }
 
     private void enforceImmersiveModeIfNeeded() {
         MainUiControlsCoordinator.enforceImmersiveModeIfNeeded(immersiveModeController);
@@ -1143,97 +714,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void setScreenAlwaysOn(boolean enable) {
         MainUiControlsCoordinator.setScreenAlwaysOn(immersiveModeController, enable);
-    }
-
-    private void selectSimpleFps(int fps) {
-        MainUiControlsCoordinator.selectSimpleFps(
-                fps,
-                simpleMenuState,
-                this::refreshSimpleMenuButtons,
-                this::scheduleSimpleMenuAutoHide
-        );
-    }
-
-    private void hideSimpleMenu() {
-        MainUiControlsCoordinator.hideSimpleMenu(
-                simpleMenuPanel,
-                uiHandler,
-                simpleMenuAutoHideTask,
-                simpleMenuState
-        );
-    }
-
-    private void scheduleSimpleMenuAutoHide() {
-        MainUiControlsCoordinator.scheduleSimpleMenuAutoHide(
-                simpleMenuPanel,
-                uiHandler,
-                simpleMenuAutoHideTask,
-                simpleMenuState.isVisible(),
-                SIMPLE_MENU_AUTO_HIDE_MS
-        );
-    }
-
-    private void applySimpleMenuToSettings() {
-        MainUiControlsCoordinator.applySimpleMenuToSettings(
-                encoderSpinner,
-                fpsSeek,
-                ENCODER_OPTIONS,
-                PREFERRED_VIDEO,
-                simpleMenuState.getMode(),
-                simpleMenuState.getFps()
-        );
-        refreshSettingsUi(false);
-    }
-
-    private void refreshSimpleMenuButtons() {
-        MainUiControlsCoordinator.refreshSimpleMenuButtons(
-                simpleMenuPanel,
-                simpleModeH265Button,
-                simpleModeRawButton,
-                PREFERRED_VIDEO,
-                simpleMenuState.getMode(),
-                simpleFps30Button,
-                simpleFps45Button,
-                simpleFps60Button,
-                simpleFps90Button,
-                simpleFps120Button,
-                simpleFps144Button,
-                simpleMenuState.getFps()
-        );
-    }
-
-    private void refreshSettingsUi(boolean includeSimpleMenuButtons) {
-        updateIntraOnlyButton();
-        updateSettingValueLabels();
-        updateHostHint();
-        if (includeSimpleMenuButtons) {
-            refreshSimpleMenuButtons();
-        }
-    }
-
-    private void toggleCursorOverlayMode() {
-        MainUiControlsCoordinator.toggleCursorOverlayMode(
-                cursorOverlayController,
-                getSelectedCursorMode(),
-                () -> enforceCursorOverlayPolicy(true)
-        );
-    }
-
-    private void enforceCursorOverlayPolicy(boolean persist) {
-        MainUiControlsCoordinator.enforceCursorOverlayPolicy(
-                cursorOverlayController,
-                getSelectedCursorMode(),
-                persist,
-                this::updateHostHint
-        );
-    }
-
-    private void updateCursorOverlay(float x, float y, int action) {
-        MainUiControlsCoordinator.updateCursorOverlay(cursorOverlayController, x, y, action);
-    }
-
-    private void hideCursorOverlay() {
-        MainUiControlsCoordinator.hideCursorOverlay(cursorOverlayController);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -1259,7 +739,6 @@ public class MainActivity extends AppCompatActivity {
         LiveLogUiAppender.append(
                 liveLogText,
                 liveLogBuffer,
-                uiState.liveLogVisible,
                 level,
                 line,
                 this::runOnUiThread
@@ -1347,10 +826,10 @@ public class MainActivity extends AppCompatActivity {
                     HUD_TEXT_COLOR_OFFLINE,
                     HUD_TEXT_COLOR_LIVE,
                     BuildConfig.WBEAM_BUILD_REV,
-                    this::getSelectedFps,
-                    this::getSelectedProfile,
-                    this::getSelectedEncoder,
-                    this::computeScaledSize,
+                    () -> StreamConfigResolver.FPS,
+                    () -> DEFAULT_PROFILE,
+                    () -> PREFERRED_VIDEO,
+                    () -> new int[]{StreamConfigResolver.WIDTH, StreamConfigResolver.HEIGHT},
                     () -> daemon.reachable,
                     () -> daemon.state,
                     () -> daemon.hostName,
@@ -1383,7 +862,7 @@ public class MainActivity extends AppCompatActivity {
                 effectiveDaemonStateUi(),
                 hudState.latestTargetFps,
                 hudState.latestPresentFps,
-                getSelectedFps(),
+                StreamConfigResolver.FPS,
                 statusState.getStatsLine(),
                 hudState.compactLine
         );
@@ -1528,49 +1007,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private int[] computeScaledSize() {
-        return StreamConfigResolver.computeScaledSize(
-                getSelectedProfile(),
-                getResolutionScalePercent()
-        );
-    }
-
     private boolean isLegacyAndroidDevice() {
         return Build.VERSION.SDK_INT <= Build.VERSION_CODES.JELLY_BEAN_MR2;
     }
 
     private StreamConfigResolver.Resolved effectiveStreamConfig() {
-        return StreamConfigResolver.resolve(
-                getSelectedProfile(),
-                getResolutionScalePercent(),
-                getSelectedFps(),
-                getSelectedBitrateMbps(),
-                isLegacyAndroidDevice()
-        );
-    }
-
-    private int getResolutionScalePercent() {
-        return SettingsSelectionReader.resolutionScalePercent(resolutionSeek);
-    }
-
-    private int getSelectedFps() {
-        return SettingsSelectionReader.selectedFps(fpsSeek);
-    }
-
-    private int getSelectedBitrateMbps() {
-        return SettingsSelectionReader.selectedBitrateMbps(bitrateSeek);
-    }
-
-    private String getSelectedProfile() {
-        return SettingsSelectionReader.selectedItem(profileSpinner, DEFAULT_PROFILE);
-    }
-
-    private String getSelectedEncoder() {
-        return SettingsSelectionReader.selectedItem(encoderSpinner, PREFERRED_VIDEO);
-    }
-
-    private String getSelectedCursorMode() {
-        return SettingsSelectionReader.selectedItem(cursorSpinner, DEFAULT_CURSOR_MODE);
+        return StreamConfigResolver.resolve(isLegacyAndroidDevice());
     }
 
 }

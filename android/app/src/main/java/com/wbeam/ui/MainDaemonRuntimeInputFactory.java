@@ -76,8 +76,6 @@ public final class MainDaemonRuntimeInputFactory {
             TransportProbeCoordinator transportProbe,
             String stateError,
             MainDaemonRuntimeCoordinator.UiTask stopLiveViewTask,
-            MainDaemonRuntimeCoordinator.UiTask updateActionButtonsTask,
-            MainDaemonRuntimeCoordinator.UiTask updateHostHintTask,
             MainDaemonRuntimeCoordinator.UiTask updatePerfHudUnavailableTask,
             MainDaemonRuntimeCoordinator.UiTask refreshStatusTextTask,
             MainDaemonRuntimeCoordinator.UiTask refreshConnectionScreenTask,
@@ -92,8 +90,6 @@ public final class MainDaemonRuntimeInputFactory {
         context.setStateError(stateError);
         context.setApiBase(HostApiClient.API_BASE);
         context.setStopLiveViewTask(stopLiveViewTask);
-        context.setUpdateActionButtonsTask(updateActionButtonsTask);
-        context.setUpdateHostHintTask(updateHostHintTask);
         context.setUpdatePerfHudUnavailableTask(updatePerfHudUnavailableTask);
         context.setRefreshStatusTextTask(refreshStatusTextTask);
         context.setRefreshConnectionScreenTask(refreshConnectionScreenTask);

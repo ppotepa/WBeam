@@ -2,8 +2,6 @@ package com.wbeam.stream;
 
 import android.content.Context;
 
-import org.json.JSONObject;
-
 public final class SessionUiBridgeFactory {
     public interface UiStatusSink {
         void onStatus(String state, String info, long bps);

@@ -13,17 +13,11 @@ public final class MainActivityPrimaryViewsBinder {
     @SuppressWarnings({"java:S1104", "java:S107"})
     public static final class Views {
         private final View rootLayout;
-        private final View topBar;
-        private final View quickActionRow;
-        private final View settingsPanel;
-        private final View simpleMenuPanel;
         private final View statusPanel;
         private final View perfHudPanel;
         private final View debugInfoPanel;
         private final FpsLossGraphView debugFpsGraphView;
-        private final View debugControlsRow;
         private final View statusLed;
-        private final View cursorOverlay;
         private final TextView statusText;
         private final TextView detailText;
         private final TextView bpsText;
@@ -31,40 +25,30 @@ public final class MainActivityPrimaryViewsBinder {
         private final TextView perfHudText;
         private final WebView perfHudWebView;
         private final TextView debugInfoText;
+        private final TextView liveLogText;
 
         private Views(
                 View rootLayout,
-                View topBar,
-                View quickActionRow,
-                View settingsPanel,
-                View simpleMenuPanel,
                 View statusPanel,
                 View perfHudPanel,
                 View debugInfoPanel,
                 FpsLossGraphView debugFpsGraphView,
-                View debugControlsRow,
                 View statusLed,
-                View cursorOverlay,
                 TextView statusText,
                 TextView detailText,
                 TextView bpsText,
                 TextView statsText,
                 TextView perfHudText,
                 WebView perfHudWebView,
-                TextView debugInfoText
+                TextView debugInfoText,
+                TextView liveLogText
         ) {
             this.rootLayout = rootLayout;
-            this.topBar = topBar;
-            this.quickActionRow = quickActionRow;
-            this.settingsPanel = settingsPanel;
-            this.simpleMenuPanel = simpleMenuPanel;
             this.statusPanel = statusPanel;
             this.perfHudPanel = perfHudPanel;
             this.debugInfoPanel = debugInfoPanel;
             this.debugFpsGraphView = debugFpsGraphView;
-            this.debugControlsRow = debugControlsRow;
             this.statusLed = statusLed;
-            this.cursorOverlay = cursorOverlay;
             this.statusText = statusText;
             this.detailText = detailText;
             this.bpsText = bpsText;
@@ -72,26 +56,11 @@ public final class MainActivityPrimaryViewsBinder {
             this.perfHudText = perfHudText;
             this.perfHudWebView = perfHudWebView;
             this.debugInfoText = debugInfoText;
+            this.liveLogText = liveLogText;
         }
 
         public View getRootLayout() {
             return rootLayout;
-        }
-
-        public View getTopBar() {
-            return topBar;
-        }
-
-        public View getQuickActionRow() {
-            return quickActionRow;
-        }
-
-        public View getSettingsPanel() {
-            return settingsPanel;
-        }
-
-        public View getSimpleMenuPanel() {
-            return simpleMenuPanel;
         }
 
         public View getStatusPanel() {
@@ -110,16 +79,8 @@ public final class MainActivityPrimaryViewsBinder {
             return debugFpsGraphView;
         }
 
-        public View getDebugControlsRow() {
-            return debugControlsRow;
-        }
-
         public View getStatusLed() {
             return statusLed;
-        }
-
-        public View getCursorOverlay() {
-            return cursorOverlay;
         }
 
         public TextView getStatusText() {
@@ -149,6 +110,10 @@ public final class MainActivityPrimaryViewsBinder {
         public TextView getDebugInfoText() {
             return debugInfoText;
         }
+
+        public TextView getLiveLogText() {
+            return liveLogText;
+        }
     }
 
     private MainActivityPrimaryViewsBinder() {
@@ -157,24 +122,19 @@ public final class MainActivityPrimaryViewsBinder {
     public static Views bind(AppCompatActivity activity) {
         return new Views(
                 activity.findViewById(R.id.rootLayout),
-                activity.findViewById(R.id.topBar),
-                activity.findViewById(R.id.quickActionRow),
-                activity.findViewById(R.id.settingsPanel),
-                activity.findViewById(R.id.simpleMenuPanel),
                 activity.findViewById(R.id.statusPanel),
                 activity.findViewById(R.id.perfHudPanel),
                 activity.findViewById(R.id.debugInfoPanel),
                 activity.findViewById(R.id.debugFpsGraph),
-                activity.findViewById(R.id.debugControlsRow),
                 activity.findViewById(R.id.statusLed),
-                activity.findViewById(R.id.cursorOverlay),
                 activity.findViewById(R.id.statusText),
                 activity.findViewById(R.id.detailText),
                 activity.findViewById(R.id.bpsText),
                 activity.findViewById(R.id.statsText),
                 activity.findViewById(R.id.perfHudText),
                 activity.findViewById(R.id.perfHudWebView),
-                activity.findViewById(R.id.debugInfoText)
+                activity.findViewById(R.id.debugInfoText),
+                activity.findViewById(R.id.liveLogText)
         );
     }
 }

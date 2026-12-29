@@ -21,48 +21,9 @@ public final class ImmersiveModeController {
         this.rootLayout = rootLayout;
     }
 
-    public boolean isFullscreen() {
-        return fullscreen;
-    }
-
-    public void setFullscreen(
-            boolean enable,
-            boolean debugBuild,
-            View topBar,
-            View statusPanel,
-            Runnable onEnterFullscreen
-    ) {
-        fullscreen = enable;
-
-        if (enable) {
-            if (topBar != null) {
-                topBar.setVisibility(View.GONE);
-            }
-            if (statusPanel != null) {
-                statusPanel.setVisibility(View.GONE);
-            }
-            if (onEnterFullscreen != null) {
-                onEnterFullscreen.run();
-            }
-            enforceImmersiveModeIfNeeded();
-            return;
-        }
-
-        if (!debugBuild) {
-            if (topBar != null) {
-                topBar.setVisibility(View.VISIBLE);
-            }
-            if (statusPanel != null) {
-                statusPanel.setVisibility(View.VISIBLE);
-            }
-        }
-
-        WindowCompat.setDecorFitsSystemWindows(activity.getWindow(), true);
-        WindowInsetsControllerCompat controller =
-                WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
-        if (controller != null) {
-            controller.show(WindowInsetsCompat.Type.systemBars());
-        }
+    public void enterFullscreen() {
+        fullscreen = true;
+        enforceImmersiveModeIfNeeded();
     }
 
     public void enforceImmersiveModeIfNeeded() {

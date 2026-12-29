@@ -30,10 +30,8 @@ public final class MainActivityLifecycleCleaner {
             StatusPoller statusPoller,
             Runnable hideLiveBar,
             Handler uiHandler,
-            Runnable simpleMenuAutoHideTask,
             Runnable debugInfoFadeTask,
             Runnable debugGraphSampleTask,
-            Runnable releaseVideoTest,
             Runnable stopLiveView,
             ExecutorService controlExecutor,
             ExecutorService telemetryExecutor,
@@ -43,13 +41,11 @@ public final class MainActivityLifecycleCleaner {
         if (statusPoller != null) statusPoller.stop();
 
         // 2. Cancel pending UI callbacks.
-        uiHandler.removeCallbacks(simpleMenuAutoHideTask);
         uiHandler.removeCallbacks(debugInfoFadeTask);
         uiHandler.removeCallbacks(debugGraphSampleTask);
         hideLiveBar.run();
 
         // 3. Stop media — H264TcpPlayer.stop() joins the decode thread.
-        releaseVideoTest.run();
         stopLiveView.run();
 
         // 4. Drain executors (allow in-flight tasks to finish), then force shutdown.

@@ -32,11 +32,6 @@ public final class LiveViewPlaybackCoordinator {
         void post(Runnable action);
     }
 
-    @FunctionalInterface
-    public interface UiAction {
-        void run();
-    }
-
     private LiveViewPlaybackCoordinator() {
     }
 
@@ -52,7 +47,6 @@ public final class LiveViewPlaybackCoordinator {
             StatsSink statsSink,
             MetricsSink metricsSink,
             UiThreadRunner uiThreadRunner,
-            UiAction onStarted,
             String stateError
     ) {
         if (surface == null || !surface.isValid()) {
@@ -80,13 +74,11 @@ public final class LiveViewPlaybackCoordinator {
         );
         listener.player = player;
         player.start();
-        onStarted.run();
         return player;
     }
 
     public static H264TcpPlayer stop(
             H264TcpPlayer currentPlayer,
-            UiAction onAfterStop,
             StatsSink statsSink,
             StatusSink statusSink,
             String stateIdle
@@ -94,7 +86,6 @@ public final class LiveViewPlaybackCoordinator {
         if (currentPlayer != null) {
             currentPlayer.stop();
         }
-        onAfterStop.run();
         statsSink.onStats("fps in/out: - | drops: - | late: - | q(t/d/r): -/-/- | reconnects: -");
         statusSink.onStatus(stateIdle, "stopped", 0);
         return null;

@@ -13,25 +13,13 @@ public final class MainActivitySurfaceCallbacksFactory {
         void run();
     }
 
-    @FunctionalInterface
-    public interface CursorEnabledSupplier {
-        boolean get();
-    }
-
-    @FunctionalInterface
-    public interface CursorMotionHandler {
-        void onMotion(float x, float y, int actionMasked);
-    }
-
     private MainActivitySurfaceCallbacksFactory() {
     }
 
     public static MainActivityUiBinder.SurfaceCallbacks create(
             SurfaceStateHandler onSurfaceCreated,
             SurfaceStateHandler onSurfaceChanged,
-            Action onSurfaceDestroyed,
-            CursorEnabledSupplier cursorEnabledSupplier,
-            CursorMotionHandler cursorMotionHandler
+            Action onSurfaceDestroyed
     ) {
         return new MainActivityUiBinder.SurfaceCallbacks() {
             @Override
@@ -47,16 +35,6 @@ public final class MainActivitySurfaceCallbacksFactory {
             @Override
             public void onSurfaceDestroyed() {
                 onSurfaceDestroyed.run();
-            }
-
-            @Override
-            public boolean isCursorOverlayEnabled() {
-                return cursorEnabledSupplier.get();
-            }
-
-            @Override
-            public void onCursorOverlayMotion(float x, float y, int actionMasked) {
-                cursorMotionHandler.onMotion(x, y, actionMasked);
             }
         };
     }

@@ -241,8 +241,6 @@ public final class MainDaemonRuntimeCoordinator {
         private String stateError;
         private String apiBase;
         private UiTask stopLiveViewTask;
-        private UiTask updateActionButtonsTask;
-        private UiTask updateHostHintTask;
         private UiTask updatePerfHudUnavailableTask;
         private UiTask refreshStatusTextTask;
         private UiTask refreshConnectionScreenTask;
@@ -295,22 +293,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setStopLiveViewTask(UiTask stopLiveViewTask) {
             this.stopLiveViewTask = stopLiveViewTask;
-        }
-
-        public UiTask getUpdateActionButtonsTask() {
-            return updateActionButtonsTask;
-        }
-
-        public void setUpdateActionButtonsTask(UiTask updateActionButtonsTask) {
-            this.updateActionButtonsTask = updateActionButtonsTask;
-        }
-
-        public UiTask getUpdateHostHintTask() {
-            return updateHostHintTask;
-        }
-
-        public void setUpdateHostHintTask(UiTask updateHostHintTask) {
-            this.updateHostHintTask = updateHostHintTask;
         }
 
         public UiTask getUpdatePerfHudUnavailableTask() {
@@ -445,8 +427,6 @@ public final class MainDaemonRuntimeCoordinator {
                             context.getTransportProbe().markWaitingForControlLink();
                         },
                         () -> {
-                            context.getUpdateActionButtonsTask().run();
-                            context.getUpdateHostHintTask().run();
                             context.getUpdatePerfHudUnavailableTask().run();
                             context.getRefreshConnectionScreenTask().run();
                         },

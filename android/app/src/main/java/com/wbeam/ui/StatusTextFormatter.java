@@ -1,40 +1,10 @@
 package com.wbeam.ui;
 
 /**
- * Formats user-facing status and host hint text.
+ * Formats user-facing status text.
  */
 public final class StatusTextFormatter {
     private StatusTextFormatter() {}
-
-    @SuppressWarnings("java:S107")
-    public static String buildHostHintText(
-            boolean daemonReachable,
-            String apiBase,
-            String daemonHostName,
-            String daemonStateUi,
-            String daemonService,
-            String profile,
-            int width,
-            int height,
-            int fps,
-            int bitrateMbps,
-            String encoder,
-            boolean intraOnlyEnabled,
-            String cursorMode
-    ) {
-        String line1 = "Control API " + (daemonReachable ? "connected" : "waiting")
-                + ": " + safe( apiBase, "-" );
-        String line2 = "Host: " + safe(daemonHostName, "-")
-                + " | Daemon: " + safe(daemonStateUi, "-")
-                + " (" + safe(daemonService, "-") + ")";
-        String line3 = "Outgoing config: " + safe(profile, "-")
-                + ", " + width + "x" + height
-                + ", " + fps + "fps, "
-                + bitrateMbps + "Mbps, "
-                + safe(encoder, "-") + (intraOnlyEnabled ? "+intra" : "")
-                + ", cursor " + safe(cursorMode, "-");
-        return line1 + "\n" + line2 + "\n" + line3;
-    }
 
     public static String buildTransportDetail(
             String uiInfo,

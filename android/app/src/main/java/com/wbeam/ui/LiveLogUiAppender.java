@@ -1,7 +1,6 @@
 package com.wbeam.ui;
 
 import android.os.Looper;
-import android.view.View;
 import android.widget.TextView;
 
 public final class LiveLogUiAppender {
@@ -16,7 +15,6 @@ public final class LiveLogUiAppender {
     public static void append(
             TextView liveLogText,
             LiveLogBuffer liveLogBuffer,
-            boolean liveLogVisible,
             String level,
             String line,
             UiThreadRunner uiThreadRunner
@@ -30,7 +28,6 @@ public final class LiveLogUiAppender {
                 return;
             }
             liveLogText.setText(liveLogBuffer.append(level, line));
-            liveLogText.setVisibility(liveLogVisible ? View.VISIBLE : View.GONE);
         };
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
