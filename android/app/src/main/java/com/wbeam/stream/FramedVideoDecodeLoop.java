@@ -142,9 +142,7 @@ final class FramedVideoDecodeLoop {
 
         long bytes = 0L;
         long inFrames = 0L;
-        long outFrames = 0L;
         long droppedSec = 0L;
-        long tooLateSec = 0L;
         int maxPayloadSeen = 0;
         long payloadGrowEvents = 0L;
         long resyncSuccessSec = 0L;
@@ -153,19 +151,9 @@ final class FramedVideoDecodeLoop {
         long waitGateDropsSec = 0L;
         int decodeNsBufN = 0;
         long lastLog = SystemClock.elapsedRealtime();
-        long lastPresentMs = SystemClock.elapsedRealtime();
-        long lastDecodeProgressMs = SystemClock.elapsedRealtime();
         long expectedSeq = -1L;
         ArrivalClock arrivalClock = new ArrivalClock();
         boolean waitForKeyframe = false;
-        // Number of next rendered frames that must not use drop-late policy
-        // after an idle->active transition. This protects the first typed
-        // character from being dropped on static terminal scenes.
-        int wakeBurstProtectRenders = 0;
-        MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
-        MediaCodecBridge.DrainStats drainStats = new MediaCodecBridge.DrainStats();
-        int pendingDecodeQueue = 0;
-        long lastDrainAttemptMs = 0L;
 
         // After enough frames are decoded, the watchdog is scaled by the observed
         // P90 decode time so that slow devices (ARM v7, low-end SoCs) do not
@@ -173,8 +161,6 @@ final class FramedVideoDecodeLoop {
         // Update every 64 queued frames to amortise the percentile cost.
         long nextAdaptiveUpdateAt = 64L;
         final long frameBudgetMs = Math.max(1L, frameUs / 1_000L);
-        final long wakeBurstIdleThresholdMs = Math.max(120L, frameBudgetMs * 4L);
-        final int wakeBurstProtectRenderCount = 2;
 
         final boolean isPng = (helloFlags & helloCodecPng) != 0;
         final boolean isHevc = !isPng && (helloFlags & helloCodecHevc) != 0;
@@ -204,7 +190,10 @@ final class FramedVideoDecodeLoop {
         }
 
         final int seqGapBudget = StreamBufferMath.computeSeqGapBudget(frameUs, isUltraMode);
-        final boolean dropLateOutput = isUltraMode;
+        // Late output is dropped in ultra mode only; input never is.
+        final Decoder decoder = new Decoder(isUltraMode, Math.max(120L, frameBudgetMs * 4L));
+        final DecoderInputWait inputWait =
+                new DecoderInputWait(decoder, SystemClock::elapsedRealtime, runtimeState::isRunning);
 
         if (!DecoderSupport.codecSupported(videoMime)) {
             throw new UnsupportedCodecException(isHevc ? "H.265" : "H.264");
@@ -223,6 +212,7 @@ final class FramedVideoDecodeLoop {
                 MediaFormat fmt = MediaFormat.createVideoFormat(videoMime, decodeWidth, decodeHeight);
                 codec.configure(fmt, surface, null, 0);
                 codec.start();
+                decoder.codec = codec;
             } catch (Exception e) {
                 if (!DecoderSupport.sizeSupported(codec, videoMime, decodeWidth, decodeHeight)) {
                     throw new UnsupportedCodecException(decodeWidth + " × " + decodeHeight);
@@ -255,7 +245,7 @@ final class FramedVideoDecodeLoop {
                     throw new IOException("decoder flush failed", flushErr);
                 }
                 watchdog.onFlushed(checkMs);
-                pendingDecodeQueue = 0;
+                decoder.pending = 0;
                 waitForKeyframe = true;
                 flushCountSec++;
                 statusListener.onStatus(stateConnecting, "decoder stalled: flushing", 0);
@@ -265,39 +255,8 @@ final class FramedVideoDecodeLoop {
                 streamSocket.setSoTimeout(HEADER_READ_TIMEOUT_MS);
                 WbtpFrameIo.awaitByte(input);
             } catch (SocketTimeoutException timeout) {
-                long nowAfterDrain = SystemClock.elapsedRealtime();
                 if (codec != null) {
-                    boolean shouldDrain = pendingDecodeQueue > 0
-                            || lastDrainAttemptMs == 0L
-                            || (nowAfterDrain - lastDrainAttemptMs) >= DRAIN_IDLE_CHECK_MS;
-                    if (shouldDrain) {
-                        long drainTimeoutUs = pendingDecodeQueue >= decodeQueueMaxFrames ? 16_000 : 12_000;
-                        MediaCodecBridge.drainLatestFrame(
-                                codec,
-                                bufferInfo,
-                                drainStats,
-                                dropLateOutput && wakeBurstProtectRenders <= 0,
-                                drainTimeoutUs
-                        );
-                        lastDrainAttemptMs = nowAfterDrain;
-                        nowAfterDrain = SystemClock.elapsedRealtime();
-                    } else {
-                        drainStats.reset();
-                    }
-                    pendingDecodeQueue = Math.max(0, pendingDecodeQueue - drainStats.releasedCount);
-                    if (drainStats.releasedCount > 0) {
-                        lastDecodeProgressMs = nowAfterDrain;
-                    } else if (pendingDecodeQueue >= decodeQueueMaxFrames
-                            && (nowAfterDrain - lastDecodeProgressMs) > 300) {
-                        pendingDecodeQueue = decodeQueueMaxFrames - 1;
-                    }
-                    if (drainStats.renderedCount > 0) {
-                        outFrames += drainStats.renderedCount;
-                        lastPresentMs = nowAfterDrain;
-                        onFramePresented(nowAfterDrain);
-                        wakeBurstProtectRenders = Math.max(0, wakeBurstProtectRenders - drainStats.renderedCount);
-                    }
-                    tooLateSec += drainStats.droppedLateCount;
+                    decoder.drainIfDue(SystemClock.elapsedRealtime());
                 }
                 continue;
             }
@@ -334,46 +293,8 @@ final class FramedVideoDecodeLoop {
                 expectedSeq = seqU32;
             }
 
-            long nowAfterDrain = SystemClock.elapsedRealtime();
-            boolean decoderBackpressured = false;
             if (codec != null) {
-                boolean shouldDrain = pendingDecodeQueue > 0
-                        || lastDrainAttemptMs == 0L
-                        || (nowAfterDrain - lastDrainAttemptMs) >= DRAIN_IDLE_CHECK_MS;
-                if (shouldDrain) {
-                    // Use a longer first-frame timeout so the decoder has time
-                    // to finish the current frame before we declare it late.
-                    // wakeBurstProtectRenders temporarily suppresses drop-late
-                    // after idle->active transitions so first terminal
-                    // keystrokes are rendered instead of discarded.
-                    long drainTimeoutUs = pendingDecodeQueue >= decodeQueueMaxFrames ? 16_000 : 12_000;
-                    MediaCodecBridge.drainLatestFrame(
-                            codec,
-                            bufferInfo,
-                            drainStats,
-                            dropLateOutput && wakeBurstProtectRenders <= 0,
-                            drainTimeoutUs
-                    );
-                    lastDrainAttemptMs = nowAfterDrain;
-                    nowAfterDrain = SystemClock.elapsedRealtime();
-                } else {
-                    drainStats.reset();
-                }
-                pendingDecodeQueue = Math.max(0, pendingDecodeQueue - drainStats.releasedCount);
-                if (drainStats.releasedCount > 0) {
-                    lastDecodeProgressMs = nowAfterDrain;
-                } else if (pendingDecodeQueue >= decodeQueueMaxFrames
-                        && (nowAfterDrain - lastDecodeProgressMs) > 300) {
-                    pendingDecodeQueue = decodeQueueMaxFrames - 1;
-                }
-                if (drainStats.renderedCount > 0) {
-                    outFrames += drainStats.renderedCount;
-                    lastPresentMs = nowAfterDrain;
-                    onFramePresented(nowAfterDrain);
-                    wakeBurstProtectRenders = Math.max(0, wakeBurstProtectRenders - drainStats.renderedCount);
-                }
-                tooLateSec += drainStats.droppedLateCount;
-                decoderBackpressured = pendingDecodeQueue >= decodeQueueMaxFrames;
+                decoder.drainIfDue(SystemClock.elapsedRealtime());
             }
 
             boolean needsRecoveryScan = !frameIsKey && waitForKeyframe;
@@ -384,35 +305,20 @@ final class FramedVideoDecodeLoop {
 
             if (!useBufferedPayload && codec != null) {
                 bytes += frameHeaderSize + payloadLen;
-                if (decoderBackpressured) {
-                    WbtpFrameIo.skipFully(input, streamReadScratch, payloadLen);
-                    droppedSec++;
-                    expectedSeq = seqU32 + 1;
-                } else {
-                    long t0 = SystemClock.elapsedRealtimeNanos();
-                    if (MediaCodecBridge.queueNalFromStream(codec, input, streamReadScratch, payloadLen, ptsUs, 1_000)) {
-                        long dn = SystemClock.elapsedRealtimeNanos() - t0;
-                        decodeNsBuf[(decodeNsBufN++) & 127] = dn;
-                        inFrames++;
-                        watchdog.onFrameQueued(SystemClock.elapsedRealtime());
-                        if (pendingDecodeQueue == 0) {
-                            long idleGapMs = Math.max(0L, nowAfterDrain - lastPresentMs);
-                            if (idleGapMs >= wakeBurstIdleThresholdMs) {
-                                wakeBurstProtectRenders = Math.max(
-                                        wakeBurstProtectRenders,
-                                        wakeBurstProtectRenderCount
-                                );
-                            }
-                        }
-                        pendingDecodeQueue = Math.min(decodeQueueMaxFrames, pendingDecodeQueue + 1);
-                        lastDecodeProgressMs = nowAfterDrain;
-                        expectedSeq = seqU32 + 1;
-                    } else {
-                        WbtpFrameIo.skipFully(input, streamReadScratch, payloadLen);
-                        droppedSec++;
-                        expectedSeq = seqU32 + 1;
-                    }
+                int inputIndex = inputWait.await();
+                if (inputIndex == DecoderInputWait.STOPPED) {
+                    break;
                 }
+                long t0 = SystemClock.elapsedRealtimeNanos();
+                if (!MediaCodecBridge.queueNalFromStream(
+                        codec, inputIndex, input, streamReadScratch, payloadLen, ptsUs)) {
+                    // Going on without it would smear; a new connection starts with a full picture.
+                    throw new IOException("decoder cannot take a frame of " + payloadLen + " bytes");
+                }
+                decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
+                inFrames++;
+                decoder.onQueued();
+                expectedSeq = seqU32 + 1;
             } else {
                 byte[] grownPayloadBuf = WbtpPayloadBuffer.ensureCapacity(
                         payloadBuf,
@@ -449,8 +355,9 @@ final class FramedVideoDecodeLoop {
                                     surface
                             );
                             codecRef[0] = codec;
-                            boolean spsOk = MediaCodecBridge.queueCodecConfig(codec, legacySps, 2_000);
-                            boolean ppsOk = MediaCodecBridge.queueCodecConfig(codec, legacyPps, 2_000);
+                            decoder.codec = codec;
+                            boolean spsOk = queueConfig(inputWait, codec, legacySps);
+                            boolean ppsOk = queueConfig(inputWait, codec, legacyPps);
                             if (!spsOk || !ppsOk) {
                                 Log.w(tag, "legacy AVC: codec-config enqueue failed"
                                         + SEP_SPS + spsOk + SEP_PPS + ppsOk
@@ -479,11 +386,11 @@ final class FramedVideoDecodeLoop {
                         waitForKeyframe = false;
                         recoveryUnlockSec++;
                         Log.w(tag, "recovery-unlock: seq=" + seqU32 + " key=" + frameIsKey
-                                + SEP_PAYLOAD + payloadLen + SEP_QDECODE + pendingDecodeQueue);
+                                + SEP_PAYLOAD + payloadLen + SEP_QDECODE + decoder.pending);
                         if (!isHevc && !legacyAvcBootstrap) {
                             StreamNalUtils.AvcCsd csd = StreamNalUtils.extractAvcCsd(payloadBuf, payloadLen);
-                            boolean spsOk = csd.sps == null || MediaCodecBridge.queueCodecConfig(codec, csd.sps, 2_000);
-                            boolean ppsOk = csd.pps == null || MediaCodecBridge.queueCodecConfig(codec, csd.pps, 2_000);
+                            boolean spsOk = csd.sps == null || queueConfig(inputWait, codec, csd.sps);
+                            boolean ppsOk = csd.pps == null || queueConfig(inputWait, codec, csd.pps);
                             if (!spsOk || !ppsOk) {
                                 Log.w(tag, "recovery AVC: codec-config enqueue failed"
                                         + SEP_SPS + spsOk + SEP_PPS + ppsOk
@@ -492,47 +399,37 @@ final class FramedVideoDecodeLoop {
                             }
                         }
                     }
-                    boolean canQueue = !waitForKeyframe
-                            && (!decoderBackpressured || isRecovery);
-                    if (canQueue) {
+                    if (!waitForKeyframe) {
+                        int inputIndex = inputWait.await();
+                        if (inputIndex == DecoderInputWait.STOPPED) {
+                            break;
+                        }
                         long t0 = SystemClock.elapsedRealtimeNanos();
-                        if (MediaCodecBridge.queueNal(codec, payloadBuf, 0, payloadLen, ptsUs, 1_000)) {
-                            long dn = SystemClock.elapsedRealtimeNanos() - t0;
-                            decodeNsBuf[(decodeNsBufN++) & 127] = dn;
+                        if (MediaCodecBridge.queueNal(codec, inputIndex, payloadBuf, 0, payloadLen, ptsUs)) {
+                            decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
                             inFrames++;
-                            watchdog.onFrameQueued(SystemClock.elapsedRealtime());
-                            if (pendingDecodeQueue == 0) {
-                                long idleGapMs = Math.max(0L, nowAfterDrain - lastPresentMs);
-                                if (idleGapMs >= wakeBurstIdleThresholdMs) {
-                                    wakeBurstProtectRenders = Math.max(
-                                            wakeBurstProtectRenders,
-                                            wakeBurstProtectRenderCount
-                                    );
-                                }
-                            }
-                            pendingDecodeQueue = Math.min(decodeQueueMaxFrames, pendingDecodeQueue + 1);
-                            lastDecodeProgressMs = nowAfterDrain;
-                            expectedSeq = seqU32 + 1;
+                            decoder.onQueued();
                         } else {
+                            // The frames after this one refer to it.
+                            Log.w(tag, "decoder cannot take a frame; waiting for a full one" + SEP_SEQ + seqU32);
+                            waitForKeyframe = true;
+                            watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
                             droppedSec++;
-                            expectedSeq = seqU32 + 1;
                         }
                     } else {
                         droppedSec++;
-                        if (waitForKeyframe) {
-                            watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
-                        }
-                        if (waitForKeyframe && !isRecovery) {
+                        watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
+                        if (!isRecovery) {
                             waitGateDropsSec++;
                             if ((waitGateDropsSec & 31) == 1) {
                                 Log.w(tag, "waitForKeyframe drop: seq=" + seqU32
                                         + SEP_PAYLOAD + payloadLen
                                         + " dropped=" + waitGateDropsSec
-                                        + SEP_QDECODE + pendingDecodeQueue);
+                                        + SEP_QDECODE + decoder.pending);
                             }
                         }
-                        expectedSeq = seqU32 + 1;
                     }
+                    expectedSeq = seqU32 + 1;
                 }
             }
 
@@ -551,7 +448,7 @@ final class FramedVideoDecodeLoop {
 
             if (nowMs - lastLog >= 1000) {
                 runtimeState.addDroppedTotal(droppedSec);
-                runtimeState.addTooLateTotal(tooLateSec);
+                runtimeState.addTooLateTotal(decoder.tooLate);
                 if (watchdog.isShowing()) {
                     runtimeState.resetReconnectDelayMs();
                     statusListener.onStatus(stateStreaming, STATUS_SHOWING, bytes);
@@ -559,26 +456,26 @@ final class FramedVideoDecodeLoop {
                     statusListener.onStatus(stateConnecting, "receiving video, no picture yet", bytes);
                 }
                 statusListener.onStats(
-                        "fps in/out: " + inFrames + "/" + outFrames
+                        "fps in/out: " + inFrames + "/" + decoder.outFrames
                                 + " | drops: " + runtimeState.getDroppedTotal()
                                 + " | late: " + runtimeState.getTooLateTotal()
-                                + " | q(d/r): " + pendingDecodeQueue + "/" + (drainStats.renderedCount > 0 ? 1 : 0)
+                                + " | q(d/r): " + decoder.pending + "/" + (decoder.stats.renderedCount > 0 ? 1 : 0)
                                 + " | max_payload: " + (maxPayloadSeen / 1024) + "KB"
                                 + " | reconnects: " + runtimeState.getReconnects()
                 );
                 double decodeMsP50 = StreamBufferMath.percentileMs(decodeNsBuf, Math.min(decodeNsBufN, 128), 0.50, decodeNsScratch);
                 double decodeMsP95 = StreamBufferMath.percentileMs(decodeNsBuf, Math.min(decodeNsBufN, 128), 0.95, decodeNsScratch);
-                double renderMsP95 = drainStats.presentationMetrics.renderP95Ms();
+                double renderMsP95 = decoder.stats.presentationMetrics.renderP95Ms();
                 int transportQueueDepth = StreamBufferMath.estimateTransportDepthFrames(
                         Math.max(0, input.available()), Math.max(512, maxPayloadSeen + frameHeaderSize));
-                int queueDecodeDepth = Math.min(decodeQueueMaxFrames, pendingDecodeQueue);
-                int queueRenderDepth = Math.min(renderQueueMaxFrames, drainStats.renderedCount > 0 ? 1 : 0);
+                int queueDecodeDepth = Math.min(decodeQueueMaxFrames, decoder.pending);
+                int queueRenderDepth = Math.min(renderQueueMaxFrames, decoder.stats.renderedCount > 0 ? 1 : 0);
                 double sampleSeconds = Math.max(0.001, (nowMs - lastLog) / 1000.0);
                 statusListener.onClientMetrics(new ClientMetricsSample(
-                        inFrames / sampleSeconds, inFrames / sampleSeconds, outFrames / sampleSeconds,
+                        inFrames / sampleSeconds, inFrames / sampleSeconds, decoder.outFrames / sampleSeconds,
                         (long) (bytes / sampleSeconds),
                         decodeMsP50, decodeMsP95, renderMsP95,
-                        drainStats.presentationMetrics.frameTimeP95Ms(),
+                        decoder.stats.presentationMetrics.frameTimeP95Ms(),
                         transportQueueDepth,
                         queueDecodeDepth,
                         queueRenderDepth,
@@ -591,33 +488,120 @@ final class FramedVideoDecodeLoop {
                                     + " qD=%d/%d qR=%d dec_p95=%.1fms ren_p95=%.1fms"
                                     + " maxPayload=%d grow=%d flush=%d unlock=%d waitDrop=%d wakeProtect=%d"
                                     + " resync_ok=%d noPresent=%d reconn=%d",
-                            inFrames, outFrames, droppedSec, tooLateSec,
+                            inFrames, decoder.outFrames, droppedSec, decoder.tooLate,
                             queueDecodeDepth, decodeQueueMaxFrames,
-                            drainStats.renderedCount > 0 ? 1 : 0,
+                            decoder.stats.renderedCount > 0 ? 1 : 0,
                             decodeMsP95, renderMsP95,
-                            maxPayloadSeen, payloadGrowEvents, flushCountSec, recoveryUnlockSec, waitGateDropsSec, wakeBurstProtectRenders,
+                            maxPayloadSeen, payloadGrowEvents, flushCountSec, recoveryUnlockSec, waitGateDropsSec, decoder.wakeBurstProtectRenders,
                             resyncSuccessSec, watchdog.queuedFrames(), runtimeState.getReconnects()));
                 }
                 bytes = 0;
                 inFrames = 0;
-                outFrames = 0;
+                decoder.outFrames = 0;
                 droppedSec = 0;
-                tooLateSec = 0;
+                decoder.tooLate = 0;
                 maxPayloadSeen = 0;
                 flushCountSec = 0;
                 recoveryUnlockSec = 0;
                 waitGateDropsSec = 0;
                 decodeNsBufN = 0;
-                drainStats.presentationMetrics.clearWindow();
+                decoder.stats.presentationMetrics.clearWindow();
                 lastLog = nowMs;
             }
         }
+    }
+
+    private static boolean queueConfig(DecoderInputWait inputWait, MediaCodec codec, byte[] data)
+            throws IOException {
+        int inputIndex = inputWait.await();
+        return inputIndex != DecoderInputWait.STOPPED
+                && MediaCodecBridge.queueCodecConfig(codec, inputIndex, data);
     }
 
     private void onFramePresented(long nowMs) {
         runtimeState.onFramePresented(nowMs);
         if (watchdog.onFramePresented()) {
             statusListener.onStatus(stateStreaming, STATUS_SHOWING, 0);
+        }
+    }
+
+    /** What the decoder of one connection still holds and what it has shown. */
+    private final class Decoder implements DecoderInputWait.Decoder {
+        private final boolean dropLateOutput;
+        private final long wakeBurstIdleThresholdMs;
+        private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+        final MediaCodecBridge.DrainStats stats = new MediaCodecBridge.DrainStats();
+        MediaCodec codec;
+        /** An estimate of the frames inside the decoder; not every one comes out again. */
+        int pending;
+        long outFrames;
+        long tooLate;
+        /**
+         * Rendered frames still to come that must not be dropped as late. This protects the first
+         * typed character after a still phase.
+         */
+        int wakeBurstProtectRenders;
+        private long lastDrainAttemptMs;
+        private long lastProgressMs = SystemClock.elapsedRealtime();
+        private long lastPresentMs = lastProgressMs;
+
+        Decoder(boolean dropLateOutput, long wakeBurstIdleThresholdMs) {
+            this.dropLateOutput = dropLateOutput;
+            this.wakeBurstIdleThresholdMs = wakeBurstIdleThresholdMs;
+        }
+
+        void drainIfDue(long nowMs) {
+            if (pending > 0 || lastDrainAttemptMs == 0L || nowMs - lastDrainAttemptMs >= DRAIN_IDLE_CHECK_MS) {
+                // Longer with a full queue, so that the decoder can finish a frame.
+                drain(nowMs, pending >= decodeQueueMaxFrames ? 16_000 : 12_000);
+            } else {
+                stats.reset();
+            }
+        }
+
+        private void drain(long nowMs, long firstTimeoutUs) {
+            MediaCodecBridge.drainLatestFrame(
+                    codec,
+                    bufferInfo,
+                    stats,
+                    dropLateOutput && wakeBurstProtectRenders <= 0,
+                    firstTimeoutUs
+            );
+            lastDrainAttemptMs = nowMs;
+            long doneMs = SystemClock.elapsedRealtime();
+            pending = Math.max(0, pending - stats.releasedCount);
+            if (stats.releasedCount > 0) {
+                lastProgressMs = doneMs;
+            } else if (pending >= decodeQueueMaxFrames && doneMs - lastProgressMs > 300) {
+                pending = decodeQueueMaxFrames - 1;
+            }
+            if (stats.renderedCount > 0) {
+                outFrames += stats.renderedCount;
+                lastPresentMs = doneMs;
+                onFramePresented(doneMs);
+                wakeBurstProtectRenders = Math.max(0, wakeBurstProtectRenders - stats.renderedCount);
+            }
+            tooLate += stats.droppedLateCount;
+        }
+
+        void onQueued() {
+            long nowMs = SystemClock.elapsedRealtime();
+            watchdog.onFrameQueued(nowMs);
+            if (pending == 0 && nowMs - lastPresentMs >= wakeBurstIdleThresholdMs) {
+                wakeBurstProtectRenders = Math.max(wakeBurstProtectRenders, 2);
+            }
+            pending = Math.min(decodeQueueMaxFrames, pending + 1);
+            lastProgressMs = nowMs;
+        }
+
+        @Override
+        public int dequeueInput(long timeoutUs) {
+            return codec.dequeueInputBuffer(timeoutUs);
+        }
+
+        @Override
+        public void drainOutput() {
+            drain(SystemClock.elapsedRealtime(), 0);
         }
     }
 }

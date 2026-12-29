@@ -24,17 +24,19 @@ final class MediaCodecBridge {
             long inputTimeoutUs
     ) {
         int inputIndex = codec.dequeueInputBuffer(inputTimeoutUs);
-        if (inputIndex < 0) {
-            return false;
-        }
-        ByteBuffer inputBuffer = getInputBuffer(codec, inputIndex);
+        return inputIndex >= 0 && queueNal(codec, inputIndex, data, offset, size, ptsUs);
+    }
+
+    static boolean queueNal(
+            MediaCodec codec,
+            int inputIndex,
+            byte[] data,
+            int offset,
+            int size,
+            long ptsUs
+    ) {
+        ByteBuffer inputBuffer = emptyInputBuffer(codec, inputIndex, size, ptsUs);
         if (inputBuffer == null) {
-            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
-            return false;
-        }
-        inputBuffer.clear();
-        if (size > inputBuffer.remaining()) {
-            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
             return false;
         }
         inputBuffer.put(data, offset, size);
@@ -42,26 +44,17 @@ final class MediaCodecBridge {
         return true;
     }
 
+    /** Consumes no bytes of the input when it returns false. */
     static boolean queueNalFromStream(
             MediaCodec codec,
+            int inputIndex,
             InputStream input,
             byte[] scratch,
             int size,
-            long ptsUs,
-            long inputTimeoutUs
+            long ptsUs
     ) throws IOException {
-        int inputIndex = codec.dequeueInputBuffer(inputTimeoutUs);
-        if (inputIndex < 0) {
-            return false;
-        }
-        ByteBuffer inputBuffer = getInputBuffer(codec, inputIndex);
+        ByteBuffer inputBuffer = emptyInputBuffer(codec, inputIndex, size, ptsUs);
         if (inputBuffer == null) {
-            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
-            return false;
-        }
-        inputBuffer.clear();
-        if (size > inputBuffer.remaining()) {
-            codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
             return false;
         }
         int remaining = size;
@@ -78,27 +71,27 @@ final class MediaCodecBridge {
         return true;
     }
 
-    static boolean queueCodecConfig(MediaCodec codec, byte[] data, long inputTimeoutUs) {
-        if (codec == null || data == null || data.length == 0) {
-            return false;
-        }
-        int inputIndex = codec.dequeueInputBuffer(inputTimeoutUs);
-        if (inputIndex < 0) {
-            return false;
-        }
-        ByteBuffer inputBuffer = getInputBuffer(codec, inputIndex);
+    static boolean queueCodecConfig(MediaCodec codec, int inputIndex, byte[] data) {
+        ByteBuffer inputBuffer = emptyInputBuffer(codec, inputIndex, data.length, 0);
         if (inputBuffer == null) {
-            codec.queueInputBuffer(inputIndex, 0, 0, 0, 0);
-            return false;
-        }
-        inputBuffer.clear();
-        if (data.length > inputBuffer.remaining()) {
-            codec.queueInputBuffer(inputIndex, 0, 0, 0, 0);
             return false;
         }
         inputBuffer.put(data);
         codec.queueInputBuffer(inputIndex, 0, data.length, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
         return true;
+    }
+
+    /** The buffer to fill, or null after giving it back because it cannot hold {@code size} bytes. */
+    private static ByteBuffer emptyInputBuffer(MediaCodec codec, int inputIndex, int size, long ptsUs) {
+        ByteBuffer inputBuffer = getInputBuffer(codec, inputIndex);
+        if (inputBuffer != null) {
+            inputBuffer.clear();
+            if (size <= inputBuffer.remaining()) {
+                return inputBuffer;
+            }
+        }
+        codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
+        return null;
     }
 
     static MediaCodec createAvcDecoderWithCsd(
