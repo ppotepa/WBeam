@@ -75,7 +75,7 @@ function liveView(stats: StreamStats | null | undefined, use: SessionUse | null 
       stage: "no-picture",
       tone: "warn",
       title: "The device is not showing the picture",
-      detail: "Open the WayBeam app on the device. If it is already open, stop and start again.",
+      detail: "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.",
     };
   }
   return { stage: "live", tone: "ok", title: liveTitle(use), detail: formatStreamStats(stats) };
@@ -133,7 +133,9 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
       }
       return {
         stage: "starting", tone: "busy", title: "Starting",
-        detail: input.startingBackend === "wayland_portal" ? PORTAL_PROMPT : "Waiting for the first picture.",
+        detail: input.startingBackend === "wayland_portal"
+          ? PORTAL_PROMPT
+          : "Waiting for the first picture. Wake and unlock the device if its screen is off.",
       };
     case "RECONNECTING":
       return { stage: "starting", tone: "busy", title: "Reconnecting", detail: "The connection dropped. Trying again." };

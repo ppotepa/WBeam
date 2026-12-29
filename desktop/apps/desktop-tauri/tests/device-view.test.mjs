@@ -56,12 +56,13 @@ test("a stream without frames is not called working", () => {
   assert.match(noFrames.detail, /Display settings/);
   const noClient = view({ stats: stats({ clientReporting: false }) }, live);
   assert.equal(noClient.stage, "no-picture");
-  assert.match(noClient.detail, /WayBeam app on the device/);
+  assert.equal(noClient.detail, "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.");
 });
 
 test("a start without a picture says what to check", () => {
   const starting = { streamState: "STARTING" };
   assert.equal(view({}, starting).title, "Starting");
+  assert.equal(view({}, starting).detail, "Waiting for the first picture. Wake and unlock the device if its screen is off.");
   const slow = view({ slowStart: true, startingBackend: "evdi" }, starting);
   assert.equal(slow.stage, "starting");
   assert.match(slow.detail, /Display settings.*smaller size/s);
