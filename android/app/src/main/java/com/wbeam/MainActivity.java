@@ -22,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.SessionIdentity;
+import com.wbeam.api.SessionStore;
 import com.wbeam.hud.HudOverlayDisplay;
 import com.wbeam.hud.MainHudState;
 import com.wbeam.api.StatusPoller;
@@ -34,7 +35,6 @@ import com.wbeam.hud.MetricSeriesBuffer;
 import com.wbeam.hud.ResourceUsageTracker;
 import com.wbeam.input.CursorOverlayController;
 import com.wbeam.input.ImmersiveModeController;
-import com.wbeam.input.TouchKeyStore;
 import com.wbeam.input.TouchSender;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
@@ -262,7 +262,7 @@ public class MainActivity extends AppCompatActivity {
         if (!applySession(savedInstanceState) && !applySession(extrasOf(getIntent()))) {
             // Opened from the launcher, perhaps while the picture is already on.
             HostApiClient.setSessionIdentity(
-                    HostApiClient.getSessionIdentity().withTouchKey(TouchKeyStore.read(getCacheDir())));
+                    SessionStore.restore(getCacheDir(), HostApiClient.getSessionIdentity()));
         }
         setContentView(R.layout.activity_main);
 
@@ -321,7 +321,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         HostApiClient.setSessionIdentity(session);
-        TouchKeyStore.write(getCacheDir(), session.getTouchKey());
+        SessionStore.write(getCacheDir(), session);
         return true;
     }
 
