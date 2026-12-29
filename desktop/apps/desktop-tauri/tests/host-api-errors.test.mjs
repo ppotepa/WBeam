@@ -94,3 +94,10 @@ test("connecting a device waits 45 seconds before giving up", async (t) => {
 test("a background service action waits 12 seconds before giving up", async (t) => {
   await givesUpAt(t, (api) => api.serviceAction("service_start"), 12_000, SERVICE_TIMEOUT);
 });
+
+test("a curl timeout from the background service is not blamed on the device", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const curl = "curl: (28) Operation timed out after 3001 milliseconds";
+  await assert.rejects(nativeAnswers(curl).connectDevice(device(), "virtual_monitor"), { message: UNREACHABLE });
+  await assert.rejects(nativeAnswers(curl).disconnectDevice(device()), { message: UNREACHABLE });
+});

@@ -26,14 +26,15 @@ const UNREACHABLE_TEXT = "The background service does not answer. Open Settings 
 
 function normalizeApiError(err: unknown, operation: ApiOperation): string {
   const text = formatUnknownError(err);
+  // curl errors come from the background service, even when they say "timed out".
+  if (text.includes("curl")) {
+    console.warn(text);
+    return UNREACHABLE_TEXT;
+  }
   const lower = text.toLowerCase();
   if (lower.includes("timeout") || lower.includes("timed out")) {
     console.warn(text);
     return TIMEOUT_TEXT[operation];
-  }
-  if (text.includes("curl")) {
-    console.warn(text);
-    return UNREACHABLE_TEXT;
   }
   return text;
 }
