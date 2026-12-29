@@ -217,7 +217,7 @@ final class FramedVideoDecodeLoop {
                 if (!DecoderSupport.sizeSupported(codec, videoMime, decodeWidth, decodeHeight)) {
                     throw new UnsupportedCodecException(decodeWidth + " × " + decodeHeight);
                 }
-                throw new IOException("decoder init failed for " + videoMime, e);
+                throw new DecoderException("decoder init failed for " + videoMime, e);
             }
             // Wait for the first IDR so we can extract and queue SPS/PPS as
             // explicit CODEC_CONFIG buffers before handing the decoder any
@@ -233,8 +233,10 @@ final class FramedVideoDecodeLoop {
             long checkMs = SystemClock.elapsedRealtime();
             NoPresentWatchdog.Step stallStep = watchdog.check(checkMs);
             if (stallStep == NoPresentWatchdog.Step.RECONNECT) {
-                throw new IOException("no picture for " + watchdog.waitedMs(checkMs)
-                        + "ms after a frame arrived (" + watchdog.queuedFrames() + " queued)");
+                String stall = "no picture for " + watchdog.waitedMs(checkMs)
+                        + "ms after a frame arrived (" + watchdog.queuedFrames() + " queued)";
+                // Without a flush the decoder may just have had too little to decode.
+                throw watchdog.hasFlushed() ? new DecoderException(stall) : new IOException(stall);
             }
             if (stallStep == NoPresentWatchdog.Step.FLUSH) {
                 Log.w(tag, "no picture for " + watchdog.waitedMs(checkMs) + "ms, "
@@ -242,7 +244,7 @@ final class FramedVideoDecodeLoop {
                 try {
                     codec.flush();
                 } catch (Exception flushErr) {
-                    throw new IOException("decoder flush failed", flushErr);
+                    throw new DecoderException("decoder flush failed", flushErr);
                 }
                 watchdog.onFlushed(checkMs);
                 decoder.pending = 0;
@@ -313,7 +315,7 @@ final class FramedVideoDecodeLoop {
                 if (!MediaCodecBridge.queueNalFromStream(
                         codec, inputIndex, input, streamReadScratch, payloadLen, ptsUs)) {
                     // Going on without it would smear; a new connection starts with a full picture.
-                    throw new IOException("decoder cannot take a frame of " + payloadLen + " bytes");
+                    throw new DecoderException("decoder cannot take a frame of " + payloadLen + " bytes");
                 }
                 decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
                 inFrames++;
@@ -365,10 +367,10 @@ final class FramedVideoDecodeLoop {
                             }
                             waitForKeyframe = true;
                             Log.i(tag, "legacy AVC decoder configured from in-stream SPS/PPS");
-                        } catch (IOException e) {
+                        } catch (DecoderException e) {
                             throw e;
                         } catch (Exception e) {
-                            throw new IOException("legacy AVC bootstrap failed", e);
+                            throw new DecoderException("legacy AVC bootstrap failed", e);
                         }
                     } else {
                         watchdog.onFrameUnusable(SystemClock.elapsedRealtime());

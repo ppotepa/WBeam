@@ -116,6 +116,18 @@ public class ConnectionScreenTest {
         assertEquals(Kind.IDLE, kind());
     }
 
+    @Test public void aNewRunForgetsWhatCouldNotBePlayed() {
+        daemon("STREAMING");
+        video.onPlayerStatus(H264TcpPlayer.STATE_UNSUPPORTED_CODEC, "H.265");
+        in.nowMs += ConnectionScreen.NO_PICTURE_AFTER_MS;
+        video.onNewRun();
+        daemon("STREAMING");
+        // The wait for a picture starts over as well.
+        assertEquals(Kind.STARTING, kind());
+        in.nowMs += ConnectionScreen.NO_PICTURE_AFTER_MS;
+        assertEquals(Kind.NO_PICTURE, kind());
+    }
+
     @Test public void aPictureThatIsTooLargeIsNamed() {
         daemon("STREAMING");
         video.onPlayerStatus(H264TcpPlayer.STATE_UNSUPPORTED_CODEC, "2560 × 1600");

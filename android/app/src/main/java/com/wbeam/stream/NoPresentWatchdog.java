@@ -76,6 +76,11 @@ final class NoPresentWatchdog {
         return showing;
     }
 
+    /** True when the decoder was flushed and has shown nothing since. */
+    boolean hasFlushed() {
+        return flushed;
+    }
+
     int queuedFrames() {
         return queuedFrames;
     }

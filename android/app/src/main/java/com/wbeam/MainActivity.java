@@ -534,10 +534,13 @@ public class MainActivity extends AppCompatActivity {
     private void noteDaemonStatus(String state, long runId, String lastError) {
         hostPolled = true;
         hostError = hostErrorTracker.update(state, lastError);
-        localVideo.onDaemonState(state, SystemClock.elapsedRealtime());
-        if (runId != daemon.runId && streamCoordinator != null) {
-            streamCoordinator.retryUnsupportedCodec();
+        if (runId != daemon.runId) {
+            localVideo.onNewRun();
+            if (streamCoordinator != null) {
+                streamCoordinator.onNewRun();
+            }
         }
+        localVideo.onDaemonState(state, SystemClock.elapsedRealtime());
     }
 
     private void handleDaemonOffline(boolean wasReachable, Exception e) {

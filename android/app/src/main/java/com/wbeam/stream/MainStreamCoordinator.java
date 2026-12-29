@@ -68,12 +68,17 @@ public final class MainStreamCoordinator {
     }
 
     /**
-     * Allows another attempt after the player gave up on an unsupported codec.
-     * Call it for a new daemon run, which may use a different codec.
+     * A new daemon run may use another codec or size: tries again after giving up on one, and
+     * counts decoder failures anew.
      */
-    public void retryUnsupportedCodec() {
-        if (player != null && player.hasUnsupportedCodec()) {
+    public void onNewRun() {
+        if (player == null) {
+            return;
+        }
+        if (player.hasUnsupportedCodec()) {
             stopPlaybackOnly();
+        } else {
+            player.onNewRun();
         }
     }
 

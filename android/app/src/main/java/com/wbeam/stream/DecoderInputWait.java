@@ -43,7 +43,7 @@ final class DecoderInputWait {
     /**
      * The index of a free input buffer, or {@link #STOPPED}.
      *
-     * @throws IOException when the decoder is stuck
+     * @throws DecoderException when the decoder is stuck
      */
     int await() throws IOException {
         int index = decoder.dequeueInput(FIRST_TRY_US);
@@ -59,7 +59,7 @@ final class DecoderInputWait {
             }
             long waitedMs = clock.nowMs() - startMs;
             if (waitedMs >= STUCK_AFTER_MS) {
-                throw new IOException("decoder took no input for " + waitedMs + "ms");
+                throw new DecoderException("decoder took no input for " + waitedMs + "ms");
             }
         }
         return STOPPED;

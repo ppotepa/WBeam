@@ -84,6 +84,7 @@ public final class H264TcpPlayer {
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
     private volatile boolean unsupportedCodec;
+    private final DecoderFailures decoderFailures = new DecoderFailures();
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
@@ -165,6 +166,10 @@ public final class H264TcpPlayer {
 
     public boolean hasUnsupportedCodec() {
         return unsupportedCodec;
+    }
+
+    void onNewRun() {
+        decoderFailures.onNewRun();
     }
 
     /** Elapsed-realtime of the newest frame shown on this device, 0 when there was none. */
@@ -252,7 +257,7 @@ public final class H264TcpPlayer {
 
         PlayerRuntimeState runtimeState = new PlayerRuntimeState();
 
-        new FramedVideoDecodeLoop(
+        FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
                 surface,
                 statusListener,
@@ -281,7 +286,18 @@ public final class H264TcpPlayer {
                 ),
                 STATE_CONNECTING,
                 STATE_STREAMING
-        ).run(input, socket, codecRef, helloFlags, streamSessionId, hdrBuf, payloadBuf);
+        );
+        try {
+            decodeLoop.run(input, socket, codecRef, helloFlags, streamSessionId, hdrBuf, payloadBuf);
+        } catch (IOException | IllegalStateException e) {
+            UnsupportedCodecException giveUp =
+                    decoderFailures.onConnectionFailed(e, isHevc, resolvedWidth, resolvedHeight);
+            if (giveUp != null) {
+                Log.e(TAG, "the decoder failed again and again", e);
+                throw giveUp;
+            }
+            throw e;
+        }
     }
 
     private static int resolveDimension(int helloDimension, int fallbackDimension) {
@@ -403,6 +419,7 @@ public final class H264TcpPlayer {
         @Override
         public void onFramePresented(long nowMs) {
             lastPresentAtMs = nowMs;
+            decoderFailures.onPicture();
         }
 
         @Override

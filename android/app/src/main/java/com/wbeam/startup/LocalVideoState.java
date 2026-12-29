@@ -33,6 +33,12 @@ public final class LocalVideoState {
         }
     }
 
+    /** A new run on the computer may send another codec or size, so it is tried again. */
+    public void onNewRun() {
+        unsupportedCodec = null;
+        waitingSinceMs = NOT_WAITING;
+    }
+
     public void reset() {
         showing = false;
         shownBefore = false;

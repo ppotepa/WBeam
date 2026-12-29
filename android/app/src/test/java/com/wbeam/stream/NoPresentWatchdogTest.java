@@ -56,7 +56,9 @@ public class NoPresentWatchdogTest {
         for (int i = 0; i < 12; i++) watchdog.onFrameQueued(1_000L + i * 16L);
         assertEquals(NONE, watchdog.check(1_000L + FLUSH_MS - 1L));
         assertEquals(NoPresentWatchdog.Step.FLUSH, watchdog.check(1_000L + FLUSH_MS));
+        assertFalse(watchdog.hasFlushed());
         watchdog.onFlushed(2_500L);
+        assertTrue(watchdog.hasFlushed());
         assertFalse(watchdog.isShowing());
         assertEquals(NONE, watchdog.check(2_500L + AFTER_FLUSH_MS - 1L));
         assertEquals(RECONNECT, watchdog.check(2_500L + AFTER_FLUSH_MS));
