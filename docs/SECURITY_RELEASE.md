@@ -19,8 +19,9 @@ The two listeners have independent bind settings. Check actual sockets with
 ### Requests from web pages
 
 The control API refuses requests that look like they come from a web page: a
-request with an `Origin` header, a cross-site `Sec-Fetch-Site`, or a `Host` that
-is neither an IP address nor `localhost` gets `403`. Programs on the same computer
+request with an `Origin` header, a `Sec-Fetch-Site` other than `none` or
+`same-origin` (so `same-site` and `cross-site` too), or a `Host` that is neither an
+IP address nor `localhost` gets `403`. Programs on the same computer
 can still call the API, because they send none of these headers.
 
 ### Explicit trusted-network access
