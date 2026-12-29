@@ -141,7 +141,6 @@ final class MediaCodecBridge {
     ) {
         stats.reset();
         int latestRenderableIndex = -1;
-        long latestRenderablePtsUs = -1L;
         long timeoutUs = firstTimeoutUs;
 
         while (true) {
@@ -160,14 +159,12 @@ final class MediaCodecBridge {
                         stats.droppedLateCount++;
                     }
                     latestRenderableIndex = outputIndex;
-                    latestRenderablePtsUs = info.presentationTimeUs;
                 } else {
                     long renderStartNs = SystemClock.elapsedRealtimeNanos();
                     codec.releaseOutputBuffer(outputIndex, true);
                     long renderFinishedNs = SystemClock.elapsedRealtimeNanos();
                     stats.presentationMetrics.record(renderStartNs, renderFinishedNs);
                     stats.renderedCount++;
-                    stats.lastRenderedPtsUs = info.presentationTimeUs;
                     stats.renderNsMax = Math.max(
                             stats.renderNsMax,
                             renderFinishedNs - renderStartNs
@@ -188,7 +185,6 @@ final class MediaCodecBridge {
             long renderFinishedNs = SystemClock.elapsedRealtimeNanos();
             stats.presentationMetrics.record(renderStartNs, renderFinishedNs);
             stats.renderedCount = 1;
-            stats.lastRenderedPtsUs = latestRenderablePtsUs;
             stats.renderNsMax = renderFinishedNs - renderStartNs;
         }
     }
@@ -209,14 +205,12 @@ final class MediaCodecBridge {
         int renderedCount;
         int droppedLateCount;
         long renderNsMax;
-        long lastRenderedPtsUs;
 
         void reset() {
             releasedCount = 0;
             renderedCount = 0;
             droppedLateCount = 0;
             renderNsMax = 0;
-            lastRenderedPtsUs = -1L;
         }
     }
 }

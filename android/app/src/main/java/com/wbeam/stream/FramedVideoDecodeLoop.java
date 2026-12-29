@@ -156,7 +156,7 @@ final class FramedVideoDecodeLoop {
         long lastPresentMs = SystemClock.elapsedRealtime();
         long lastDecodeProgressMs = SystemClock.elapsedRealtime();
         long expectedSeq = -1L;
-        StreamTimestampMapper timestampMapper = new StreamTimestampMapper();
+        ArrivalClock arrivalClock = new ArrivalClock();
         boolean waitForKeyframe = false;
         // Number of next rendered frames that must not use drop-late policy
         // after an idle->active transition. This protects the first typed
@@ -312,8 +312,7 @@ final class FramedVideoDecodeLoop {
             }
             boolean frameIsKey = frameHeader.frameIsKey;
             long seqU32 = frameHeader.seqU32;
-            long ptsUs = timestampMapper.map(
-                    frameHeader.ptsUs, SystemClock.elapsedRealtimeNanos() / 1_000L);
+            long ptsUs = arrivalClock.next(System.nanoTime() / 1_000L);
             int payloadLen = frameHeader.payloadLen;
 
             WbtpPayloadBuffer.validatePayloadLength(payloadLen, framePayloadHardCap);
