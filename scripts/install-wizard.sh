@@ -521,7 +521,9 @@ validate_install() {
     echo "  service: $(systemctl --user is-active "$SERVICE_NAME" 2>/dev/null || echo unknown)"
   fi
   if command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 2 "http://127.0.0.1:${CONTROL_PORT}/v1/health" >/dev/null 2>&1; then
+    # The service has only just been started.
+    if curl -fsS --max-time 2 --retry 5 --retry-delay 1 --retry-connrefused \
+      "http://127.0.0.1:${CONTROL_PORT}/v1/health" >/dev/null 2>&1; then
       echo "  control API: ok"
     else
       echo "  control API: not reachable yet"
@@ -534,6 +536,22 @@ adb_rows() {
   adb devices | awk -F'\t' -v OFS='\t' 'NF >= 2 { print $1, $2 }'
 }
 
+# A device can be connected twice, over a cable and over Wi-Fi.
+one_connection_per_device() {
+  local serial id seen=$'\n'
+  while IFS= read -r serial; do
+    [[ -n "$serial" ]] || continue
+    id=""
+    # Emulators all have the same serial number.
+    [[ "$serial" == emulator-* ]] ||
+      id="$(timeout 5 adb -s "$serial" shell getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r' || true)"
+    [[ -n "$id" ]] || id="$serial"
+    [[ "$seen" == *$'\n'"$id"$'\n'* ]] && continue
+    seen+="$id"$'\n'
+    printf '%s\n' "$serial"
+  done
+}
+
 select_adb_device() {
   local attempt=0
   local rows devices unauthorized offline serial status selected choice
@@ -542,6 +560,7 @@ select_adb_device() {
     adb start-server >/dev/null 2>&1 || true
     rows="$(adb_rows || true)"
     devices="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "device" { print $1 }')"
+    [[ -n "$ANDROID_SERIAL" ]] || devices="$(one_connection_per_device <<< "$devices")"
     unauthorized="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "unauthorized" { print $1 }')"
     offline="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "offline" { print $1 }')"
 
@@ -753,6 +772,10 @@ main() {
 
   if [[ "$REBOOT_REQUIRED" -eq 1 ]]; then
     warn "reboot is required before EVDI can be used."
+  fi
+  if [[ "$DEVICE_ONLY" -eq 1 && "$DEVICE_STATE" != ok:* && "$DEVICE_STATE" != dry-run ]]; then
+    err "no device was set up"
+    return 1
   fi
   log "done"
 }

@@ -40,7 +40,8 @@ echo "[build_rpm] Building desktop Tauri app..."
   cd "${ROOT_DIR}/desktop/apps/desktop-tauri"
   npm ci
   npm run build
-  cargo build --release --manifest-path src-tauri/Cargo.toml
+  # Without this feature the app looks for its page on the development server.
+  cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
 )
 write_version_manifest
 

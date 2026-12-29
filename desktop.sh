@@ -287,7 +287,8 @@ run_release() {
     fi
     npm run build
     desktop_apply_tauri_stability_env
-    exec cargo run --release --manifest-path src-tauri/Cargo.toml
+    # Without this feature the app looks for its page on the development server.
+    exec cargo run --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
   ) 2>&1 | tee -a "$log_file"
 }
 

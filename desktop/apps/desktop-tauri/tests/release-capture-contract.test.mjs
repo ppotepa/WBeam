@@ -46,3 +46,11 @@ test("starting asks the EVDI-only doctor, never the legacy X11 one", () => {
   // Every start goes through the launcher and its checks.
   assert.doesNotMatch(app, /session\.connectDevice\(/);
 });
+
+test("every release build of the panel carries its own page", () => {
+  for (const script of ["desktop.sh", "scripts/ci/build_deb.sh", "scripts/ci/build_rpm.sh"]) {
+    const builds = read(`../../../../${script}`).match(/^.*cargo (?:build|run) --release.*src-tauri.*$/gm);
+    assert.equal(builds?.length, 1, script);
+    assert.match(builds[0], /--features tauri\/custom-protocol/, script);
+  }
+});
