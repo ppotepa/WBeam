@@ -75,7 +75,6 @@ import com.wbeam.ui.MainViewBindingCoordinator;
 import com.wbeam.ui.SettingsSelectionReader;
 import com.wbeam.ui.SettingsUiSupport;
 import com.wbeam.ui.SettingsPresets;
-import com.wbeam.ui.SettingsPayloadBuilder;
 import com.wbeam.ui.SettingsPanelController;
 import com.wbeam.ui.StreamConfigResolver;
 import com.wbeam.ui.state.MainStatusState;
@@ -497,11 +496,6 @@ public class MainActivity extends AppCompatActivity {
                                 )
                         ),
                         this::handleDaemonOffline,
-                        () -> requestStartGuarded(false, true),
-                        () -> appendLiveLog(
-                                "W",
-                                "auto-start paused after failed capture; tap Start Live to retry"
-                        ),
                         this::ensureDecoderRunning
                 )
         );
@@ -677,8 +671,7 @@ public class MainActivity extends AppCompatActivity {
         settingsPanelController = bound.getSettingsPanelController();
         connectionScreenView = new ConnectionScreenView(
                 this,
-                this::retryConnection,
-                () -> MainUiControlsCoordinator.showSettingsPanel(settingsPanelController)
+                this::retryConnection
         );
         liveBar = new LiveBarController(
                 findViewById(R.id.liveBar),
@@ -846,7 +839,6 @@ public class MainActivity extends AppCompatActivity {
                         .setScheduleSimpleMenuAutoHideTask(this::scheduleSimpleMenuAutoHide)
                         .setOnApplyAndStartTask(() -> {
                             applySimpleMenuToSettings();
-                            requestStartGuarded(false, true);
                             hideSimpleMenu();
                         })
         );
@@ -862,8 +854,6 @@ public class MainActivity extends AppCompatActivity {
         bindButton(R.id.logButton,
                 () -> uiState.liveLogVisible = MainActivityUiBinder.applyLiveLogPanelState(
                         uiState.liveLogVisible, liveLogText, logButton));
-        bindButton(R.id.quickStartButton, () -> requestStartGuarded(true, true));
-        bindButton(R.id.startButton, () -> requestStartGuarded(true, true));
         bindButton(R.id.quickStopButton, () -> {
             if (sessionController != null) sessionController.requestStop(true);
         });
@@ -896,7 +886,6 @@ public class MainActivity extends AppCompatActivity {
         });
         bindButton(R.id.applySettingsButton, () -> {
             refreshSettingsUi(true);
-            requestStartGuarded(true, true);
             hideSettingsPanel();
         });
 
@@ -1060,7 +1049,6 @@ public class MainActivity extends AppCompatActivity {
     private SessionUiBridge buildSessionUiBridge() {
         return SessionUiBridgeFactory.create(
                 this,
-                statusPoller,
                 this::updateStatus,
                 status -> {
                     if (status == null) {
@@ -1082,18 +1070,8 @@ public class MainActivity extends AppCompatActivity {
                     );
                     refreshUiAfterDaemonStateChange();
                 },
-                this::ensureDecoderRunning,
                 this::stopLiveView,
-                line -> appendLiveLog("W", line),
-                this::handleApiFailure,
-                () -> SettingsPayloadBuilder.buildPayload(
-                        getSelectedProfile(),
-                        getSelectedEncoder(),
-                        getSelectedCursorMode(),
-                        effectiveStreamConfig(),
-                        intraOnlyEnabled,
-                        isLegacyAndroidDevice()
-                )
+                this::handleApiFailure
         );
     }
 
@@ -1117,21 +1095,6 @@ public class MainActivity extends AppCompatActivity {
                 daemon.reachable,
                 uiState.handshakeResolved,
                 daemon.buildRevision
-        );
-    }
-
-    private void requestStartGuarded(boolean userAction, boolean ensureViewer) {
-        MainSessionControlCoordinator.requestStartGuarded(
-                new MainSessionControlCoordinator.RequestStartInput()
-                        .setContext(this)
-                        .setUserAction(userAction)
-                        .setEnsureViewer(ensureViewer)
-                        .setDaemonReachable(daemon.reachable)
-                        .setHandshakeResolved(uiState.handshakeResolved)
-                        .setDaemonBuildRevision(daemon.buildRevision)
-                        .setStatusSink(this::updateStatus)
-                        .setLineLogger(this::appendLiveLog)
-                        .setStartRequester(sessionController::requestStart)
         );
     }
 

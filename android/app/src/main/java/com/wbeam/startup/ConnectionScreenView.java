@@ -22,7 +22,7 @@ public final class ConnectionScreenView {
     private final TextView detailsText;
     private boolean visible;
 
-    public ConnectionScreenView(Activity activity, Runnable onTryAgain, Runnable onOpenSettings) {
+    public ConnectionScreenView(Activity activity, Runnable onTryAgain) {
         this.activity = activity;
         root = activity.findViewById(R.id.connectionScreen);
         title = activity.findViewById(R.id.connectionTitle);
@@ -35,7 +35,6 @@ public final class ConnectionScreenView {
         visible = root.getVisibility() == View.VISIBLE;
 
         tryAgainButton.setOnClickListener(v -> onTryAgain.run());
-        activity.findViewById(R.id.connectionSettings).setOnClickListener(v -> onOpenSettings.run());
         detailsButton.setOnClickListener(v -> {
             boolean show = detailsPanel.getVisibility() != View.VISIBLE;
             detailsPanel.setVisibility(show ? View.VISIBLE : View.GONE);

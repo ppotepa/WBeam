@@ -36,8 +36,6 @@ public final class StatusPoller {
     private static final int  METRICS_POLL_EVERY_STREAMING_HIDDEN = 2;
     private static final long STATUS_UI_HEARTBEAT_MS   = 2_000L;
     private static final long ENSURE_DECODER_INTERVAL_MS = 1_000L;
-    private static final long AUTO_START_COOLDOWN_BASE_MS = 4_000L;
-    private static final long AUTO_START_COOLDOWN_MAX_MS  = 30_000L;
 
     // ── Daemon state constants ─────────────────────────────────────────────────
     private static final String STATE_IDLE          = "IDLE";
@@ -78,12 +76,7 @@ public final class StatusPoller {
     private long    lastEnsureDecoderAtMs = 0L;
     private long    nextHealthPollAtMs = 0L;
 
-    // ── Auto-start state (shared with StreamSessionController via getters/setters) ──
-    private long    suppressAutoStartUntil = 0L;
-    private boolean autoStartPending       = false;
-    private long    lastAutoStartAt        = 0L;
-    private int     autoStartFailCount     = 0;
-    private int     reconnectPollCount     = 0;
+    private int     reconnectPollCount = 0;
 
     // ── Infrastructure ────────────────────────────────────────────────────────
     private final Handler         uiHandler;
@@ -131,12 +124,6 @@ public final class StatusPoller {
         /** Called on UI thread for each failed poll once the daemon counts as unreachable. */
         void onDaemonOffline(boolean wasReachableBeforeThisPoll, Exception e);
 
-        /** Called on UI thread when auto-start should be triggered. */
-        void onAutoStartRequired();
-
-        /** Called on UI thread when auto-start should be suppressed (failed capture). */
-        void onAutoStartFailed();
-
         /** Called on UI thread to start the decoder (STREAMING state confirmed). */
         void ensureDecoderRunning();
     }
@@ -182,30 +169,7 @@ public final class StatusPoller {
         daemonBuildRevision = "-";
         daemonStateLogInitialized = false;
         nextHealthPollAtMs = 0L;
-        autoStartPending = false;
         reconnectPollCount = 0;
-    }
-
-    // ── Auto-start helpers (called by StreamSessionController) ────────────────
-
-    public void suppressAutoStart(long durationMs) {
-        suppressAutoStartUntil = SystemClock.elapsedRealtime() + durationMs;
-    }
-
-    public void clearAutoStartSuppression() {
-        suppressAutoStartUntil = 0L;
-    }
-
-    public void permanentlySuppressAutoStart() {
-        suppressAutoStartUntil = Long.MAX_VALUE / 2;
-    }
-
-    public void setAutoStartPending(boolean pending) {
-        autoStartPending = pending;
-    }
-
-    public void recordAutoStartAttempt() {
-        lastAutoStartAt = SystemClock.elapsedRealtime();
     }
 
     // ── Daemon state getters (query from UI thread) ────────────────────────────
@@ -316,20 +280,10 @@ public final class StatusPoller {
         }
 
         if (STATE_STREAMING.equals(daemonState)) {
-            autoStartPending = false;
-            autoStartFailCount = 0;
             if (statusChanged || (nowMs - lastEnsureDecoderAtMs) >= ENSURE_DECODER_INTERVAL_MS) {
                 lastEnsureDecoderAtMs = nowMs;
                 callbacks.ensureDecoderRunning();
             }
-            return;
-        }
-
-        if (autoStartPending && STATE_IDLE.equals(daemonState) && !isAutoStartSuppressed()) {
-            autoStartPending = false;
-            autoStartFailCount++;
-            permanentlySuppressAutoStart();
-            callbacks.onAutoStartFailed();
         }
     }
 
@@ -394,8 +348,7 @@ public final class StatusPoller {
         if (offlineDecider.isFailing()) {
             return STATUS_POLL_FAILING_MS;
         }
-        if (autoStartPending
-                || STATE_CONNECTING.equals(daemonState)
+        if (STATE_CONNECTING.equals(daemonState)
                 || STATE_STARTING.equals(daemonState)
                 || STATE_RECONNECTING.equals(daemonState)) {
             // Exponential backoff: 200 → 400 → 800 → 1600 → 2000 (capped)
@@ -459,15 +412,6 @@ public final class StatusPoller {
             );
         }
         return merged;
-    }
-
-    private boolean isAutoStartSuppressed() {
-        long nowMs = SystemClock.elapsedRealtime();
-        long cooldown = Math.min(
-                AUTO_START_COOLDOWN_BASE_MS << Math.min(autoStartFailCount, 3),
-                AUTO_START_COOLDOWN_MAX_MS);
-        return nowMs < suppressAutoStartUntil
-                || (nowMs - lastAutoStartAt) < cooldown;
     }
 
     private static void putQuietly(JSONObject obj, String key, Object value) {

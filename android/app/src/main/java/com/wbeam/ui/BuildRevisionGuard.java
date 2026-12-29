@@ -1,7 +1,5 @@
 package com.wbeam.ui;
 
-import java.util.Locale;
-
 public final class BuildRevisionGuard {
     private BuildRevisionGuard() {
     }
@@ -25,15 +23,6 @@ public final class BuildRevisionGuard {
             return false;
         }
         return !hostRev.equals(appRev);
-    }
-
-    public static String buildMismatchMessage(String appBuildRevision, String daemonBuildRevision) {
-        return String.format(
-                Locale.US,
-                "Build mismatch: app=%s host=%s (redeploy APK or rebuild host)",
-                appBuildRevision,
-                daemonBuildRevision
-        );
     }
 
     private static String normalizeRevision(String revision) {

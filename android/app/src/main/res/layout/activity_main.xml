@@ -373,17 +373,6 @@
                         android:textIsSelectable="true"
                         android:textSize="16sp" />
 
-                    <Button
-                        android:id="@+id/connectionSettings"
-                        style="@style/Widget.MaterialComponents.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:minHeight="56dp"
-                        android:letterSpacing="0"
-                        android:text="@string/screen_settings"
-                        android:textAllCaps="false"
-                        android:textColor="#93C5FD"
-                        android:textSize="16sp" />
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>

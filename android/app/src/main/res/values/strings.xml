@@ -27,7 +27,6 @@
     <string name="screen_details_hide">Hide details</string>
     <string name="screen_details">App version: %1$s\nComputer version: %2$s\nComputer: %3$s (%4$s)\nAddress: %5$s\nSession: %6$s, port %7$d\nState on the computer: %8$s\nState on this device: %9$s</string>
     <string name="screen_details_error">Last message: %1$s</string>
-    <string name="screen_settings">Settings</string>
 
     <!-- Bar over the live picture -->
     <string name="live_picture">Picture from the computer. Tap for the status and the Disconnect button.</string>

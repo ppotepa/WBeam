@@ -34,8 +34,6 @@ public final class StatusPollerCallbacksFactory {
     public static StatusPoller.Callbacks create(
             final DaemonStatusUpdate daemonStatusUpdate,
             final DaemonOffline daemonOffline,
-            final Action autoStartRequired,
-            final Action autoStartFailed,
             final Action ensureDecoderRunning
     ) {
         return new StatusPoller.Callbacks() {
@@ -71,16 +69,6 @@ public final class StatusPollerCallbacksFactory {
             @Override
             public void onDaemonOffline(boolean wasReachable, Exception e) {
                 daemonOffline.onDaemonOffline(wasReachable, e);
-            }
-
-            @Override
-            public void onAutoStartRequired() {
-                autoStartRequired.run();
-            }
-
-            @Override
-            public void onAutoStartFailed() {
-                autoStartFailed.run();
             }
 
             @Override
