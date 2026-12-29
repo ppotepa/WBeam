@@ -1,84 +1,144 @@
 <p align="center">
-  <a href="docs/assets/wbeam.svg"><img src="docs/assets/wbeam.png" alt="WayBeam logo" width="104" height="104"></a>
+  <a href="docs/assets/wbeam.svg"><img src="docs/assets/wbeam.png" alt="WayBeam logo" width="96" height="96"></a>
 </p>
 
 <h1 align="center">WayBeam</h1>
 
-<p align="center"><strong>A Linux display on your Android device, over USB.</strong></p>
+<p align="center"><strong>Your Android tablet or phone as a display for Linux, with touch.</strong></p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="docs/README.md">Documentation</a> ·
-  <a href="docs/repo-structure.md">Architecture</a> ·
-  <a href="docs/agents.workflow.md">Development</a> ·
-  <a href="https://github.com/ppotepa/WBeam/releases">Releases</a>
+  <a href="#install">Install</a> ·
+  <a href="#first-picture">First picture</a> ·
+  <a href="docs/USER_GUIDE.md">User guide</a> ·
+  <a href="#if-something-does-not-work">Help</a> ·
+  <a href="docs/README.md">All documentation</a>
 </p>
 
-WayBeam captures an EVDI virtual display or a Wayland ScreenCast source, encodes
-H.264/H.265 where supported, and streams to an Android decoder. The Rust daemon
-owns capture and sessions; the Tauri desktop app handles setup and controls.
-The standard USB path uses `adb reverse`, so it needs no Wi-Fi configuration.
+<p align="center">
+  <img src="docs/images/extended-desktop.png" alt="A Linux desktop with a code editor and the WayBeam panel, and next to it a tablet that shows another window of the same desktop" width="860">
+</p>
 
-**Status:** source development. Fedora 43 and Ubuntu 24.04 with GNOME Wayland
-are release acceptance targets, not a claim of hardware certification. See the
-[release checklist](docs/release-checklist.md) for the evidence required before
-publication.
+<p align="center"><em>One desktop on two screens: the computer on the left, a tablet on the right.</em></p>
 
-The application is now **WayBeam**. Existing package IDs, settings and service
-names remain compatible; see [branding and upgrades](docs/BRANDING.md).
+- **Extend the desktop.** The device becomes one more display. Drag windows to it.
+- **Mirror a screen.** The device shows a display that you already have.
+- **Touch.** Tap, scroll, drag and pinch on the device to use the computer.
+- **Cable or Wi-Fi.** Both go through Android's own debugging connection (`adb`).
+- **Several devices at once**, each with its own size, quality and touch setting.
 
-## Quick start
+The computer runs a small background service. A panel window starts and stops the
+picture, and an app on the device shows it.
 
-For this quick start, use a Linux Wayland session, a data-capable USB cable, and an Android device
-with USB debugging enabled. **Android 5.0 / API 21+ is needed for the standard
-`adb reverse` path.** The app's configured minimum is API 17; older devices need
-a separately configured direct/tethered connection. See [Android setup](android/README.md).
+## What works where
+
+| | Fedora 43 (GNOME 49) | Debian 12 (GNOME 43) | Ubuntu 24.04 (GNOME) | Other Wayland desktops |
+| --- | --- | --- | --- | --- |
+| Extend the desktop | Yes | Yes, with the EVDI driver | Expected, not tested yet | Not tested |
+| Mirror a screen | Yes | Yes | Expected, not tested yet | Not tested |
+| Touch | Yes | Yes | Expected, not tested yet | No, GNOME only |
+
+"Yes" means tried with one real tablet and a virtual computer. It is not a promise for every
+graphics card and kernel. On Ubuntu 24.04 the installation below was tried up to the finished
+programs, but not yet with a picture on a device.
+X11 sessions are not supported.
+
+**On the device** you need Android 5 or newer for a cable, Android 7 for touch and
+Android 11 for Wi-Fi. For Android 4.2 to 4.4 see the [Android notes](android/README.md#compatibility-and-transport).
+
+## Install
+
+There are no ready packages yet, so you build WayBeam from source. The installer does most
+of it. Run everything as your normal user; it asks for the administrator password when
+it needs it.
+
+### 1. Prepare the computer
+
+**Fedora:** `sudo dnf install git` is enough. The installer brings the rest.
+
+**Debian 12 and Ubuntu 24.04:** the installer adds the video libraries, but these tools must be
+there first:
+
+```bash
+sudo apt update
+sudo apt install git curl unzip adb nodejs npm openjdk-17-jdk-headless \
+  libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+
+# Rust. The version in the system packages is too old.
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+
+# Android command-line tools, needed to build the app. The last line shows Google's licenses.
+mkdir -p ~/Android/Sdk/cmdline-tools
+curl -fLo /tmp/android-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+mv /tmp/android-tools/cmdline-tools ~/Android/Sdk/cmdline-tools/latest
+~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --licenses
+```
+
+### 2. Prepare the device
+
+1. Open **Settings**, then **About**, and tap **Build number** seven times. This unlocks **Developer options**.
+2. In **Developer options**, turn on **USB debugging**.
+3. Connect the cable and tap **Allow** on the device.
+
+No cable? Then use [Wi-Fi](docs/USER_GUIDE.md#connect-a-device) later: type `skip` when the installer
+asks for the device, and run `./waybeam device setup` once it is connected. That builds the app and
+puts it on the device.
+
+### 3. Run the installer
 
 ```bash
 git clone https://github.com/ppotepa/WBeam.git
 cd WBeam
-
-./install-waybeam --dry-run
-./install-waybeam --backend wayland
-./desktop.sh
+./install-waybeam
 ```
 
-The installer prepares the host, a systemd user service and Android onboarding.
-Accept the USB debugging prompt on the device and the ScreenCast permission
-dialog on the host. Source builds also require Rust/Cargo, Node/npm, a supported
-JDK and the Android SDK; automatic provisioning differs by distribution.
-Read the [installer guide](docs/INSTALLER_WIZARD.md) for prerequisites, EVDI
-selection and the Debian/Ubuntu limits; use the [Fedora guide](docs/FEDORA_43_SETUP.md)
-for its full bootstrap flow.
+It asks how to capture the screen, shows its plan and waits for your yes:
 
-Already developing from a checkout? `./redeploy-local` rebuilds and deploys the
-host, desktop and Android app. It stops the current daemon, replaces its user
-service setup and deploys to connected devices; see the
-[development workflow](docs/agents.workflow.md).
+| Choice | Take it when | Good to know |
+| --- | --- | --- |
+| **1. Wayland Portal** | You want to mirror a screen, or to try WayBeam without a driver | Your desktop asks for permission when you start. It can't extend the desktop on Debian 12, and it has touch only when you mirror. |
+| **2. EVDI virtual display** | You want an extra display with touch, or several devices at once | Installs a kernel driver. If your computer uses Secure Boot, read [this](docs/INSTALLER_WIZARD.md#secure-boot) first. |
 
-## Desktop preview
+To add the driver later, run `./install-waybeam --backend evdi`.
+
+`./install-waybeam --dry-run` prints the plan and changes nothing. All options are in the
+[installation guide](docs/INSTALLER_WIZARD.md).
+
+### 4. Open the panel
+
+```bash
+./desktop.sh --release
+```
+
+The first start builds the panel, which takes a few minutes.
+
+## First picture
 
 <p align="center">
-  <a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="WayBeam desktop showing a connected Android tablet, streaming state and service controls" width="320"></a>
+  <img src="docs/images/panel-ready.png" alt="The panel with a tablet that is ready, and the buttons Extend desktop and Mirror a screen" width="380">
+  &nbsp;
+  <img src="docs/images/panel-live.png" alt="The panel while the extra display is on, with the picture size, the frame rate and the Stop button" width="380">
 </p>
 
-<p align="center"><em>Repository screenshot from an earlier development build; labels and version numbers may differ from the current UI.</em></p>
+1. If the panel says that the background service is off, press **Turn on**. Press **Install app** or
+   **Update app** if the device's card shows it.
+2. To use touch, open **Settings** (the gear) and press **Allow touch**. You do this only once.
+3. Press **Extend desktop** or **Mirror a screen**. If your desktop asks what to share,
+   choose the screen there.
+4. Press **Stop** when you are done. The extra display disappears and its windows go back to
+   the computer. The same happens 15 seconds after you unplug the device.
 
-## Using the panel
+**Options** on the device's card sets quality, size and touch. The [user guide](docs/USER_GUIDE.md)
+explains every choice.
 
-Turn the service on, connect a device by cable or with **Add a device over
-Wi-Fi**, and let the panel install the app if it asks. Then choose what the
-device shows:
+## Touch
 
-- **Extend desktop** adds a new display.
-- **Mirror a screen** shows a display you already have. It always goes through
-  desktop screen sharing, so your desktop asks which screen to share.
+<p align="center">
+  <img src="docs/images/tablet-main-screen.png" alt="A tablet as the main screen: GNOME's top bar, a text editor and the on-screen keyboard" width="620">
+</p>
 
-Size, quality and the way of extending are in **Options** on the device's card.
-
-### Touch
-
-You can use the computer with your fingers:
+After you press **Settings > Allow touch** once, your fingers work like this:
 
 | On the device | On the computer |
 | --- | --- |
@@ -88,121 +148,65 @@ You can use the computer with your fingers:
 | Tap with two fingers | Click with the right mouse button. In most programs you can also hold one finger |
 | Pinch | Zoom, in programs that can |
 
-A handle at the top edge of the device opens the bar with **Disconnect**.
+A handle at the top edge of the device opens a bar with **Disconnect**. How to get the
+top bar and a keyboard on the device, as in the picture, is in the
+[user guide](docs/USER_GUIDE.md#touch).
 
-- The first tap of "tap, then press again" is a real click. To select a link or a file
-  name, begin next to it.
-- GNOME's own programs, such as Text Editor, show a blue handle where you tapped, and
-  pressing there again moves the handle. To select text in them, slide sideways.
-- GNOME has gestures with three fingers. They don't work on a device that uses three
-  fingers for gestures of its own, as many do. Turn those off in the device's settings,
-  or tap **Activities** in the top bar.
+> [!IMPORTANT]
+> With touch on, whoever holds the device can use your computer. Over Wi-Fi, use touch
+> only in a network that you trust. Details: [security notes](docs/SECURITY_RELEASE.md#touch).
 
-- To use the whole desktop from the device, choose **Mirror a screen**, or extend the
-  desktop with **Options > Make it the main screen**. The second one moves the top bar
-  and the app menu to the device while it is connected. A plain extended display only
-  shows the windows that you drag there.
-- To type, turn on **Settings > Touch > Show the on-screen keyboard**. This is GNOME's
-  own keyboard; it opens when you select a text field.
-- New windows open on the device, because a touch also brings the mouse pointer there.
-- If you keep a change in GNOME's display settings while the device is the main screen,
-  GNOME remembers that too. Change it back there.
-- It works on the GNOME desktop, on Android 7 or newer, over a cable or paired wireless
-  debugging. Extending with touch needs the EVDI driver.
-- It needs a permission once: **Settings > Touch > Allow touch**, or
-  `sudo ./waybeam deps touch install`. The permission belongs to your user account, so
-  afterwards every program that you run can imitate a keyboard and a mouse. Steam sets
-  the same one. `sudo ./waybeam deps touch remove` takes it back.
-- **Options** switches touch off for a device. Do that on Wi-Fi networks you do not
-  trust, or use a cable: see the [security notes](docs/SECURITY_RELEASE.md#touch).
+## If something does not work
 
-## Capture paths
-
-| Path | When to use it | Requirements and limits |
-| --- | --- | --- |
-| **Wayland Portal** (`wayland_portal`) | Capture a source offered by the compositor | ScreenCast portal, PipeWire and user consent. Every portal can mirror; adding a display needs its "virtual" source, which GNOME 43 (Debian 12), for example, does not have. The installer calls this option `wayland`. |
-| **EVDI** (`evdi`) | Create and capture a virtual display | A compatible kernel module and `libevdi`, device permissions and an EVDI-enabled streamer. See the [setup guide](docs/EVDI_SETUP_GUIDE.md) and [compatibility matrix](docs/EVDI_COMPATIBILITY_MATRIX.md). |
-| **X11 — legacy** | Retained implementation and historical diagnostics | Remains in the repository. It is outside the current release UI, automatic selection and supported runtime paths. |
-
-With **Automatic** in Options, Extend desktop uses EVDI when it is ready and you want
-touch or the main screen, or when Wayland Portal can't add a display or does not answer.
-Otherwise it uses Wayland Portal. A successful
-dependency check does not prove that capture or Android decoding works; confirm
-an actual moving image on the device.
-
-## Everyday commands
-
-Run from the repository root:
-
-| Task | Command |
+| What you see | What to do |
 | --- | --- |
-| Open the desktop app | `./desktop.sh` |
-| Rerun Android onboarding | `./waybeam device setup` |
-| Check daemon and device versions | `./waybeam host status` · `./waybeam version doctor` |
-| Inspect active streams | `./waybeam watch streaming --once` |
-| Check EVDI prerequisites | `./waybeam deps virtual check --json` |
-| Allow or forbid touch | `sudo ./waybeam deps touch install` · `sudo ./waybeam deps touch remove` |
-| Tune encoding profiles | `./waybeam host tuner` |
-| Show all CLI groups | `./waybeam help` |
+| The device is not in the panel | Unlock it and tap **Allow** in the USB debugging message. Try another cable; some only charge. |
+| "The app needs an update" | Press **Update app**. The app and the computer must have the same version. |
+| "Connected, but there is no picture" | Open your desktop's display settings and check that the WayBeam display is turned on. |
+| "The device is not showing the picture" | Wake and unlock the device, then open the WayBeam app. |
+| Extend desktop is grey | This desktop can't add a display by itself. Run `./install-waybeam --backend evdi`. |
+| "The adb on this computer is too old to pair over Wi-Fi" | See [Wi-Fi on Debian 12](docs/USER_GUIDE.md#wi-fi-on-debian-12). |
+| Touch does nothing | Look in **Settings > Touch** and in the device's **Options**. The hint there says what is missing. |
 
-For a persistent daemon, use `systemctl --user status wbeam-daemon.service`.
-`./waybeam host run` is a separate foreground mode. Configuration and log locations are
-in the [repository guide](docs/repo-structure.md#runtime-files).
+More cases, logs and diagnostic commands are in the [user guide](docs/USER_GUIDE.md#problems).
 
-## Troubleshooting
+## Update and remove
 
-| Symptom | First check |
-| --- | --- |
-| Device missing or unauthorized | Run `adb devices`; unlock the device and accept USB debugging. |
-| Connected, but no image | Check `./waybeam host status`, `./waybeam version doctor` and `./waybeam watch streaming --once`; confirm Portal consent or EVDI readiness. |
-| Touch does nothing | Look in **Settings > Touch** and in the device's **Options**. The reason is in the service's [log file](docs/repo-structure.md#runtime-files), on lines with `wbeam-input`, or, if the panel held touch back, in its `connect` log. |
-| EVDI does not start | Run `bash scripts/evdi-diagnose.sh --verbose`; follow the [EVDI guide](docs/EVDI_SETUP_GUIDE.md). |
-| Memory grows with each stream start (EVDI 1.12.0, Debian 12) | Restart the computer after many starts, or install EVDI 1.13.1 or later; see the [compatibility matrix](docs/EVDI_COMPATIBILITY_MATRIX.md). |
-| Encoder or desktop dependencies missing | Follow the distribution prerequisites in the [installer guide](docs/INSTALLER_WIZARD.md) or [Fedora guide](docs/FEDORA_43_SETUP.md). |
+To update, stop the picture, connect your devices and run this in the `WBeam` directory:
 
-The control API and video TCP listener both default to loopback (`127.0.0.1`),
-on ports `5001` and `5000`. Direct/LAN access needs explicit opt-in for each
-listener. Read the
-[security and network model](docs/SECURITY_RELEASE.md) before using a direct/LAN
-connection or changing bind settings.
+```bash
+git pull
+./waybeam host build
+systemctl --user restart wbeam-daemon.service
+./waybeam android deploy-all
+(cd desktop/apps/desktop-tauri && npm install)
+./desktop.sh --release
+```
 
-## Uninstall
+To remove WayBeam, follow [Uninstall](docs/USER_GUIDE.md#uninstall).
 
-1. Stop the background service and remove it. In the panel, open **Settings**, then
-   **Background service**, and choose **Remove**. Or run:
+## How it works
 
-   ```bash
-   systemctl --user disable --now wbeam-daemon.service
-   rm ~/.config/systemd/user/wbeam-daemon.service
-   systemctl --user daemon-reload
-   ```
+```mermaid
+flowchart LR
+    Panel["Panel"] -->|"start, stop"| Service["Background service"]
+    Service --> Streamer["Capture and video encoder"]
+    Screen["EVDI display or Wayland Portal"] --> Streamer
+    Streamer -->|"H.264 over adb"| App["Android app"]
+    App -->|"touch"| Streamer
+```
 
-2. Remove the package: `sudo apt remove wbeam` on Debian or Ubuntu, `sudo dnf remove wbeam`
-   on Fedora.
-3. Remove the app from the phone or tablet: `adb uninstall com.wbeam`.
-4. Remove the system files that setup created, then reload the udev rules:
+The service and the encoder are written in Rust, the panel in Tauri and SolidJS, the app in
+Java. Both network ports listen only on this computer; `adb` carries them to the device.
+Read the [security notes](docs/SECURITY_RELEASE.md) before you change that.
 
-   ```bash
-   sudo rm -f /etc/modules-load.d/wbeam-evdi.conf /etc/modprobe.d/wbeam-evdi.conf \
-     /etc/udev/rules.d/70-wbeam-evdi.rules \
-     /etc/modules-load.d/wbeam-touch.conf /etc/udev/rules.d/70-wbeam-touch.rules \
-     /etc/ld.so.conf.d/displaylink-evdi.conf
-   sudo udevadm control --reload-rules
-   sudo ldconfig
-   ```
+To work on the code, start with the [architecture](docs/repo-structure.md) and the
+[development workflow](docs/agents.workflow.md).
 
-   The last file exists only on Fedora, and only when setup found the DisplayLink
-   `libevdi.so` in `/usr/libexec/displaylink` and the linker did not already know
-   `libevdi`. The `rm` is harmless when the file is absent. The EVDI module stays
-   loaded until the next restart. Packages that the installer added, such
-   as `evdi-dkms`, stay installed; remove them with your package manager if you no
-   longer need them.
+## Name and license
 
-## Documentation and licensing
+The program is called **WayBeam**. The repository, the packages and the settings keep their
+older name, `wbeam`; see [branding](docs/BRANDING.md).
 
-The [documentation index](docs/README.md) covers setup, architecture, the live
-wire/telemetry contract, testing, signing and release acceptance.
-
-Cargo and RPM metadata declare MIT, but the repository has no root `LICENSE`
-file. Publication requires the owner to confirm the terms and add that file;
-packaging metadata alone is not a license grant.
+The package files name the MIT license, but the repository has no `LICENSE` file yet, so the
+terms are not settled.

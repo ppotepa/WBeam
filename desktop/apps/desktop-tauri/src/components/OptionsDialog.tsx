@@ -13,7 +13,7 @@ import { AccessibleDialog } from "./AccessibleDialog";
 const QUALITY: readonly { id: QualityMode; label: string; hint: string }[] = [
   { id: "adaptive", label: "Automatic", hint: "Adjusts to the connection and the device." },
   { id: "manual", label: "Fixed", hint: "Always uses the values you set." },
-  { id: "profile", label: "Saved profile", hint: "Uses a profile measured for this computer." },
+  { id: "profile", label: "Saved profile", hint: "A ready combination of video format and data rate." },
 ];
 
 export function OptionsDialog(props: {

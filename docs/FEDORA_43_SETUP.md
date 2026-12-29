@@ -6,21 +6,15 @@ kernel/EVDI combination. See the [EVDI evidence matrix](EVDI_COMPATIBILITY_MATRI
 
 ## First installation
 
-```bash
-git clone https://github.com/ppotepa/WBeam.git
-cd WBeam
-./install-waybeam --dry-run
-./install-waybeam --backend wayland
-```
+Follow [Install](../README.md#install) in the README. On Fedora the
+[installer](INSTALLER_WIZARD.md) brings every dependency itself. It installs the
+Fedora packages, builds the host, starts a systemd user service, and builds and
+installs the Android app.
 
-The [installer](INSTALLER_WIZARD.md) probes the machine, installs Fedora
-prerequisites, builds the host, starts a systemd user service and onboards the
-Android device. Wayland Portal needs a working compositor portal and PipeWire;
-accept the screen-sharing prompt when starting a stream.
-
-For an EVDI virtual display, use `./install-waybeam --backend evdi` instead.
-EVDI setup can require a kernel-module build, MOK enrollment, a new login and a
-reboot. X11 helpers remain legacy code and are not the runtime fallback.
+With `--backend wayland`, or choice 1, your desktop asks for permission when a
+picture starts. With `--backend evdi`, or choice 2, setup builds a kernel module,
+which can require MOK enrollment, a new login and a restart. X11 helpers remain
+legacy code and are not the runtime fallback.
 
 ## Dependency helper
 
@@ -61,6 +55,7 @@ and accept USB debugging. Retry onboarding with `./waybeam device setup`.
 
 ```bash
 scripts/fedora-setup.sh --yes --with-evdi
+./waybeam host build     # again, now that libevdi is there
 bash scripts/virtual-deps-check.sh --json --backend evdi
 bash scripts/evdi-diagnose.sh --verbose
 ```
@@ -105,13 +100,7 @@ to collect evidence for the exact driver/kernel pair.
 
 ## Touch
 
-Touch works when you mirror a screen, and when you extend the desktop with EVDI. It
-needs a permission once: **Settings > Touch > Allow touch**, or in a terminal:
-
-```bash
-sudo ./waybeam deps touch install
-```
-
+Touch needs one more permission; see [Touch](USER_GUIDE.md#touch) in the user guide.
 It works with SELinux in enforcing mode.
 
 ## Development loop
@@ -145,7 +134,7 @@ authorized device is connected, so inspect its output.
 | Missing `glib-2.0.pc`, `gobject-2.0.pc` or GStreamer development files | Run `scripts/fedora-setup.sh --yes --no-android-sdk`, then `./waybeam host build`. |
 | Missing SDK platform/build tools | Run `scripts/fedora-setup.sh --yes --with-android-sdk`; verify `android/local.properties` or `ANDROID_HOME`. |
 | Gradle reports class-file major version 69 | Install Java 21 (`sudo dnf install java-21-openjdk-devel`); override selection with `WBEAM_ANDROID_JAVA_HOME=/usr/lib/jvm/java-21-openjdk` if necessary. |
-| Tauri native dependency errors | Rerun the helper for WebKit/AppIndicator dependencies, then launch `./desktop.sh`. |
+| Tauri native dependency errors | Rerun the helper for WebKit/AppIndicator dependencies, then launch `./desktop.sh --release`. |
 | No H.264 encoder | Check `openh264enc`, `x264enc`, `nvh264enc` individually with `gst-inspect-1.0`; rerun the helper to install the Fedora OpenH264 fallback. |
 | EVDI module or library failure | Use the [EVDI setup guide](EVDI_SETUP_GUIDE.md#diagnostics); separate module build/load, runtime library and source linker failures. |
 | The picture on the device is dark | GNOME dims all screens behind its first-start "Welcome to Fedora" window. Close that window on the computer. |
@@ -170,6 +159,6 @@ For a source build, `./waybeam host build` should produce the daemon and streame
 `ldd host/rust/target/release/wbeamd-streamer` for a resolved, matching libevdi
 ABI and missing libraries.
 
-Start a stream in the desktop UI and verify actual Android frames. Record the
+Start a picture in the panel and check that the device shows it. Record the
 selected backend, effective codec, kernel, driver/package versions and observed
 results using the [release checklist](release-checklist.md).

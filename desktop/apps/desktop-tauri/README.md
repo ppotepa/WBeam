@@ -9,9 +9,8 @@ integration.
 From the repository root, after [setup](../../../docs/INSTALLER_WIZARD.md):
 
 ```bash
-./desktop.sh
-# Build and run the release-mode desktop binary:
-./desktop.sh --release
+./desktop.sh --release   # what users run: builds and starts the release binary
+./desktop.sh             # development build with live reload
 ```
 
 The launcher loads WayBeam user configuration and establishes the graphical

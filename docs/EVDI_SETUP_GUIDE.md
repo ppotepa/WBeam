@@ -18,6 +18,9 @@ Run commands from the repository root. For a source checkout:
 ./install-waybeam --backend evdi
 ```
 
+The same command adds the driver to an existing installation and builds the streamer
+for it. With Secure Boot, read [this](INSTALLER_WIZARD.md#secure-boot) first.
+
 On Fedora 43, the dependency stage uses the Fedora helper, which can also be run
 separately:
 
@@ -41,7 +44,7 @@ persistent module loading. Its package coverage is still limited; use
 distro-specific instructions and the runtime probe to verify readiness. See
 [EVDI tools](../scripts/EVDI_TOOLS_README.md).
 
-Touch needs one more permission, which none of these installers grants on its own. See [Touch](../README.md#touch).
+Touch needs one more permission, which none of these installers grants on its own. See [Touch](USER_GUIDE.md#touch).
 
 ## Build requirements and runtime requirements
 
@@ -124,8 +127,9 @@ repair for an EVDI/Portal capture failure.
 
 ## Select and inspect capture
 
-For the first stream, select EVDI in the desktop UI after onboarding the Android
-device. For API diagnostics on a single/default session with transport already
+In the panel, **Automatic** in the device's **Options** takes EVDI when it is ready and
+you use touch or the main screen. To use it always, choose it under **Extend desktop
+using**. For API diagnostics on a single/default session with transport already
 prepared:
 
 ```bash

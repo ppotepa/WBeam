@@ -1,6 +1,7 @@
 # WayBeam documentation
 
-Start with the [project overview and quick start](../README.md). The guides below
+Start with the [README](../README.md) to install WayBeam and with the
+[user guide](USER_GUIDE.md) to use it. The guides below
 describe the checked-in implementation; release targets and historical test
 results are identified separately from verified hardware support.
 
@@ -8,8 +9,10 @@ results are identified separately from verified hardware support.
 
 | Need | Guide |
 | --- | --- |
-| Set up a source checkout and onboard Android | [Installer](INSTALLER_WIZARD.md) |
-| Bootstrap Fedora 43 dependencies | [Fedora setup](FEDORA_43_SETUP.md) |
+| Install WayBeam | [README](../README.md#install) |
+| Use the panel, touch and the app; solve problems; uninstall | [User guide](USER_GUIDE.md) |
+| Installer options, stages and state | [Installer](INSTALLER_WIZARD.md) |
+| Fedora 43 dependencies and build problems | [Fedora setup](FEDORA_43_SETUP.md) |
 | Configure or diagnose a virtual display | [EVDI setup](EVDI_SETUP_GUIDE.md) |
 | Check kernel/library compatibility and evidence | [EVDI compatibility](EVDI_COMPATIBILITY_MATRIX.md) |
 | Understand Android versions and transport choices | [Android](../android/README.md) |

@@ -148,7 +148,7 @@ export function sizeForPreset(device: DeviceBasic, sizeId: string): string | und
   return landscapeSize(first) ?? landscapeSize(second);
 }
 
-// Built-in profile keys start with the capture method they were measured for.
+// Built-in profile keys start with the capture method they belong to.
 // The same profile under the other method has the other prefix.
 function profileKeyForBackend(key: string, backend: SupportedCaptureBackend): string {
   return key.replace(/^(evdi|wayland_portal)-/, `${backend}-`);

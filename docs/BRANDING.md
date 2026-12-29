@@ -18,8 +18,7 @@ python3 scripts/apply-branding.py --check  # fail if generated files differ
 The script updates the desktop TS/Rust name constants, Tauri window/product
 names, HTML titles, shell branding variables and Linux desktop-entry template.
 It only touches these explicit targets and is idempotent. Android Gradle reads
-the JSON manifest directly for the launcher label, settings/menu titles and
-notification channel name. Existing `WBEAM_APP_NAME` Gradle and
+the JSON manifest directly for the launcher label and the app's texts. Existing `WBEAM_APP_NAME` Gradle and
 `WBEAM_ANDROID_APP_NAME` environment overrides remain available.
 
 Rebuild and deploy the app after applying branding. Generated files are checked

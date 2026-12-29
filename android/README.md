@@ -52,9 +52,9 @@ Under [`app/src/main/java/com/wbeam/`](app/src/main/java/com/wbeam/):
 |---|---|
 | `stream/` | WBTP parsing, H.264/H.265 MediaCodec loops, PNG rendering, reconnects |
 | `api/` | Host HTTP client and status polling |
-| `input/` | Touches sent to the computer, cursor overlay, full-screen mode |
+| `input/` | Touches sent to the computer, full-screen mode |
 | `telemetry/`, `hud/` | Metrics delivery and on-device presentation |
-| `startup/`, `ui/` | Connection screen, settings, lifecycle and activity coordinators |
+| `startup/`, `ui/` | Connection screen, bar over the picture, lifecycle and activity coordinators |
 
 See [wire and telemetry contracts](../docs/telemetry_schema.md). Android legacy
 compatibility and legacy host X11 capture are separate concerns.

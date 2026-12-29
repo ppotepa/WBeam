@@ -85,7 +85,7 @@ on top of the listeners:
   The panel gives no key to devices older than Android 7 and none over `adb tcpip`,
   which is not encrypted.
 - A second virtual device is a mouse. It brings the pointer to the display that you touch,
-  and presses the left or right button for the [gestures](../README.md#touch) that need
+  and presses the left or right button for the [gestures](USER_GUIDE.md#gestures) that need
   one. Only signed touches move it or press its buttons.
 - Touches are dropped while the desktop does not show the display, because it would
   spread them over the others.
@@ -147,7 +147,7 @@ What it does not protect against:
    explicitly configured LAN session. Verify firewall restrictions where needed.
 4. Confirm settings, daemon logs and effective-runtime snapshots stay outside
    the read-only package tree; follow the [release checklist](release-checklist.md).
-5. Review Android's exported USB receiver, enabled backup policy and collected
+5. Review Android's exported activity, enabled backup policy and collected
    logs before approving the release.
 
 These checks do not constitute a pentest, kernel-driver audit or proof of
