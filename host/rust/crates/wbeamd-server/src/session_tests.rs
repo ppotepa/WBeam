@@ -690,3 +690,39 @@ async fn two_starts_at_once_on_a_busy_port_make_one_session() {
     assert!(!Arc::ptr_eq(&first, &busy) && busy.is_live().await);
     stop(&state, session("dev-busy", 7421)).await;
 }
+
+#[tokio::test]
+async fn two_starts_at_once_on_different_ports_leave_one_session() {
+    let state = new_state();
+    let paused = state.sessions.paused().await;
+    let on_port = |port| state.sessions.resolve_core(Some("dev-torn"), Some(port));
+    let (first, second, ()) = tokio::join!(on_port(7431), on_port(7432), async { drop(paused) });
+    let current = registered(&state, "dev-torn").await.unwrap();
+    for core in [first, second] {
+        assert!(Arc::ptr_eq(&core, &current) != core.is_closed());
+    }
+}
+
+#[tokio::test]
+async fn a_start_that_waits_for_its_turn_does_not_undo_a_stop_in_progress() {
+    let state = on_kde("torn-down", [7441, 7442]);
+    let query = synthetic("TESTPADtorn", 7441);
+    start(&state, query.clone(), json!({})).await;
+    wait_for(&state, "TESTPADtorn", "STREAMING").await;
+    let started = launches(7441).len();
+
+    let turn = loop {
+        // The first start keeps it until it has found its display.
+        match tokio::time::timeout(Duration::from_secs(20), state.kscreen.before_start()).await {
+            Ok(Some(turn)) => break turn,
+            other => panic!("no turn: {}", other.is_ok()),
+        }
+    };
+    start(&state, query, json!({"bitrate_kbps": 5000})).await;
+    // A stop closes the session first and takes it out of the list afterwards.
+    let core = registered(&state, "TESTPADtorn").await.unwrap();
+    core.close().await.unwrap();
+    drop(turn);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(launches(7441).len(), started);
+}

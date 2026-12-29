@@ -635,8 +635,12 @@ async fn start_session(
             None
         };
         // Stopped, or replaced by a newer start, while it waited for its turn.
-        if displays.is_some() && !stopping && !state.sessions.holds(&core).await {
-            return Ok(core.status().await);
+        if displays.is_some() && !stopping {
+            let now = core.status().await;
+            let stopped = core.is_closed() || now.base.state == "STOPPING";
+            if stopped || !state.sessions.holds(&core).await {
+                return Ok(now);
+            }
         }
         let result = run_start_with_portal_gate(
             &state,

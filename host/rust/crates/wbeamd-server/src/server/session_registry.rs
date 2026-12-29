@@ -160,8 +160,9 @@ impl SessionRegistry {
 
         let mut port_in_use = false;
         loop {
-            // A session in the way: the device's own under an earlier name, or
-            // another device's on the requested port.
+            // A session in the way: the device's own under an earlier name or
+            // from a start that ran alongside, or another device's on the
+            // requested port.
             let (in_the_way, renamed) = {
                 let mut guard = self.maps().await;
                 let requested = requested_stream_port.filter(|_| !port_in_use);
@@ -174,7 +175,7 @@ impl SessionRegistry {
                 ) {
                     return core;
                 }
-                if let Some(entry) = Self::under_another_name(&guard, normalized) {
+                if let Some(entry) = Self::session_of_device(&guard, normalized) {
                     (entry.clone(), true)
                 } else {
                     match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
