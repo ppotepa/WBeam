@@ -492,6 +492,51 @@ fn find_evdi_device() -> Result<(i32, std::fs::File)> {
     ))
 }
 
+/// Plugs the display into one device after the other until the desktop takes
+/// it. If it takes none, the display goes back to the first device that opened:
+/// the desktop remembers it by that connector. `claim` gives a device that is
+/// not among those tried. Fails with the tried devices if none opens.
+fn plug_into_a_device<L, D>(
+    mut claimed: (i32, L),
+    mut claim: impl FnMut(&[i32]) -> Option<(i32, L)>,
+    mut open: impl FnMut(i32) -> Option<D>,
+    is_taken: impl Fn(i32, &D) -> bool,
+    close: impl Fn(D),
+) -> Result<(i32, D, L), Vec<i32>> {
+    let mut tried = Vec::new();
+    let mut first_opened = None;
+    loop {
+        let (idx, lock) = claimed;
+        tried.push(idx);
+        let mut unwanted = None;
+        if let Some(display) = open(idx) {
+            if is_taken(idx, &display) {
+                return Ok((idx, display, lock));
+            }
+            unwanted = Some((display, lock));
+        }
+        let Some(next) = claim(&tried) else {
+            let kept = match (first_opened, unwanted) {
+                (None, unwanted) => unwanted.map(|(display, lock)| (idx, display, lock)),
+                (Some((first, lock)), unwanted) => {
+                    if let Some((display, _)) = unwanted {
+                        close(display);
+                    }
+                    open(first).map(|display| (first, display, lock))
+                }
+            };
+            return kept.ok_or(tried);
+        };
+        eprintln!("[wbeam-evdi] card{idx} is not used; trying card{}", next.0);
+        if let Some((display, lock)) = unwanted {
+            close(display);
+            // Its lock stays ours until the search is over.
+            first_opened.get_or_insert((idx, lock));
+        }
+        claimed = next;
+    }
+}
+
 // ─── EVDI event loop (runs on a dedicated thread) ───────────────────────────
 
 struct EvdiLoopStats {
@@ -918,32 +963,37 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
 
     // ── 1. Plug the display into a device that the desktop uses ─────────────
     let edid = generate_edid(width, height, fps as i32, cfg.display_id, cfg.dpi);
-    let mut refused = Vec::new();
-    let mut claimed = find_evdi_device()?;
-    let (display, evdi_lock) = loop {
-        let (device_idx, evdi_lock) = claimed;
-        let handle = unsafe { ffi::evdi_open(device_idx) };
-        if handle.is_null() {
-            return Err(anyhow::anyhow!(
-                "Failed to open EVDI device {device_idx}. \
-                 Check permissions (video group) and that evdi module is loaded."
-            ));
-        }
-        println!("[wbeam-evdi] Opened /dev/dri/card{device_idx}");
-        let display = VirtualDisplay { handle, edid, width, height, fps };
-        display.connect();
-        println!("[wbeam-evdi] Connected virtual display {width}×{height} @ {fps} fps");
-        if display.is_taken_by_the_desktop(device_idx) {
-            break (display, evdi_lock);
-        }
-        refused.push(device_idx);
-        let Some(next) = claim_evdi(&refused) else {
-            break (display, evdi_lock);
-        };
-        eprintln!("[wbeam-evdi] the desktop does not use card{device_idx}; trying card{}", next.0);
-        display.close();
-        claimed = next;
-    };
+    let claimed = find_evdi_device()?;
+    let (_, display, evdi_lock) = plug_into_a_device(
+        claimed,
+        claim_evdi,
+        |device_idx| {
+            let handle = unsafe { ffi::evdi_open(device_idx) };
+            if handle.is_null() {
+                eprintln!("[wbeam-evdi] card{device_idx} does not open");
+                return None;
+            }
+            println!("[wbeam-evdi] Opened /dev/dri/card{device_idx}");
+            let display = VirtualDisplay {
+                handle,
+                edid,
+                width,
+                height,
+                fps,
+            };
+            display.connect();
+            println!("[wbeam-evdi] Connected virtual display {width}×{height} @ {fps} fps");
+            Some(display)
+        },
+        |device_idx, display| display.is_taken_by_the_desktop(device_idx),
+        VirtualDisplay::close,
+    )
+    .map_err(|tried| {
+        anyhow::anyhow!(
+            "Failed to open an EVDI device (tried {tried:?}). \
+             Check permissions (video group) and that evdi module is loaded."
+        )
+    })?;
 
     // ── 4. Build appsrc (EVDI thread pushes frames directly) ────────────────
     let appsrc_el = gst::ElementFactory::make("appsrc")
@@ -1119,6 +1169,70 @@ mod tests {
         // 2183 lines at 76 Hz are 165 kHz; 1125 lines at 240 Hz are 270 kHz.
         assert_eq!(generate_edid(3840, 2160, 120, 1, 200)[98], 170);
         assert_eq!(generate_edid(1920, 1080, 240, 1, 96)[98], 255);
+    }
+
+    /// Which devices open and which the desktop takes, and what happened.
+    fn plug_into(
+        opens: &[i32],
+        takes: &[i32],
+        devices: &[i32],
+    ) -> (Result<i32, Vec<i32>>, Vec<String>) {
+        let log = std::cell::RefCell::new(Vec::new());
+        let claim = |tried: &[i32]| {
+            let next = devices.iter().copied().find(|idx| !tried.contains(idx))?;
+            Some((next, next))
+        };
+        let result = plug_into_a_device(
+            claim(&[]).unwrap(),
+            claim,
+            |idx| {
+                let opened = opens.contains(&idx).then_some(idx);
+                if opened.is_some() {
+                    log.borrow_mut().push(format!("open {idx}"));
+                }
+                opened
+            },
+            |idx, _| takes.contains(&idx),
+            |idx| log.borrow_mut().push(format!("close {idx}")),
+        );
+        let result = result.map(|(idx, display, lock)| {
+            assert_eq!((display, lock), (idx, idx));
+            idx
+        });
+        (result, log.into_inner())
+    }
+
+    #[test]
+    fn the_first_device_that_the_desktop_takes_gets_the_display() {
+        let (result, log) = plug_into(&[0, 1, 2], &[1, 2], &[0, 1, 2]);
+        assert_eq!(result, Ok(1));
+        assert_eq!(log, ["open 0", "close 0", "open 1"]);
+    }
+
+    #[test]
+    fn a_device_that_does_not_open_is_skipped() {
+        let (result, log) = plug_into(&[1], &[1], &[0, 1]);
+        assert_eq!(result, Ok(1));
+        assert_eq!(log, ["open 1"]);
+    }
+
+    #[test]
+    fn only_devices_that_all_fail_to_open_are_an_error() {
+        assert_eq!(plug_into(&[], &[], &[0, 1]).0, Err(vec![0, 1]));
+    }
+
+    #[test]
+    fn a_desktop_that_takes_none_keeps_the_first_that_opened() {
+        let (result, log) = plug_into(&[1, 2], &[], &[0, 1, 2, 3]);
+        assert_eq!(result, Ok(1));
+        assert_eq!(log, ["open 1", "close 1", "open 2", "close 2", "open 1"]);
+    }
+
+    #[test]
+    fn the_only_device_keeps_its_display_when_the_desktop_leaves_it_off() {
+        let (result, log) = plug_into(&[0], &[], &[0]);
+        assert_eq!(result, Ok(0));
+        assert_eq!(log, ["open 0"]);
     }
 
     #[test]
