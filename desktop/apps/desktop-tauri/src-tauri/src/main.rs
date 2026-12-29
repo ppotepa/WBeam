@@ -1231,7 +1231,7 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
     }
     touch::forget_key(effective_stream_port);
     if res.is_ok() {
-        let _ = launch_app(&serial, effective_stream_port, None);
+        let _ = launch_app(&serial, effective_stream_port, None, false);
     }
     match &res {
         Ok(_) => ui_service_log(

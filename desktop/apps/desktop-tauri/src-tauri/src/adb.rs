@@ -847,8 +847,13 @@ fn log_reverse_result(serial: &str, stream_port: u16, success_msg: String, failu
 
 /// Open the app and tell it which session is its own. One package serves every
 /// device and connection, so the identity can't be baked in at build time.
-pub(crate) fn launch_app(serial: &str, stream_port: u16, touch_key: Option<&str>) -> Result<String, String> {
-    let command = launch_command(serial, stream_port);
+pub(crate) fn launch_app(
+    serial: &str,
+    stream_port: u16,
+    touch_key: Option<&str>,
+    wake: bool,
+) -> Result<String, String> {
+    let command = launch_command(serial, stream_port, wake);
     match touch_key {
         None => adb_cmd(&["-s", serial, "shell", &command]),
         Some(key) => adb_shell_with_secret(serial, &format!("{command} --es wbeam_touch_key {key}"), key),
@@ -882,10 +887,11 @@ fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<St
 const WAKE_SCREEN: &str = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
 
 // adb passes the text to a shell on the device, so the serial must be quoted.
-fn launch_command(serial: &str, stream_port: u16) -> String {
+fn launch_command(serial: &str, stream_port: u16, wake: bool) -> String {
     let quoted = serial.replace('\'', r"'\''");
+    let wake = if wake { format!("{WAKE_SCREEN} ") } else { String::new() };
     format!(
-        "{WAKE_SCREEN} am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
+        "{wake}am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
     )
 }
 
@@ -1004,7 +1010,7 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Opt
 
     // Without the tunnel the app refuses to send touches anyway.
     let touch_key = touch_key.filter(|_| rev_stream_primary.is_ok());
-    let launch = launch_app(serial, stream_port, touch_key).map_err(|e| {
+    let launch = launch_app(serial, stream_port, touch_key, true).map_err(|e| {
         let msg = format!("adb launch failed: {e}");
         crate::connect_log(serial, stream_port, &msg);
         msg
@@ -1434,10 +1440,12 @@ mod tests {
     fn launch_command_quotes_the_serial_for_the_device_shell() {
         let wake = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
         assert_eq!(
-            launch_command(WIFI_SERIAL, 5002),
+            launch_command(WIFI_SERIAL, 5002, true),
             format!("{wake} am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
         );
-        assert!(launch_command("a';reboot", 1).contains(r"'a'\'';reboot'"));
+        assert!(launch_command("a';reboot", 1, true).contains(r"'a'\'';reboot'"));
+        // A stop leaves a dark or locked device as it is.
+        assert!(launch_command("TESTPAD1", 5002, false).starts_with("am start "));
     }
 
     #[test]
@@ -1450,7 +1458,7 @@ mod tests {
              am() {{ echo \"Starting: $*\"; }}\n",
             woken.display()
         );
-        let script = format!("{device}{}", launch_command("TESTPAD1", 5002));
+        let script = format!("{device}{}", launch_command("TESTPAD1", 5002, true));
         // As an argument, and through the input as with a touch key.
         for through_input in [false, true] {
             let _ = fs::remove_file(&woken);
