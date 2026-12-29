@@ -157,6 +157,7 @@ in the [repository guide](docs/repo-structure.md#runtime-files).
 | Connected, but no image | Check `./waybeam host status`, `./waybeam version doctor` and `./waybeam watch streaming --once`; confirm Portal consent or EVDI readiness. |
 | Touch does nothing | Look in **Settings > Touch** and in the device's **Options**. The reason is in the service's [log file](docs/repo-structure.md#runtime-files), on lines with `wbeam-input`, or, if the panel held touch back, in its `connect` log. |
 | EVDI does not start | Run `bash scripts/evdi-diagnose.sh --verbose`; follow the [EVDI guide](docs/EVDI_SETUP_GUIDE.md). |
+| Memory grows with each stream start (EVDI 1.12.0, Debian 12) | Restart the computer after many starts, or install EVDI 1.13.1 or later; see the [compatibility matrix](docs/EVDI_COMPATIBILITY_MATRIX.md). |
 | Encoder or desktop dependencies missing | Follow the distribution prerequisites in the [installer guide](docs/INSTALLER_WIZARD.md) or [Fedora guide](docs/FEDORA_43_SETUP.md). |
 
 The control API and video TCP listener both default to loopback (`127.0.0.1`),

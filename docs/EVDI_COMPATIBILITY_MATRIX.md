@@ -9,6 +9,8 @@ and Android device.
 | --- | --- | --- |
 | Fedora 43 / kernel 6.19.11 / GCC 15 | Historical report [#96](https://github.com/ppotepa/WBeam/issues/96): DKMS sign-compare failure and separate missing `-levdi` link failure. | Reported failure; reproduction and a working driver/kernel pair still need linked evidence. |
 | Fedora 43 / kernel 7.3.6-100.fc43 / GCC 15.3.1 / EVDI 1.15.1 (DKMS) | 2026-12-29, virtual machine without Secure Boot, GNOME 49, SELinux enforcing: `./install-waybeam --backend evdi` builds and loads the module, it loads again after a restart, and an Android 16 tablet shows the extended display and takes touches. | Works in this test. The 30-minute soak and a computer with a real graphics card are still open. |
+| Debian 12 / kernel 6.1 / EVDI 1.12.0 (packaged) | Measured on a WayBeam test machine: 16 to 24 MB of memory per stream start at 1920x1080, not freed until the computer restarts. The fix is upstream commit [`0e28223e9`](https://github.com/DisplayLink/evdi/commit/0e28223e9) ("Fix memory leak in evdi_gem_object"), first in EVDI 1.13.1. | Leaks. Restart the computer after many starts, or install EVDI 1.13.1 or later. |
+| Fedora 43 / EVDI 1.15.1 (DKMS) | Memory returned to the same value after each of three stream starts. | No growth seen in this check; not a full soak. |
 | Fedora 43 / another kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 | Ubuntu 24.04 / actual running kernel | No passing kernel/driver/device record linked in this matrix. | Pending acceptance. |
 
