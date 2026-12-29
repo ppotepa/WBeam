@@ -144,6 +144,8 @@ struct SenderRuntime {
     disconnect_on_timeout: bool,
     width: u32,
     height: u32,
+    /// Where lines for the daemon go.
+    announce: fn(&str),
 }
 
 impl SenderRuntime {
@@ -177,6 +179,7 @@ impl SenderRuntime {
             disconnect_on_timeout: cfg.disconnect_on_timeout,
             width: cfg.width,
             height: cfg.height,
+            announce: |line| println!("{line}"),
         }
     }
 
@@ -304,7 +307,8 @@ impl LogThrottle {
 enum FrameSendOutcome {
     Sent,
     Continue,
-    Disconnect,
+    /// Why the client is dropped.
+    Disconnect(String),
 }
 
 enum KeyframeRetryOutcome {
@@ -505,7 +509,11 @@ fn spawn_producer(
 }
 
 #[cfg(unix)]
-fn wait_for_connection(listener: &TcpListener, stop: &Arc<AtomicBool>, timeout: Duration) -> bool {
+fn wait_for_connection(
+    listener: &TcpListener,
+    stop: &Arc<AtomicBool>,
+    timeout: Duration,
+) -> io::Result<bool> {
     let fd = listener.as_raw_fd();
     let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
     while !stop.load(Ordering::Acquire) {
@@ -516,28 +524,30 @@ fn wait_for_connection(listener: &TcpListener, stop: &Arc<AtomicBool>, timeout: 
         };
         let result = unsafe { libc::poll(&mut pollfd as *mut libc::pollfd, 1, timeout_ms) };
         if result > 0 {
-            return true;
+            return Ok(true);
         }
         if result == 0 {
-            return false;
+            return Ok(false);
         }
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
-        eprintln!("[wbeam-framed] listener poll error: {err}");
-        return false;
+        return Err(err);
     }
-    false
+    Ok(false)
 }
 
 #[cfg(not(unix))]
-fn wait_for_connection(_listener: &TcpListener, stop: &Arc<AtomicBool>, timeout: Duration) -> bool {
-    if stop.load(Ordering::Acquire) {
-        return false;
+fn wait_for_connection(
+    _listener: &TcpListener,
+    stop: &Arc<AtomicBool>,
+    timeout: Duration,
+) -> io::Result<bool> {
+    if !stop.load(Ordering::Acquire) {
+        std::thread::sleep(timeout);
     }
-    std::thread::sleep(timeout);
-    false
+    Ok(false)
 }
 
 fn accept_client(
@@ -546,8 +556,10 @@ fn accept_client(
     configured_write_timeout_ms: u32,
     stop: &Arc<AtomicBool>,
 ) -> ConnectionOutcome {
-    if !wait_for_connection(listener, stop, Duration::from_millis(100)) {
-        return ConnectionOutcome::Retry;
+    match wait_for_connection(listener, stop, Duration::from_millis(100)) {
+        Ok(true) => {}
+        Ok(false) => return ConnectionOutcome::Retry,
+        Err(err) => return ConnectionOutcome::Failed(err),
     }
     match listener.accept() {
         Ok((stream, addr)) => {
@@ -573,7 +585,9 @@ fn accept_client(
                     .write_timeout_ms(configured_write_timeout_ms)
                     .map(Duration::from_millis),
             );
-            println!("WBEAM_EVENT:{{\"event\":\"client_connected\",\"addr\":\"{addr}\"}}");
+            (runtime.announce)(&format!(
+                "WBEAM_EVENT:{{\"event\":\"client_connected\",\"addr\":\"{addr}\"}}"
+            ));
             println!("[wbeam-framed] client connected: {addr}");
             ConnectionOutcome::Connected(stream)
         }
@@ -707,17 +721,14 @@ fn timeout_send_outcome(
         ));
     }
     if runtime.disconnect_on_timeout {
-        println!("[wbeam-framed] timeout -> reconnect client");
-        return FrameSendOutcome::Disconnect;
+        return FrameSendOutcome::Disconnect("it did not take a frame in time".into());
     }
     stats.dropped += 1;
     FrameSendOutcome::Continue
 }
 
 fn hard_disconnect(err: io::Error) -> FrameSendOutcome {
-    println!("WBEAM_EVENT:{{\"event\":\"client_disconnected\",\"reason\":\"{err}\"}}");
-    println!("[wbeam-framed] client disconnected: {err}");
-    FrameSendOutcome::Disconnect
+    FrameSendOutcome::Disconnect(err.to_string())
 }
 
 fn send_frame(
@@ -742,8 +753,11 @@ fn send_frame(
     }
 }
 
+/// Serves one client until it is gone or the stream ends, and tells the daemon
+/// about it. The daemon counts the time without a client, so this is the one
+/// place every way out goes through.
 fn run_client_session(
-    mut conn: TcpStream,
+    conn: TcpStream,
     session_id: u64,
     runtime: SenderRuntime,
     request_keyframe: &dyn Fn() -> bool,
@@ -753,6 +767,35 @@ fn run_client_session(
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
 ) {
+    let reason = stream_to_client(
+        conn,
+        session_id,
+        runtime,
+        request_keyframe,
+        rx,
+        last_keyframe,
+        stop,
+        fps_counter,
+        queue_stats,
+    );
+    println!("[wbeam-framed] client disconnected: {reason}");
+    (runtime.announce)(&format!(
+        "WBEAM_EVENT:{{\"event\":\"client_disconnected\",\"reason\":\"{reason}\"}}"
+    ));
+}
+
+/// Returns why it stopped.
+fn stream_to_client(
+    mut conn: TcpStream,
+    session_id: u64,
+    runtime: SenderRuntime,
+    request_keyframe: &dyn Fn() -> bool,
+    rx: &mpsc::Receiver<EncodedFrame>,
+    last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
+    stop: &Arc<AtomicBool>,
+    fps_counter: &Arc<AtomicU64>,
+    queue_stats: &QueueStats,
+) -> String {
     let hello = build_hello(
         session_id,
         runtime.codec_flags,
@@ -761,8 +804,7 @@ fn run_client_session(
         runtime.fps,
     );
     if let Err(e) = conn.write_all(&hello) {
-        println!("[wbeam-framed] HELLO handshake failed: {e}");
-        return;
+        return format!("HELLO handshake failed: {e}");
     }
     println!("[wbeam-framed] session_id=0x{session_id:016x}");
 
@@ -772,8 +814,7 @@ fn run_client_session(
     // depend on frames this client never got, so have the next one start afresh.
     let mut seq = 0u32;
     if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq) {
-        hard_disconnect(err);
-        return;
+        return err.to_string();
     }
     // Drops from before this client do not concern it.
     queue_stats.take_lost();
@@ -783,15 +824,11 @@ fn run_client_session(
 
     while !stop.load(Ordering::Acquire) {
         let Some(frame_result) = recv_frame(rx, queue_stats, runtime.pull_timeout_ms) else {
-            break;
+            return "no more frames".into();
         };
         let Some(frame) = frame_result else {
             if client_closed(&conn) {
-                hard_disconnect(io::Error::new(
-                    ErrorKind::ConnectionReset,
-                    "closed by the client",
-                ));
-                break;
+                return "closed by the client".into();
             }
             if repair.update(queue_stats.take_lost(), Instant::now()) {
                 request_keyframe();
@@ -802,13 +839,14 @@ fn run_client_session(
         let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
             FrameSendOutcome::Sent => false,
             FrameSendOutcome::Continue => true,
-            FrameSendOutcome::Disconnect => break,
+            FrameSendOutcome::Disconnect(reason) => return reason,
         };
         if repair.update(queue_stats.take_lost() || lost, Instant::now()) {
             request_keyframe();
         }
         stats.maybe_emit(fps_counter, queue_stats, seq);
     }
+    "the stream stopped".into()
 }
 
 fn run_accept_loop(
@@ -830,7 +868,7 @@ fn run_accept_loop(
             ConnectionOutcome::Retry => continue,
             ConnectionOutcome::Failed(err) => {
                 if accept_log.is_due(Instant::now()) {
-                    eprintln!("[wbeam-framed] accept error, trying again: {err}");
+                    eprintln!("[wbeam-framed] cannot take a client, trying again: {err}");
                 }
                 thread::sleep(ACCEPT_RETRY_PAUSE);
                 continue;
@@ -1000,7 +1038,197 @@ mod tests {
             disconnect_on_timeout: false,
             width: 1280,
             height: 800,
+            announce: note,
         }
+    }
+
+    thread_local! {
+        static ANNOUNCED: std::cell::RefCell<Vec<String>> = Default::default();
+    }
+
+    fn note(line: &str) {
+        ANNOUNCED.with_borrow_mut(|lines| lines.push(line.to_string()));
+    }
+
+    /// The names of the events announced on this thread.
+    fn announced() -> Vec<String> {
+        ANNOUNCED.take()
+            .iter()
+            .map(|line| line.split('"').nth(3).unwrap().to_string())
+            .collect()
+    }
+
+    /// Closes the socket with a reset, so that the next write to it fails.
+    fn reset(client: TcpStream) {
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        let rc = unsafe {
+            libc::setsockopt(
+                client.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                &linger as *const _ as *const libc::c_void,
+                std::mem::size_of_val(&linger) as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0);
+        drop(client);
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    fn serve(
+        host: TcpStream,
+        runtime: SenderRuntime,
+        rx: &mpsc::Receiver<EncodedFrame>,
+        stop: bool,
+        request_keyframe: &dyn Fn() -> bool,
+    ) {
+        run_client_session(
+            host,
+            1,
+            runtime,
+            request_keyframe,
+            rx,
+            &Arc::new(Mutex::new(None)),
+            &Arc::new(AtomicBool::new(stop)),
+            &Arc::new(AtomicU64::new(0)),
+            &QueueStats::new(),
+        );
+    }
+
+    #[test]
+    fn a_client_gone_before_the_hello_is_announced_and_withdrawn() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        reset(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let sender = thread::spawn(move || {
+            let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
+            run_accept_loop(
+                &listener,
+                test_runtime(),
+                &|| true,
+                1_000,
+                &rx,
+                &Arc::new(Mutex::new(None)),
+                &stopped,
+                &Arc::new(AtomicU64::new(0)),
+                &QueueStats::new(),
+                None,
+            );
+            announced()
+        });
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::Release);
+        assert_eq!(
+            sender.join().unwrap(),
+            ["client_connected", "client_disconnected"]
+        );
+    }
+
+    #[test]
+    fn a_client_dropped_after_a_timeout_is_announced_as_gone() {
+        init_gst();
+        let (host, _client) = narrow_connection();
+        let filler = host.try_clone().unwrap();
+        // Asked for right after the hello: from then on nothing fits any more.
+        let fill = move || {
+            let mut took_some = true;
+            while took_some {
+                took_some = false;
+                for size in [4096, 64, 1] {
+                    while (&filler).write(&vec![0u8; size]).is_ok() {
+                        took_some = true;
+                    }
+                }
+                // What is on its way to the client frees room when it arrives.
+                thread::sleep(Duration::from_millis(100));
+            }
+            true
+        };
+        let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
+        tx.send(frame(false, 1, 1_000)).unwrap();
+        // So that a frame that was sent after all ends the session too.
+        drop(tx);
+        // Not Ultra, which throws away what was queued before the client came.
+        let runtime = SenderRuntime {
+            stream_mode: StreamMode::Stable,
+            disconnect_on_timeout: true,
+            ..test_runtime()
+        };
+        serve(host, runtime, &rx, false, &fill);
+        let lines = ANNOUNCED.take();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("client_disconnected"), "{lines:?}");
+        assert!(lines[0].contains("did not take a frame in time"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_session_that_ends_with_the_stream_is_announced_as_over() {
+        for stop in [false, true] {
+            let (host, _client) = narrow_connection();
+            let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
+            // No more frames will come.
+            drop(tx);
+            serve(host, test_runtime(), &rx, stop, &|| true);
+            assert_eq!(announced(), ["client_disconnected"], "stop={stop}");
+        }
+    }
+
+    #[test]
+    fn a_failing_poll_is_logged_no_more_than_once_a_second() {
+        const CHILD: &str = "WBEAM_TEST_POLL_FAILS";
+        if std::env::var_os(CHILD).is_some() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            // With no descriptor allowed at all, poll() refuses to watch one.
+            // The limit is for the whole process, hence a process of its own.
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+                limit.rlim_cur = 0;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let sender = thread::spawn(move || {
+                let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
+                run_accept_loop(
+                    &listener,
+                    test_runtime(),
+                    &|| true,
+                    1_000,
+                    &rx,
+                    &Arc::new(Mutex::new(None)),
+                    &stopped,
+                    &Arc::new(AtomicU64::new(0)),
+                    &QueueStats::new(),
+                    None,
+                );
+            });
+            thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::Release);
+            sender.join().unwrap();
+            return;
+        }
+        // The path of this test without the name of the crate.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::a_failing_poll_is_logged_no_more_than_once_a_second");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let errors = String::from_utf8_lossy(&child.stderr)
+            .lines()
+            .filter(|line| line.contains("os error 22"))
+            .count();
+        assert_eq!(errors, 1);
     }
 
     /// Sequence number, keyframe flag and payload of the next frame.
@@ -1055,7 +1283,7 @@ mod tests {
                 &mut seq,
                 &mut stats,
             );
-            assert!(matches!(outcome, FrameSendOutcome::Disconnect));
+            assert!(matches!(outcome, FrameSendOutcome::Disconnect(_)));
             assert!(started_at.elapsed() < PARTIAL_FRAME_GRACE * 5);
             assert_eq!(seq, 0);
         }
@@ -1082,7 +1310,7 @@ mod tests {
         };
         assert!(matches!(send(&mut stats), FrameSendOutcome::Continue));
         stats.stalled_since = Some(Instant::now() - STALLED_CLIENT_LIMIT);
-        assert!(matches!(send(&mut stats), FrameSendOutcome::Disconnect));
+        assert!(matches!(send(&mut stats), FrameSendOutcome::Disconnect(_)));
     }
 
     #[test]
