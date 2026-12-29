@@ -1,11 +1,10 @@
-import type { DeviceBasic, SessionUse, TrainedProfile, VirtualDoctor } from "../types";
+import type { ConnectSessionConfig, DeviceBasic, SessionUse, TrainedProfile, VirtualDoctor } from "../types";
 import type { HostApiManager } from "./hostApiManager";
 import type { createSessionManager, DeviceActionResult } from "./sessionManager";
 import { decideAutoConnectBackend } from "./autoconnectPolicy";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
-import { buildDefaultConnectConfig } from "./connectDefaults";
 import { connectBlockReason } from "./deviceView";
-import { buildSessionConfig, displayConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
+import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
 
 type Session = ReturnType<typeof createSessionManager>;
 type Api = Pick<HostApiManager, "getEvdiDepsDoctor" | "listTrainedProfiles">;
@@ -73,7 +72,7 @@ export function createSessionLauncher(api: Api, session: Session) {
     return session.devices().filter((device) => blockReason(device, backend) === "");
   }
 
-  // Uses the default quality, but what the user chose for touch and the main screen stays.
+  // Each device starts with the size, format and quality chosen for it, as Start does.
   async function startAll(optionsOf: (serial: string) => SessionOptions): Promise<StartAllResult> {
     const result: StartAllResult = { started: 0, skipped: 0, failed: 0, reason: "" };
     if (session.deviceSnapshotStale()) return { ...result, reason: STALE };
@@ -88,6 +87,15 @@ export function createSessionLauncher(api: Api, session: Session) {
         return { ...result, reason: err instanceof Error ? err.message : String(err) };
       }
     }
+    let profiles: TrainedProfile[] = [];
+    let profilesReason = "";
+    if (targets.some((serial) => optionsOf(serial).quality === "profile")) {
+      try {
+        profiles = await api.listTrainedProfiles(backend);
+      } catch (err) {
+        profilesReason = `Could not read the saved profiles: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
     for (const serial of targets) {
       // The previous start can take seconds. Look again before each one, so an
       // unplugged or updated device is not started from an old entry.
@@ -99,9 +107,18 @@ export function createSessionLauncher(api: Api, session: Session) {
         result.skipped += 1;
         continue;
       }
-      const outcome = await session.connectDevice(device, "virtual_monitor", {
-        ...buildDefaultConnectConfig(backend), ...displayConfig("extend", backend, optionsOf(serial)),
-      });
+      const options = optionsOf(serial);
+      let config: ConnectSessionConfig;
+      try {
+        if (profilesReason && options.quality === "profile") throw new Error(profilesReason);
+        config = buildSessionConfig("extend", options, device, backend, profiles);
+      } catch (err) {
+        // Only this device fails; its card says why.
+        refuse(serial, err instanceof Error ? err.message : String(err));
+        result.failed += 1;
+        continue;
+      }
+      const outcome = await session.connectDevice(device, "virtual_monitor", config);
       if (outcome.ok) result.started += 1;
       else result.failed += 1;
     }

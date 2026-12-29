@@ -22,7 +22,7 @@ async function setup(over = {}) {
     },
     getStreamStats: async () => null,
     getEvdiDepsDoctor: async () => { world.doctorCalls += 1; return world.doctor ? world.doctor() : { ok: true, message: "" }; },
-    listTrainedProfiles: async () => world.profiles ?? [],
+    listTrainedProfiles: async () => { world.profileReads = (world.profileReads ?? 0) + 1; return world.profiles ?? []; },
     connectDevice: async (target, displayMode, config) => {
       world.requests.push({ serial: target.serial, displayMode, config });
       await world.onConnect?.(target);
@@ -151,4 +151,47 @@ test("starting all devices keeps touch off where it was switched off", async () 
   });
   await launcher.startAll((serial) => ({ ...defaults, touch: serial !== "b" }));
   assert.deepEqual(world.requests.map((r) => [r.serial, r.config.touch]), [["a", true], ["b", undefined]]);
+});
+
+test("starting all gives each device its own size and format", async () => {
+  const { world, launcher } = await setup({
+    devices: [
+      device({ serial: "a", deviceId: "a", resolution: "1600x2560", maxResolution: "1600x2560" }),
+      device({ serial: "b", deviceId: "b", streamPort: 5003, resolution: "1200x1920", maxResolution: "1200x1920" }),
+    ],
+  });
+  const chosen = {
+    a: { ...defaults, sizeId: "device_current", codec: "h265" },
+    b: { ...defaults, sizeId: "1280x720" },
+  };
+  assert.equal((await launcher.startAll((serial) => chosen[serial])).started, 2);
+  assert.deepEqual(world.requests.map((r) => [r.serial, r.config]), [
+    ["a", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h265", size: "2560x1600", touch: true }],
+    ["b", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h264", size: "1280x720", touch: true }],
+  ]);
+});
+
+test("a saved profile that cannot be used fails only its own device", async () => {
+  const { world, session, launcher } = await setup({
+    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
+  });
+  const missing = { ...defaults, quality: "profile", profileKey: "gone" };
+  const result = await launcher.startAll((serial) => (serial === "a" ? missing : defaults));
+  assert.deepEqual(result, { started: 1, skipped: 0, failed: 1, reason: "" });
+  assert.deepEqual(world.requests.map((r) => r.serial), ["b"]);
+  assert.match(session.deviceActionErrors().a, /saved quality profile/);
+});
+
+test("starting all reads the saved profiles once, and only when a device uses one", async () => {
+  const profile = { ...defaults, quality: "profile", profileKey: "p1" };
+  const { world, launcher } = await setup({
+    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
+    profiles: [{ key: "p1", backend: "evdi" }],
+  });
+  assert.equal((await launcher.startAll(() => profile)).started, 2);
+  assert.equal(world.profileReads, 1);
+  assert.deepEqual(world.requests.map((r) => r.config.profileName), ["p1", "p1"]);
+  const plain = await setup({ devices: [device({ serial: "a", deviceId: "a" })] });
+  await plain.launcher.startAll(() => defaults);
+  assert.equal(plain.world.profileReads, undefined);
 });
