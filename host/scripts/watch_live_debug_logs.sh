@@ -90,7 +90,7 @@ tail -n 0 -F "$HOST_FILE" \
     ' &
 TAIL_PID=$!
 
-adb logcat -v time -s WBeamMain:V WBeamService:V WBeamUsbAttach:V AndroidRuntime:E '*:S' \
+adb logcat -v time -s WBeamMain:V AndroidRuntime:E '*:S' \
   | grep -i --line-buffered -E "WBeam|FATAL EXCEPTION|IO error|IOException|SocketException|ConnectException" \
   | sed -u 's/^/[android] /' \
   | tee -a "$ANDROID_OUT" \

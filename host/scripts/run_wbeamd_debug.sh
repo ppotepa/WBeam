@@ -139,7 +139,7 @@ RUST_TAIL_PID=$!
 if command -v adb >/dev/null 2>&1; then
   adb start-server >/dev/null 2>&1 || true
   adb_device_cmd wait-for-device >/dev/null 2>&1 || true
-  adb_device_cmd logcat -v time -s WBeamMain:D WBeamService:I WBeamUsbAttach:I AndroidRuntime:E MediaCodec:E CCodec:E '*:S' 2>/dev/null \
+  adb_device_cmd logcat -v time -s WBeamMain:D AndroidRuntime:E MediaCodec:E CCodec:E '*:S' 2>/dev/null \
     | grep -i --line-buffered -E "huddbg|\[decode/(framed|legacy)\]|black-screen watchdog|rendering live desktop|stream worker reconnect|receiving h264 bytes|connected to stream|offline|ioexception|io error|stream error|failed|socketexception|connectexception|fatal exception|connected to host|daemon poll failed|androidruntime" \
     | sed -u 's/^/[android] /' \
     | tee -a "$LOG_FILE" \
