@@ -33,6 +33,9 @@ fn test_dir() -> &'static PathBuf {
              cat \"$dir\"/devices/* 2>/dev/null;;\n\
              *' reverse '*) echo \"$*\" >> \"$dir/reverses\"\n\
              case \"$2\" in *-hangs) exec sleep 120;; esac;;\n\
+             *'adb-'*'wm size'*)\n\
+             [ -e \"$dir/devices/$2\" ] || exit 1\n\
+             printf 'Physical size: 1440x900\\nPhysical density: 320\\n';;\n\
              *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
@@ -941,6 +944,7 @@ async fn a_client_that_left_takes_its_numbers_with_it() {
 
 #[tokio::test]
 async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
+    let _adb = ADB_ANSWERS.read().await;
     let root = test_dir().join("hung-reverse");
     std::fs::create_dir_all(root.join("host/scripts")).unwrap();
     write_script(
@@ -963,6 +967,7 @@ async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
 
 #[tokio::test]
 async fn the_pause_between_renewals_is_per_device() {
+    let _adb = ADB_ANSWERS.read().await;
     let root = test_dir().join("two-devices");
     for serial in ["TESTPAD-first", "TESTPAD-next", "TESTPAD-first"] {
         adb::ensure_usb_reverse(&root, 5910, 5901, "test", Some(serial)).await;
@@ -1048,4 +1053,50 @@ async fn what_repeats_every_second_is_not_logged_at_info() {
     let info = Some(tracing::Level::INFO);
     assert_eq!(log.level_of("Using the capture"), info);
     assert_eq!(log.level_of("stream process started"), info);
+}
+
+/// The two names that one tablet has over Wi-Fi.
+fn wireless_names(device: &str) -> [String; 2] {
+    ["", " (2)"].map(|copy| format!("adb-{device}-aB3dE9{copy}._adb-tls-connect._tcp"))
+}
+
+#[tokio::test]
+async fn a_device_that_is_back_under_another_name_keeps_its_stream() {
+    let _adb = ADB_ANSWERS.read().await;
+    let [before, after] = wireless_names("TESTPADrenamed");
+    let session = Session::new("new-adb-name", &before, &streaming_stub());
+    session.stream().await;
+    let far = far_ahead();
+    session.check_at(far, 0).await;
+    session.unplug(&before);
+    session.check_at(far, 5).await;
+    session.plug(&after, "device");
+    let (old_way, new_way) = (reverses(&before), reverses(&after));
+    for seconds in [10, 20, 40] {
+        session.check_at(far, seconds).await;
+        sleep(Duration::from_millis(900)).await;
+    }
+    assert_streaming(&session).await;
+    assert!(reverses(&after) > new_way, "no way to the device under its new name");
+    assert_eq!(reverses(&before), old_way);
+
+    // A device whose name only looks alike is another one.
+    session.unplug(&after);
+    let [other, _] = wireless_names("TESTPADrenamedX");
+    session.plug(&other, "device");
+    session.check_at(far, 50).await;
+    session.check_at(far, 66).await;
+    assert_closed(&session).await;
+}
+
+#[tokio::test]
+async fn a_start_asks_the_device_under_the_name_it_has_now() {
+    let _adb = ADB_ANSWERS.read().await;
+    let [before, after] = wireless_names("TESTPADasked");
+    let session = Session::build("asked", Some(&before), &streaming_stub());
+    session.plug(&after, "device");
+    session.start_virtual(ConfigPatch::default()).await;
+    session.wait(1, STATE_STREAMING).await;
+    assert_eq!(session.launched_sizes(), ["1440x900"]);
+    session.core.stop().await.unwrap();
 }

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tracing::{debug, warn};
 
+use crate::domain::device_name::device_of;
+
 const ANDROID_DEVICE_STREAM_PORT: u16 = 5000;
 const ANDROID_DEVICE_CONTROL_PORT: u16 = 5001;
 /// A start waits for `wm size`, so a hung adb must not hold the session forever.
@@ -40,7 +42,13 @@ pub async fn ensure_usb_reverse(
     target_serial: Option<&str>,
 ) {
     let script = root.join("host/scripts/usb_reverse.sh");
-    let serials = adb_target_serials(target_serial).await;
+    let mut serials = adb_target_serials(target_serial).await;
+    // A device that is back may have another name by now.
+    if target_serial.is_some() {
+        for serial in &mut serials {
+            *serial = current_name(serial).await;
+        }
+    }
 
     if serials.is_empty() {
         warn!(
@@ -154,14 +162,8 @@ pub struct DeviceScreen {
 }
 
 pub async fn device_screen(target_serial: Option<&str>) -> Option<DeviceScreen> {
-    let serials = adb_target_serials(target_serial).await;
-    let serial = serials.first()?.clone();
-    let mut command = Command::new("adb");
-    command
-        .arg("-s")
-        .arg(&serial)
-        .args(["shell", "wm size; wm density"]);
-    parse_screen(&adb_query(command).await?)
+    let serial = adb_target_serials(target_serial).await.into_iter().next()?;
+    parse_screen(&shell_query(&serial, &["wm size; wm density"]).await?)
 }
 
 fn parse_screen(raw: &str) -> Option<DeviceScreen> {
@@ -203,11 +205,8 @@ pub async fn decoder_limit(target_serial: Option<&str>, encoder: &str) -> Option
         _ => return None,
     };
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
-    let mut command = Command::new("adb");
-    command
-        .args(["-s", &serial])
-        .args(["shell", "dumpsys", "media.player"]);
-    parse_decoder_limit(&adb_query(command).await?, media_type)
+    let listing = shell_query(&serial, &["dumpsys", "media.player"]).await?;
+    parse_decoder_limit(&listing, media_type)
 }
 
 /// Android lists the decoders of a media type in the order in which it hands
@@ -244,12 +243,53 @@ fn parse_decoder_limit(raw: &str, media_type: &str) -> Option<DecoderLimit> {
     (width > 0 && height > 0).then_some(DecoderLimit { width, height, block, blocks, turns })
 }
 
-/// Whether adb can use the device right now; `None` when adb does not say.
+/// Whether adb can use the device right now, under any of its names; `None`
+/// when adb does not say.
 pub async fn device_ready(serial: &str) -> Option<bool> {
+    Some(listed_name(ready_serials().await?, serial).is_some())
+}
+
+/// Serials of the devices that adb can use; `None` when it does not say.
+async fn ready_serials() -> Option<Vec<String>> {
     let mut command = Command::new("adb");
     command.arg("devices");
-    let listed = parse_ready_serials(&adb_query(command).await?);
-    Some(listed.iter().any(|ready| ready == serial))
+    Some(parse_ready_serials(&adb_query(command).await?))
+}
+
+/// The name under which the device of `serial` is listed: that one or, failing
+/// that, another of its names.
+fn listed_name(mut ready: Vec<String>, serial: &str) -> Option<String> {
+    let index = ready.iter().position(|name| name == serial).or_else(|| {
+        let device = device_of(serial);
+        ready.iter().position(|name| device_of(name) == device)
+    })?;
+    Some(ready.swap_remove(index))
+}
+
+/// `serial`, or the name that its device has now.
+async fn current_name(serial: &str) -> String {
+    ready_serials()
+        .await
+        .and_then(|ready| listed_name(ready, serial))
+        .unwrap_or_else(|| serial.to_string())
+}
+
+/// `adb shell` on the device of `serial`. The list of devices is only asked for
+/// when that name does not answer.
+async fn shell_query(serial: &str, args: &[&str]) -> Option<String> {
+    let ask = |name: &str| {
+        let mut command = Command::new("adb");
+        command.args(["-s", name, "shell"]).args(args);
+        adb_query(command)
+    };
+    if let Some(answer) = ask(serial).await {
+        return Some(answer);
+    }
+    let now = current_name(serial).await;
+    if now == serial {
+        return None;
+    }
+    ask(&now).await
 }
 
 /// Run a short adb query and return its stdout, or `None` on failure or timeout.
@@ -296,12 +336,7 @@ async fn adb_target_serials(target_serial: Option<&str>) -> Vec<String> {
         }
     }
 
-    let mut command = Command::new("adb");
-    command.arg("devices");
-    adb_query(command)
-        .await
-        .map(|raw| parse_ready_serials(&raw))
-        .unwrap_or_default()
+    ready_serials().await.unwrap_or_default()
 }
 
 /// Serials in the `device` state. adb separates serial and state with a tab;
@@ -342,6 +377,21 @@ mod tests {
                 "emulator-5554".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn the_exact_name_of_a_device_comes_first() {
+        let [old, new] = ["", " (2)"].map(|copy| format!("adb-TESTPAD1-aB3dE9{copy}._adb-tls-connect._tcp"));
+        let listed = |ready: &[&String], serial: &str| {
+            listed_name(ready.iter().map(|name| name.to_string()).collect(), serial)
+        };
+        assert_eq!(listed(&[&new, &old], &old), Some(old.clone()));
+        assert_eq!(listed(&[&new], &old), Some(new.clone()));
+        let cable = "TESTPAD1".to_string();
+        assert_eq!(listed(&[&cable], &old), Some(cable.clone()));
+        let address = "192.168.1.20:41235".to_string();
+        assert_eq!(listed(&[&address, &new], "192.168.1.20:5555"), None);
+        assert_eq!(listed(&[&address], &old), None);
     }
 
     #[test]

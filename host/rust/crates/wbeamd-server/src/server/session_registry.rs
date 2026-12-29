@@ -6,6 +6,7 @@ use serde::Deserialize;
 use tokio::sync::{Mutex, MutexGuard};
 use tracing::info;
 use wbeamd_api::{ActiveConfig, ConfigPatch};
+use wbeamd_core::domain::device_name::device_of;
 use wbeamd_core::{CoreError, DaemonCore, LaunchRequest};
 
 #[derive(Clone)]
@@ -309,18 +310,6 @@ impl SessionRegistry {
             .any(|(other, bound)| other != serial && Arc::ptr_eq(&bound.core, core))
     }
 
-    /// The device behind an adb serial. Over Wi-Fi adb calls it
-    /// `adb-<serial>-<suffix>._adb-tls-connect._tcp`.
-    fn device_of(serial: &str) -> &str {
-        let Some((name, _)) = serial
-            .strip_prefix("adb-")
-            .and_then(|rest| rest.split_once("._adb"))
-        else {
-            return serial;
-        };
-        name.rsplit_once('-').map_or(name, |(device, _)| device)
-    }
-
     /// The session on a port as a device without one of its own may see it:
     /// never the one of another device.
     fn port_session_for(
@@ -329,10 +318,10 @@ impl SessionRegistry {
         serial: &str,
         stream_port: u16,
     ) -> Option<Arc<DaemonCore>> {
-        let device = Self::device_of(serial);
+        let device = device_of(serial);
         self.lookup_by_port_or_default(guard, stream_port).filter(|core| {
             !guard.by_serial.iter().any(|(other, bound)| {
-                Self::device_of(other) != device && Arc::ptr_eq(&bound.core, core)
+                device_of(other) != device && Arc::ptr_eq(&bound.core, core)
             })
         })
     }
