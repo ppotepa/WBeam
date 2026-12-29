@@ -36,7 +36,6 @@ pub(super) fn configure(
         set(enc, "zerolatency", true);
         set(enc, "aud", true);
         set(enc, "repeat-sequence-header", true);
-        set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
         return;
     }
 
@@ -71,9 +70,6 @@ pub(super) fn configure(
         "[wbeam] x264 config: speed-preset=ultrafast tune=zerolatency bframes=0 cabac=0 ref=1"
     );
     set(enc, "key-int-max", gop);
-    // No min-force-key-unit-interval: GStreamer 1.22 records a request on the
-    // first x264enc frame as made 1000 hours in the future, and would then ignore
-    // every later one. The first frame always carries such a request (wake probe).
     let option_str = if intra_only {
         "bframes=0:cabac=0:ref=1:8x8dct=0:no-open-gop=1:scenecut=0"
     } else {

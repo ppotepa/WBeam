@@ -677,6 +677,21 @@ mod tests {
         assert_honours_every_keyframe_request("x265enc", "x265", "h265parse");
     }
 
+    #[test]
+    fn openh264_honours_every_keyframe_request() {
+        assert_honours_every_keyframe_request("openh264enc", "openh264", "h264parse");
+    }
+
+    #[test]
+    fn nvenc_h264_honours_every_keyframe_request() {
+        assert_honours_every_keyframe_request("nvh264enc", "nvenc264", "h264parse");
+    }
+
+    #[test]
+    fn nvenc_h265_honours_every_keyframe_request() {
+        assert_honours_every_keyframe_request("nvh265enc", "nvenc265", "h265parse");
+    }
+
     fn assert_honours_every_keyframe_request(factory: &str, backend: &str, parser: &str) {
         // The wake probe always asks for one with the first frame.
         let requests = [0, 2, 5, 6];

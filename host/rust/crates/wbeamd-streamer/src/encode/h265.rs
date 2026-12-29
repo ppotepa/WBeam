@@ -22,7 +22,6 @@ pub(super) fn configure(
         set(enc, "zerolatency", true);
         set(enc, "aud", true);
         set(enc, "repeat-sequence-header", true);
-        set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
         return;
     }
 
@@ -38,7 +37,6 @@ pub(super) fn configure(
     set(enc, "speed-preset", "ultrafast");
     set(enc, "tune", "zerolatency");
     set(enc, "key-int-max", gop);
-    // No min-force-key-unit-interval, for the reason given for x264.
     let option_str = if intra_only {
         "bframes=0:no-open-gop=1:scenecut=0:strong-intra-smoothing=0"
     } else {

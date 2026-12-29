@@ -50,6 +50,12 @@ pub fn effective_gop(fps: u32, intra_only: bool, h264_gop: u32) -> u32 {
 }
 
 /// Apply bitrate/GOP/tuning parameters to the chosen encoder backend.
+///
+/// The x264, x265 and NVIDIA encoders get no `min-force-key-unit-interval`.
+/// Their timestamps start at 1000 hours, and GStreamer 1.22 records a request on
+/// the first frame as made that far in the future and then ignores every later
+/// one. The first frame always carries such a request (wake probe). openh264enc
+/// does not shift its timestamps and keeps the interval.
 pub fn configure_encoder(
     enc: &gst::Element,
     encoder: &str,
