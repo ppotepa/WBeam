@@ -21,7 +21,7 @@ done < "$manifest"
 # A script that another one runs directly needs its executable bit in git. It is
 # easily lost in a commit from Windows, and then only a fresh clone fails.
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0 # An unpacked archive has no git modes.
-start='(^[[:space:]]*|exec |&& |\|\| |if |! |then |run_cmd |- )'
+start='(^[[:space:]]*|exec |sudo |&& |\|\| |; |if |! |then |run_cmd |- |run: )'
 while IFS= read -r script; do
   mode="$(git ls-files -s -- "$script" | cut -d ' ' -f 1)"
   [[ -z "$mode" || "$mode" == 100755 ]] && continue
