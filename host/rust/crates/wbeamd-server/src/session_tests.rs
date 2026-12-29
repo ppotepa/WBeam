@@ -494,3 +494,17 @@ async fn a_device_takes_over_the_session_on_its_port_that_has_no_device() {
     assert!(Arc::ptr_eq(&current, &by_port));
     stop(&state, session("dev-v", 7321)).await;
 }
+
+#[tokio::test]
+async fn a_session_that_closed_by_itself_is_forgotten() {
+    let state = new_state();
+    start(&state, synthetic("dev-w", 7331), json!({})).await;
+    wait_for(&state, "dev-w", "STREAMING").await;
+    // What the watchdog does when the device is gone; the registry is not told.
+    registered(&state, "dev-w").await.unwrap().close().await.unwrap();
+
+    assert!(registered(&state, "dev-w").await.is_none());
+    let query = Query(session("dev-w", 7331));
+    let (_, resp) = read(get_status(State(state.clone()), query).await).await;
+    assert_eq!((&resp["state"], &resp["run_id"]), (&json!("IDLE"), &json!(0)));
+}

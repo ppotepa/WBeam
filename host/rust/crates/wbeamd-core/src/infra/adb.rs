@@ -246,6 +246,14 @@ fn parse_decoder_limit(raw: &str, media_type: &str) -> Option<DecoderLimit> {
     (width > 0 && height > 0).then_some(DecoderLimit { width, height, block, blocks, turns })
 }
 
+/// Whether adb can use the device right now; `None` when adb does not say.
+pub async fn device_ready(serial: &str) -> Option<bool> {
+    let mut command = Command::new("adb");
+    command.arg("devices");
+    let listed = parse_ready_serials(&adb_query(command).await?);
+    Some(listed.iter().any(|ready| ready == serial))
+}
+
 /// Run a short adb query and return its stdout, or `None` on failure or timeout.
 async fn adb_query(mut command: Command) -> Option<String> {
     command.stdin(Stdio::null()).kill_on_drop(true);

@@ -19,10 +19,19 @@ fn test_dir() -> &'static PathBuf {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // `adb -s <WxH>[-slow|-limited] shell wm size` reports that size. The
-        // decoder of a limited device stops at 2560x1440.
+        // decoder of a limited device stops at 2560x1440. `adb devices` lists
+        // the files in `devices`, unless `adb-fails` or `adb-hangs` is there.
+        std::fs::create_dir(dir.join("devices")).unwrap();
         write_script(
             &dir.join("adb"),
-            "case \"$*\" in *'wm size'*)\n\
+            "dir=$(dirname \"$0\")\n\
+             case \"$*\" in\n\
+             devices)\n\
+             [ -e \"$dir/adb-hangs\" ] && exec sleep 30\n\
+             [ -e \"$dir/adb-fails\" ] && exit 1\n\
+             echo 'List of devices attached'\n\
+             cat \"$dir\"/devices/* 2>/dev/null;;\n\
+             *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
              *-limited*media.player*) printf '%s\\n' \"Media type 'video/avc':\" \\\n\
@@ -57,6 +66,12 @@ struct Session {
 impl Session {
     /// `body` is what the stub streamer does; `$runs` is the number of this run.
     fn new(name: &str, serial: &str, body: &str) -> Self {
+        let session = Self::build(name, Some(serial), body);
+        session.plug(serial, "device");
+        session
+    }
+
+    fn build(name: &str, serial: Option<&str>, body: &str) -> Self {
         static PORT: AtomicU16 = AtomicU16::new(17_000);
         let dir = test_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -87,12 +102,40 @@ impl Session {
             PORT.fetch_add(1, Ordering::Relaxed),
             0,
             Some(format!("test-{name}-{}", std::process::id())),
-            Some(serial.to_string()),
+            serial.map(str::to_string),
             settings,
             KnownHost::fixed(HostProbe::from_facts(&facts, &DefaultHostBackendResolver)),
             Duration::from_millis(10),
         );
         Self { core, dir }
+    }
+
+    /// What `adb devices` says about `serial`.
+    fn plug(&self, serial: &str, state: &str) {
+        let line = format!("{serial}\t{state}\n");
+        std::fs::write(test_dir().join("devices").join(serial), line).unwrap();
+    }
+
+    fn unplug(&self, serial: &str) {
+        std::fs::remove_file(test_dir().join("devices").join(serial)).unwrap();
+    }
+
+    /// Start a stream and wait for it.
+    async fn stream(&self) {
+        self.start(ConfigPatch::default()).await;
+        self.wait(1, STATE_STREAMING).await;
+    }
+
+    /// Check on the device as if `seconds` from a moment far ahead had passed,
+    /// which also keeps the watchdog's own checks out of the way.
+    async fn check_at(&self, far: Instant, seconds: u64) {
+        self.core.check_device(far + Duration::from_secs(seconds)).await;
+    }
+
+    async fn event(&self, event: &str) {
+        let run_id = self.core.inner.lock().await.run_id;
+        let line = format!("WBEAM_EVENT:{{\"event\":\"{event}\"}}");
+        self.core.on_stream_output(run_id, &line).await;
     }
 
     async fn start(&self, patch: ConfigPatch) -> StatusResponse {
@@ -659,4 +702,188 @@ fn an_existing_token_file_loses_its_wide_permissions() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "token");
+}
+
+/// Read by tests that rely on what `adb devices` says, written by the one that
+/// breaks it.
+static ADB_ANSWERS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+fn streaming_stub() -> String {
+    format!("{STARTED}\n{STREAMS}")
+}
+
+fn far_ahead() -> Instant {
+    Instant::now() + Duration::from_secs(600)
+}
+
+async fn assert_closed(session: &Session) {
+    assert!(session.core.is_closed());
+    assert_eq!(session.core.status().await.base.state, STATE_IDLE);
+    assert_eq!(session.running_streamers(), 0);
+    assert!(matches!(
+        session.core.start(ConfigPatch::default()).await,
+        Err(CoreError::SessionClosed)
+    ));
+}
+
+async fn assert_streaming(session: &Session) {
+    assert!(!session.core.is_closed());
+    assert_eq!(session.core.status().await.base.state, STATE_STREAMING);
+    assert_eq!(session.running_streamers(), 1);
+}
+
+#[test]
+fn a_device_is_gone_after_fifteen_seconds_without_interruption() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut since = None;
+    assert!(!device_gone(&mut since, Some(false), at(0)));
+    assert!(!device_gone(&mut since, Some(false), at(14)));
+    assert!(device_gone(&mut since, Some(false), at(16)));
+
+    // Back after 5 s: the next absence counts from its own beginning.
+    let mut since = None;
+    assert!(!device_gone(&mut since, Some(false), at(0)));
+    assert!(!device_gone(&mut since, Some(true), at(5)));
+    assert!(!device_gone(&mut since, Some(false), at(8)));
+    assert!(!device_gone(&mut since, Some(false), at(22)));
+    assert!(device_gone(&mut since, Some(false), at(23)));
+
+    // No answer says nothing: it neither counts nor resets.
+    let mut since = None;
+    assert!(!device_gone(&mut since, None, at(0)));
+    assert!(!device_gone(&mut since, Some(false), at(1)));
+    assert!(!device_gone(&mut since, None, at(30)));
+    assert!(device_gone(&mut since, Some(false), at(31)));
+}
+
+#[tokio::test]
+async fn a_stream_whose_device_is_gone_is_closed() {
+    let _adb = ADB_ANSWERS.read().await;
+    let session = Session::new("gone", "TESTPAD-gone", &streaming_stub());
+    session.stream().await;
+    let far = far_ahead();
+    session.check_at(far, 0).await;
+    session.unplug("TESTPAD-gone");
+    session.check_at(far, 5).await;
+    session.check_at(far, 19).await;
+    assert_streaming(&session).await;
+    session.check_at(far, 23).await;
+    assert_closed(&session).await;
+}
+
+#[tokio::test]
+async fn a_device_that_comes_back_in_time_keeps_its_stream() {
+    let _adb = ADB_ANSWERS.read().await;
+    let session = Session::new("back", "TESTPAD-back", &streaming_stub());
+    session.stream().await;
+    let far = far_ahead();
+    session.check_at(far, 0).await;
+    session.unplug("TESTPAD-back");
+    session.check_at(far, 5).await;
+    session.plug("TESTPAD-back", "device");
+    session.check_at(far, 10).await;
+    session.unplug("TESTPAD-back");
+    session.check_at(far, 13).await;
+    session.check_at(far, 27).await;
+    assert_streaming(&session).await;
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_offline_or_unauthorized_device_counts_as_missing() {
+    let _adb = ADB_ANSWERS.read().await;
+    for state in ["offline", "unauthorized"] {
+        let serial = format!("TESTPAD-{state}");
+        let session = Session::new(state, &serial, &streaming_stub());
+        session.stream().await;
+        let far = far_ahead();
+        session.check_at(far, 0).await;
+        session.plug(&serial, state);
+        session.check_at(far, 5).await;
+        session.check_at(far, 21).await;
+        assert_closed(&session).await;
+    }
+}
+
+#[tokio::test]
+async fn an_adb_that_fails_or_hangs_closes_nothing() {
+    let _adb = ADB_ANSWERS.write().await;
+    let session = Session::new("broken-adb", "TESTPAD-broken", &streaming_stub());
+    session.stream().await;
+    let far = far_ahead();
+    session.check_at(far, 0).await;
+    session.unplug("TESTPAD-broken");
+    session.check_at(far, 5).await;
+
+    for (seconds, broken) in [(30, "adb-fails"), (40, "adb-hangs")] {
+        std::fs::write(test_dir().join(broken), "").unwrap();
+        session.check_at(far, seconds).await;
+        std::fs::remove_file(test_dir().join(broken)).unwrap();
+        assert_streaming(&session).await;
+    }
+    // Neither did they restart the count.
+    session.check_at(far, 50).await;
+    assert_closed(&session).await;
+}
+
+#[tokio::test]
+async fn a_stream_with_a_client_stays_whatever_adb_says() {
+    let _adb = ADB_ANSWERS.read().await;
+    let session = Session::new("client", "TESTPAD-client", &streaming_stub());
+    session.stream().await;
+    session.event("client_connected").await;
+    session.unplug("TESTPAD-client");
+    let far = far_ahead();
+    session.check_at(far, 0).await;
+    session.check_at(far, 30).await;
+    assert_streaming(&session).await;
+
+    session.event("client_disconnected").await;
+    session.check_at(far, 40).await;
+    session.check_at(far, 56).await;
+    assert_closed(&session).await;
+}
+
+#[tokio::test]
+async fn sessions_without_a_device_and_benchmarks_and_starts_are_left_alone() {
+    let _adb = ADB_ANSWERS.read().await;
+    let nobody = Session::build("nobody", None, &streaming_stub());
+    nobody.stream().await;
+    let benchmark = Session::new("benchmark", "TESTPAD-bench", &streaming_stub());
+    let overrides = StartOverrides {
+        display_mode: Some("benchmark_game".to_string()),
+        ..Default::default()
+    };
+    benchmark.core.start_with(ConfigPatch::default(), overrides).await.unwrap();
+    benchmark.wait(1, STATE_STREAMING).await;
+    let starting = Session::new("starting", "TESTPAD-starting", STREAMS);
+    starting.start(ConfigPatch::default()).await;
+    starting.wait(1, STATE_STARTING).await;
+    benchmark.unplug("TESTPAD-bench");
+    starting.unplug("TESTPAD-starting");
+
+    let far = far_ahead();
+    for session in [&nobody, &benchmark, &starting] {
+        session.check_at(far, 0).await;
+        session.check_at(far, 30).await;
+        assert!(!session.core.is_closed());
+        assert_eq!(session.running_streamers(), 1);
+        session.core.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_watchdog_ends_a_stream_nobody_can_receive() {
+    let _adb = ADB_ANSWERS.read().await;
+    let session = Session::new("unattended", "TESTPAD-unattended", &streaming_stub());
+    session.stream().await;
+    session.unplug("TESTPAD-unattended");
+    let unplugged = Instant::now();
+    while !session.core.is_closed() {
+        assert!(unplugged.elapsed() < Duration::from_secs(40), "still streaming");
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(unplugged.elapsed() >= Duration::from_secs(15));
+    assert_closed(&session).await;
 }

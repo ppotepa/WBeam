@@ -54,6 +54,10 @@ const NO_PRESENT_RESTART_COOLDOWN: Duration = Duration::from_secs(15);
 const NO_PRESENT_MIN_RECV_FPS: f64 = 10.0;
 const NO_PRESENT_MAX_PRESENT_FPS: f64 = 1.0;
 const REVERSE_REFRESH_BACKSTOP: Duration = Duration::from_secs(120);
+/// A stream without a client is closed once its device has been gone this long.
+const DEVICE_GONE_AFTER: Duration = Duration::from_secs(15);
+/// How often adb is asked about the device of a stream without a client.
+const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
 const INSTALLED_STREAMER_BIN: &str = "/usr/local/bin/wbeamd-streamer";
 const EVDI_FEATURE_MISSING_MARKER: &str =
@@ -510,6 +514,22 @@ fn picture_dpi(size: &str, screen: &adb::DeviceScreen) -> Option<u32> {
     Some((f64::from(screen.dpi?) / enlarged).round().clamp(30.0, 2_000.0) as u32)
 }
 
+/// Notes what one look for the device found, `None` when adb did not answer,
+/// and says whether the device is gone for good.
+fn device_gone(missing_since: &mut Option<Instant>, present: Option<bool>, now: Instant) -> bool {
+    match present {
+        None => false,
+        Some(true) => {
+            *missing_since = None;
+            false
+        }
+        Some(false) => {
+            let since = *missing_since.get_or_insert(now);
+            now.saturating_duration_since(since) >= DEVICE_GONE_AFTER
+        }
+    }
+}
+
 /// How a session is launched, beyond `ActiveConfig`. Every restart of the
 /// session reuses it; only /start changes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,6 +667,11 @@ struct Inner {
     telemetry_file: Option<File>, // P2.3: JSONL export
     suppress_auto_start_until: Option<Instant>,
     last_reverse_refresh_at: Option<Instant>,
+    /// The streamer of the current run has a client.
+    client_connected: bool,
+    last_device_check_at: Option<Instant>,
+    /// Since when adb has not listed the device, while there is no client.
+    device_missing_since: Option<Instant>,
     adaptation_level: u8,
     high_pressure_streak: u8,
     low_pressure_streak: u8,
@@ -688,6 +713,9 @@ impl Inner {
             telemetry_file: None, // P2.3
             suppress_auto_start_until: None,
             last_reverse_refresh_at: None,
+            client_connected: false,
+            last_device_check_at: None,
+            device_missing_since: None,
             adaptation_level: 0,
             high_pressure_streak: 0,
             low_pressure_streak: 0,
@@ -709,6 +737,13 @@ impl Inner {
             self.state.as_str(),
             STATE_STARTING | STATE_STREAMING | STATE_RECONNECTING
         )
+    }
+
+    /// A stream runs, or restarts by itself, and nothing receives it.
+    fn awaits_client(&self) -> bool {
+        matches!(self.state.as_str(), STATE_STREAMING | STATE_RECONNECTING)
+            && !self.client_connected
+            && !self.launch.is_benchmark()
     }
 
     fn reset_adaptation(&mut self) {
@@ -1741,6 +1776,11 @@ impl DaemonCore {
         }
 
         let _transition = self.lifecycle.lock().await;
+        self.tear_down(close).await
+    }
+
+    /// End the streamer and its display. The caller holds the lifecycle lock.
+    async fn tear_down(&self, close: bool) -> StatusResponse {
         let pid = {
             let mut inner = self.inner.lock().await;
             inner.state = STATE_STOPPING.to_string();
@@ -1772,6 +1812,7 @@ impl DaemonCore {
         for h in inner.pipe_reader_handles.drain(..) {
             h.abort();
         }
+        inner.client_connected = false;
         inner.run_started_at = None;
         inner.stream_started_at = None;
         inner.last_output_at = None;
@@ -1918,6 +1959,9 @@ impl DaemonCore {
             if reason == StartReason::StartRequest {
                 inner.metrics.tuning = None;
             }
+            if reason.is_user_request() {
+                inner.device_missing_since = None;
+            }
             // Keep the crash reason readable while the session restarts itself.
             if reason != StartReason::AutoReconnect {
                 inner.last_error.clear();
@@ -1925,6 +1969,7 @@ impl DaemonCore {
             inner.active_config = cfg.clone();
             inner.launch = launch.clone();
             inner.stream_error = None;
+            inner.client_connected = false;
             inner.reset_run_metrics();
             inner.state = STATE_STARTING.to_string();
             inner.metrics.start_count = inner.metrics.start_count.saturating_add(1);
@@ -2625,11 +2670,14 @@ impl DaemonCore {
         }
         if event_json.contains("\"client_connected\"") {
             info!(run_id, stream_event = "client-connected");
+            inner.client_connected = true;
+            inner.device_missing_since = None;
             inner.last_error.clear();
             return;
         }
         if event_json.contains("\"client_disconnected\"") {
             // The stream goes on and the device may reconnect at any time.
+            inner.client_connected = false;
             warn!(
                 run_id,
                 stream_event = "client-disconnected",
@@ -2823,6 +2871,57 @@ impl DaemonCore {
         None
     }
 
+    /// Look after a stream without a client: close the session once its device
+    /// is gone for good. adb is asked without holding any lock.
+    async fn check_device(&self, now: Instant) {
+        let Some(serial) = self.target_serial.as_deref() else {
+            return;
+        };
+        let run_id = {
+            let mut inner = self.inner.lock().await;
+            let due = inner.last_device_check_at.is_none_or(|last| {
+                now.saturating_duration_since(last) >= DEVICE_CHECK_INTERVAL
+            });
+            if !due || !inner.awaits_client() {
+                return;
+            }
+            inner.last_device_check_at = Some(now);
+            inner.run_id
+        };
+        let present = adb::device_ready(serial).await;
+        let gone = {
+            let mut inner = self.inner.lock().await;
+            if inner.run_id != run_id || !inner.awaits_client() {
+                return;
+            }
+            device_gone(&mut inner.device_missing_since, present, now)
+        };
+        if gone {
+            self.close_abandoned(run_id).await;
+        }
+    }
+
+    /// Close the session the way /v1/stop does, unless something happened since
+    /// the last look. A transition in progress is left to decide for itself.
+    async fn close_abandoned(&self, run_id: u64) {
+        let Ok(_transition) = self.lifecycle.try_lock() else {
+            return;
+        };
+        {
+            let mut inner = self.inner.lock().await;
+            if inner.run_id != run_id || !inner.awaits_client() {
+                return;
+            }
+            inner.metrics.stop_count = inner.metrics.stop_count.saturating_add(1);
+        }
+        info!(
+            run_id,
+            serial = self.target_serial.as_deref().unwrap_or("-"),
+            "the device is gone; closing its session"
+        );
+        self.tear_down(true).await;
+    }
+
     async fn watchdog_tick(&self) {
         let mut kill_pid = None;
         let mut refresh_reverse_reason: Option<&'static str> = None;
@@ -2875,6 +2974,8 @@ impl DaemonCore {
             warn!(pid, "watchdog terminating stalled stream process");
             proc::terminate_pid(pid).await;
         }
+
+        self.check_device(Instant::now()).await;
     }
 
     fn effective_runtime_log_path(&self) -> Option<PathBuf> {
