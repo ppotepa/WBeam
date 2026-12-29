@@ -107,7 +107,7 @@ export class HostApiManager {
 
   async serviceAction(action: "service_install" | "service_uninstall" | "service_start" | "service_stop"): Promise<ServiceStatus> {
     try {
-      return await withTimeout(invoke<ServiceStatus>(action), 6000, action); // NOSONAR - S6551: dynamic action names are intentional
+      return await withTimeout(invoke<ServiceStatus>(action), 12000, action); // NOSONAR - S6551: dynamic action names are intentional
     } catch (err) {
       throw new Error(normalizeApiError(err, "service"));
     }
@@ -135,7 +135,7 @@ export class HostApiManager {
           touch: connectConfig?.touch === true,
           mainScreen: connectConfig?.mainScreen === true,
         }),
-        10000,
+        45000,
         "device_connect",
       );
     } catch (err) {

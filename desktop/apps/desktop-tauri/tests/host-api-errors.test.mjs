@@ -70,3 +70,26 @@ test("install, pair and connect pass a native timeout text unchanged", async () 
   await assert.rejects(api.pairDevice("192.0.2.10:5555", "000000"), same);
   await assert.rejects(api.connectWireless("192.0.2.10:5555"), same);
 });
+
+// Time limits: a call that never answers gives up exactly at its limit.
+async function givesUpAt(t, call, limitMs, message) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: () => new Promise(() => {}) } };
+  let settled = false;
+  const outcome = call(new HostApiManager()).finally(() => { settled = true; });
+  const failure = assert.rejects(outcome, { message });
+  t.mock.timers.tick(limitMs - 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "gave up before the limit");
+  t.mock.timers.tick(1);
+  await failure;
+}
+
+test("connecting a device waits 45 seconds before giving up", async (t) => {
+  await givesUpAt(t, (api) => api.connectDevice(device(), "virtual_monitor"), 45_000, DEVICE_TIMEOUT);
+});
+
+test("a background service action waits 12 seconds before giving up", async (t) => {
+  await givesUpAt(t, (api) => api.serviceAction("service_start"), 12_000, SERVICE_TIMEOUT);
+});
