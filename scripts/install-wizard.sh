@@ -460,19 +460,33 @@ service_environment() {
   printf 'Environment="%s=%s"\n' "$key" "$value"
 }
 
+# systemd reads % specifiers in every unit value; inside a quoted ExecStart word
+# it also reads backslashes, double quotes and $ variables.
+systemd_percent() {
+  printf '%s' "$1" | sed -e 's/%/%%/g'
+}
+
+systemd_quoted() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/$$/g' -e 's/%/%%/g'
+}
+
 service_unit_content() {
+  local WBEAM_ROOT="$ROOT_DIR" daemon="$ROOT_DIR/host/scripts/run_wbeamd.sh"
   cat <<EOF
 [Unit]
 Description=${WBEAM_PRODUCT_NAME} Screen Streaming Daemon
 After=graphical-session.target
+ConditionPathExists=$(systemd_percent "$daemon")
 
 [Service]
 Type=simple
-ExecStart=$ROOT_DIR/host/scripts/run_wbeamd.sh $CONTROL_PORT $STREAM_PORT
+ExecStart="$(systemd_quoted "$daemon")" $CONTROL_PORT $STREAM_PORT
 Restart=on-failure
 RestartSec=3
 Environment=RUST_LOG=info
-Environment=WBEAM_ROOT=$ROOT_DIR
+EOF
+  service_environment WBEAM_ROOT || return 1
+  cat <<EOF
 Environment=WBEAM_LOCK_FILE=/tmp/wbeamd-service-${CONTROL_PORT}.lock
 EOF
   case "$BACKEND" in

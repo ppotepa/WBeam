@@ -268,4 +268,20 @@ evdi_log="$tmp/evdi-steps.log"
   print_control_unreachable_diagnostics > "$tmp/diag-checkout.out" 2>&1
   grep -Fq "Diagnostics saved to: $tmp/checkout/.logs/wbeam-daemon-status.log" "$tmp/diag-checkout.out"
 )
+# The wizard's own user unit names the daemon program in a quoted ExecStart, a
+# ConditionPathExists and a quoted WBEAM_ROOT. A checkout whose path has a space
+# and a percent sign must reach systemd unchanged, with % doubled.
+(
+  tree="$tmp/wb root 100%/tree"
+  mkdir -p "$tree/scripts" "$tree/host/scripts"
+  cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
+  sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"
+  source "$tree/scripts/install-wizard.sh"
+  CONTROL_PORT=5001 STREAM_PORT=5000 BACKEND=wayland
+  service_unit_content > "$tmp/wizard-unit.out"
+  grep -Fxq "ConditionPathExists=$tmp/wb root 100%%/tree/host/scripts/run_wbeamd.sh" "$tmp/wizard-unit.out"
+  grep -Fxq "ExecStart=\"$tmp/wb root 100%%/tree/host/scripts/run_wbeamd.sh\" 5001 5000" "$tmp/wizard-unit.out"
+  grep -Fxq "Environment=\"WBEAM_ROOT=$tmp/wb root 100%%/tree\"" "$tmp/wizard-unit.out"
+  awk '/^\[Service\]/{exit} /^ConditionPathExists=/{found=1} END{exit !found}' "$tmp/wizard-unit.out"
+)
 echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load, diagnostics location'
