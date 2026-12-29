@@ -969,3 +969,83 @@ async fn the_pause_between_renewals_is_per_device() {
     }
     assert_eq!((reverses("TESTPAD-first"), reverses("TESTPAD-next")), (1, 1));
 }
+
+#[tokio::test]
+async fn a_closed_session_leaves_no_task_behind() {
+    let session = Session::new("tasks", "TESTPAD-tasks", &streaming_stub());
+    session.stream().await;
+    session.core.close().await.unwrap();
+    let closed = Instant::now();
+    // Only this test still holds the session.
+    while Arc::strong_count(&session.core.inner) > 1 {
+        assert!(closed.elapsed() < Duration::from_secs(10), "a task goes on");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Keeps what is logged on this thread, with its level.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+impl Log {
+    fn level_of(&self, part: &str) -> Option<tracing::Level> {
+        let events = self.0.lock().unwrap();
+        events.iter().find(|(_, text)| text.contains(part)).map(|(level, _)| *level)
+    }
+}
+
+struct Text(String);
+
+impl tracing::field::Visit for Text {
+    fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!("{value:?} "));
+    }
+}
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.0.lock().unwrap().push((*event.metadata().level(), text.0));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn what_repeats_every_second_is_not_logged_at_info() {
+    let log = Log::default();
+    let _capture = tracing::subscriber::set_default(log.clone());
+    let body = format!(
+        "{STARTED}\n\
+         echo '[wbeam] Using the capture of this test'\n\
+         echo '[wbeam-framed] pipeline_fps=60 sender_fps=60.0 seq=60'\n\
+         echo '[wbeam-evdi] frame update: rects=1 published_frames=120'\n\
+         echo '[wbeam-evdi] waiting for dirty rects: no updates for 2000 ms'\n\
+         echo 'the last line'\n{STREAMS}"
+    );
+    let session = Session::new("log-levels", "TESTPAD-log", &body);
+    session.stream().await;
+    while log.level_of("the last line").is_none() {
+        sleep(Duration::from_millis(5)).await;
+    }
+    session.core.ingest_client_metrics(Default::default()).await.unwrap();
+    session.core.stop().await.unwrap();
+
+    let debug = Some(tracing::Level::DEBUG);
+    assert_eq!(log.level_of("client-metrics"), debug);
+    assert_eq!(log.level_of("pipeline_fps=60"), debug);
+    assert_eq!(log.level_of("frame update:"), debug);
+    assert_eq!(log.level_of("waiting for dirty rects"), debug);
+    let info = Some(tracing::Level::INFO);
+    assert_eq!(log.level_of("Using the capture"), info);
+    assert_eq!(log.level_of("stream process started"), info);
+}

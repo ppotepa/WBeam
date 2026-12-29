@@ -266,7 +266,7 @@ pub(crate) fn virtual_doctor_blocking(
         url.push_str(&params.join("&"));
     }
 
-    let output = Command::new("curl")
+    let output = crate::curl()
         .args(["-fsS", "--max-time", "2", &url])
         .output()
         .map_err(|e| format!("virtual_doctor curl failed: {e}"))?;

@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -117,6 +117,9 @@ struct SessionLogs {
     run_id: String,
     dir: PathBuf,
 }
+
+/// Size at which a log file of the panel is set aside.
+const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 
 static SESSION_LOGS: OnceLock<SessionLogs> = OnceLock::new();
 static WBEAM_CONFIG_CACHE: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -315,26 +318,88 @@ fn connect_log_path() -> PathBuf {
         .join(format!("{}.connect.{}.log", logs.stamp, logs.run_id))
 }
 
+/// Appends a line. A file that would grow past `limit` bytes is set aside
+/// first, and replaces the one set aside before.
+fn append_log_line(path: &Path, line: &str, limit: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let grown = |size: u64| size + line.len() as u64 + 1 > limit;
+    if fs::metadata(path).is_ok_and(|file| grown(file.len())) {
+        let _ = fs::rename(path, path.with_extension("log.1"));
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Every `curl` goes to the service on this computer, never through a proxy.
+pub(crate) fn curl() -> Command {
+    let mut command = Command::new("curl");
+    command.args(["--noproxy", "*"]);
+    command
+}
+
+#[cfg(test)]
+mod panel_io_tests {
+    use super::{append_log_line, curl};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_log_file_stays_within_its_limit() {
+        let dir = std::env::temp_dir().join(format!("wbeam-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("20300101.ui.0001.log");
+        for n in 0..30 {
+            append_log_line(&path, &format!("line number {n:02}"), 100);
+        }
+        let current = std::fs::read_to_string(&path).unwrap();
+        let before = std::fs::read_to_string(dir.join("20300101.ui.0001.log.1")).unwrap();
+        assert!(current.len() <= 100 && before.len() <= 100, "{} {}", current.len(), before.len());
+        assert!(current.ends_with("line number 29\n"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_service_is_asked_directly_although_a_proxy_is_set() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/health", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let _ = client.read(&mut [0; 1024]);
+            let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        // Nothing listens on port 1: a request through the proxy fails.
+        let output = curl()
+            .args(["-fsS", "--max-time", "2", &url])
+            .env("http_proxy", "http://127.0.0.1:1")
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ok", "{output:?}");
+    }
+}
+
 pub(crate) fn connect_log(serial: &str, stream_port: u16, message: &str) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let path = connect_log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
+    append_log_line(
+        &connect_log_path(),
+        &format!(
             "[{}][pid={}][serial={}][port={}] {}",
             ts,
             std::process::id(),
             serial,
             stream_port,
             message
-        );
-    }
+        ),
+        LOG_LIMIT,
+    );
 }
 
 pub(crate) fn ui_service_log(command: &str, phase: &str, details: &str) {
@@ -342,21 +407,18 @@ pub(crate) fn ui_service_log(command: &str, phase: &str, details: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let path = ui_log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
+    append_log_line(
+        &ui_log_path(),
+        &format!(
             "[{}][pid={}][cmd={}][{}] {}",
             ts,
             std::process::id(),
             command,
             phase,
             details
-        );
-    }
+        ),
+        LOG_LIMIT,
+    );
 }
 
 fn normalize_encoder_name(value: Option<String>) -> Option<String> {
@@ -540,7 +602,7 @@ fn daemon_post_action(
     curl_args.push("\nHTTP_STATUS:%{http_code}".to_string());
     curl_args.push(url.clone());
 
-    let output = Command::new("curl")
+    let output = curl()
         .args(&curl_args)
         .output()
         .map_err(|e| format!("curl failed: {e}"))?;
@@ -619,7 +681,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
     ui_service_log("host_probe_brief", "begin", "");
     let control_port = wbeam_control_port();
     let url = format!("http://127.0.0.1:{control_port}/host-probe");
-    let output = Command::new("curl")
+    let output = curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output();
 
@@ -1156,7 +1218,7 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
         let control_port = wbeam_control_port();
         let serial_param = encode_query_component(&serial);
         let url = format!("http://127.0.0.1:{control_port}/v1/stop?serial={serial_param}");
-        let output = Command::new("curl")
+        let output = curl()
             .args(["-sS", "--max-time", "3", "-X", "POST", &url])
             .output()
             .map_err(|e| format!("curl failed: {e}"))?;

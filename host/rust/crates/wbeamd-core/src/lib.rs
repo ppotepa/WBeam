@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use wbeamd_api::{
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
@@ -514,6 +514,21 @@ fn picture_dpi(size: &str, screen: &adb::DeviceScreen) -> Option<u32> {
     Some((f64::from(screen.dpi?) / enlarged).round().clamp(30.0, 2_000.0) as u32)
 }
 
+/// The lines in which the streamer reports on a running stream, every second
+/// or two for as long as it runs.
+fn is_periodic_status_line(line: &str) -> bool {
+    [
+        "[wbeam-framed] pipeline_fps=",
+        "[wbeam-evdi] frame update:",
+        "[wbeam-evdi] appsrc push:",
+        "[wbeam-evdi] waiting for ",
+        "[wbeam-evdi] idle keepalive:",
+        "[wbeam-evdi] wake-discont",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
+}
+
 /// Notes what one look for the device found, `None` when adb did not answer,
 /// and says whether the device is gone for good.
 fn device_gone(missing_since: &mut Option<Instant>, present: Option<bool>, now: Instant) -> bool {
@@ -871,6 +886,11 @@ impl DaemonCore {
         *self.closed.borrow()
     }
 
+    async fn until_closed(&self) {
+        // The sender lives as long as `self`, so this cannot fail.
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
+    }
+
     async fn stop_virtual_display_if_any(&self) {
         let runtime = {
             let mut inner = self.inner.lock().await;
@@ -1019,17 +1039,28 @@ impl DaemonCore {
             )),
         };
 
+        // Both end with the session, between two events, so that nothing they
+        // started is cut off.
         let supervisor = core.clone();
         tokio::spawn(async move {
-            while let Some((run_id, exit_code)) = exit_rx.recv().await {
-                supervisor.handle_child_exit(run_id, exit_code).await;
+            loop {
+                tokio::select! {
+                    exit = exit_rx.recv() => {
+                        let Some((run_id, exit_code)) = exit else { break };
+                        supervisor.handle_child_exit(run_id, exit_code).await;
+                    }
+                    () = supervisor.until_closed() => break,
+                }
             }
         });
 
         let watchdog = core.clone();
         tokio::spawn(async move {
             loop {
-                sleep(Duration::from_secs(1)).await;
+                tokio::select! {
+                    () = sleep(Duration::from_secs(1)) => {}
+                    () = watchdog.until_closed() => break,
+                }
                 watchdog.watchdog_tick().await;
             }
         });
@@ -1419,7 +1450,7 @@ impl DaemonCore {
     }
 
     fn log_client_metrics(client: &ClientMetricsRequest) {
-        info!(
+        debug!(
             "client-metrics trace_id={} recv={:.1}fps decode={:.1}fps present={:.1}fps recv≈{:.2}Mb/s decode_p95={:.1}ms e2e_p95={:.1}ms e2e_available={}",
             client
                 .trace_id
@@ -2438,7 +2469,9 @@ impl DaemonCore {
             pipe_handles.push(tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if !line.starts_with("WBEAM_EVENT:") {
+                    if is_periodic_status_line(&line) {
+                        debug!(run_id, "stream: {line}");
+                    } else if !line.starts_with("WBEAM_EVENT:") {
                         info!(run_id, "stream: {line}");
                     }
                     core.on_stream_output(run_id, &line).await;

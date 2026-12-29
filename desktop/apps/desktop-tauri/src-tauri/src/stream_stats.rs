@@ -2,7 +2,6 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +70,7 @@ pub(crate) async fn device_stream_stats(serial: String, stream_port: u16) -> Opt
             crate::wbeam_control_port(),
             crate::encode_query_component(&serial),
         );
-        let output = Command::new("curl").args(["-fsS", "--max-time", "1", &url]).output().ok()?;
+        let output = crate::curl().args(["-fsS", "--max-time", "1", &url]).output().ok()?;
         if !output.status.success() {
             return None;
         }

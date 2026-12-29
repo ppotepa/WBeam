@@ -754,7 +754,7 @@ fn repo_build_revision() -> Option<String> {
 pub(crate) fn host_build_revision_from_health() -> Option<String> {
     let control_port = crate::wbeam_control_port();
     let url = format!("http://127.0.0.1:{control_port}/health");
-    let output = Command::new("curl")
+    let output = crate::curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output()
         .ok()?;
@@ -783,7 +783,7 @@ fn daemon_status(serial: &str, stream_port: Option<u16>) -> Option<StatusAnswer>
     if let Some(port) = stream_port {
         url.push_str(&format!("&stream_port={port}"));
     }
-    let output = Command::new("curl")
+    let output = crate::curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output();
     let Ok(output) = output else { return None; };

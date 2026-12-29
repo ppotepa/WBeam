@@ -295,35 +295,101 @@ fn preserved_service_environment(previous: &str) -> String {
     entries.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n")
 }
 
-pub(crate) fn service_unit_content(previous_unit: &str) -> String {
+/// `daemon_bin` overrides the runner of the repository.
+fn render_unit(
+    root: &str,
+    daemon_bin: Option<&str>,
+    control_port: u16,
+    stream_port: u16,
+    preserved_env: &str,
+) -> String {
     let app_name = crate::branding::APP_NAME;
-    let root_path = crate::repo_root();
-    let _ = crate::ensure_user_wbeam_config(&root_path);
-    let daemon_bin_override = crate::wbeam_config_value("WBEAM_DAEMON_BIN");
-    let default_runner = root_path
-        .join("host/scripts/run_wbeamd.sh")
-        .to_string_lossy()
-        .to_string();
-    let control_port = crate::wbeam_control_port();
-    let stream_port = crate::wbeam_stream_port();
     let service_lock_file = format!("/tmp/wbeamd-service-{control_port}.lock");
-    let root = root_path.to_string_lossy().to_string();
-    let preserved_env = preserved_service_environment(previous_unit);
-    let exec_start = if let Some(bin) = daemon_bin_override {
+    let (program, args) = if let Some(bin) = daemon_bin {
         // Backward compatible override for prebuilt daemon binaries.
-        format!("{bin} --control-port {control_port} --stream-port {stream_port} --root {root}")
+        let root = unit_quoted(root);
+        let args = format!("--control-port {control_port} --stream-port {stream_port} --root {root}");
+        (bin.to_string(), args)
     } else {
         // Default to repository runner to avoid stale release-binary drift.
-        format!("{default_runner} {control_port} {stream_port}")
+        let runner = format!("{root}/host/scripts/run_wbeamd.sh");
+        (runner, format!("{control_port} {stream_port}"))
     };
+    // Without the program, as after a removal, systemd leaves the unit alone.
+    // It can only check a full path.
+    let condition = if program.starts_with('/') {
+        format!("ConditionPathExists={}\n", program.replace('%', "%%"))
+    } else {
+        String::new()
+    };
+    let program = unit_quoted(&program);
+    let root = unit_quoted(&format!("WBEAM_ROOT={root}"));
     format!(
-        "[Unit]\nDescription={app_name} Screen Streaming Daemon\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={exec_start}\nRestart=on-failure\nRestartSec=3\nEnvironment=RUST_LOG=info\nEnvironment=WBEAM_ROOT={root}\nEnvironment=WBEAM_LOCK_FILE={service_lock_file}\n{preserved_env}\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription={app_name} Screen Streaming Daemon\nAfter=graphical-session.target\n{condition}\n[Service]\nType=simple\nExecStart={program} {args}\nRestart=on-failure\nRestartSec=3\nEnvironment=RUST_LOG=info\nEnvironment={root}\nEnvironment=WBEAM_LOCK_FILE={service_lock_file}\n{preserved_env}\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+
+/// One word of a unit file, whatever it contains. `%` starts a specifier there.
+fn unit_quoted(text: &str) -> String {
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
+pub(crate) fn service_unit_content(previous_unit: &str) -> String {
+    let root_path = crate::repo_root();
+    let _ = crate::ensure_user_wbeam_config(&root_path);
+    let daemon_bin = crate::wbeam_config_value("WBEAM_DAEMON_BIN");
+    render_unit(
+        &root_path.to_string_lossy(),
+        daemon_bin.as_deref(),
+        crate::wbeam_control_port(),
+        crate::wbeam_stream_port(),
+        &preserved_service_environment(previous_unit),
     )
 }
 
 #[cfg(test)]
 mod service_unit_migration_tests {
-    use super::preserved_service_environment;
+    use super::{preserved_service_environment, render_unit};
+
+    fn has_line(unit: &str, line: &str) -> bool {
+        unit.lines().any(|found| found == line)
+    }
+
+    #[test]
+    fn paths_with_spaces_and_percent_signs_reach_systemd_whole() {
+        let unit = render_unit("/home/u/My Apps/100% wbeam", None, 5001, 5000, "");
+        let runner = "/home/u/My Apps/100%% wbeam/host/scripts/run_wbeamd.sh";
+        for line in [
+            format!("ExecStart=\"{runner}\" 5001 5000"),
+            format!("ConditionPathExists={runner}"),
+            "Environment=\"WBEAM_ROOT=/home/u/My Apps/100%% wbeam\"".to_string(),
+        ] {
+            assert!(has_line(&unit, &line), "{line}\nnot in\n{unit}");
+        }
+        // The condition belongs to [Unit].
+        assert!(unit.find("ConditionPathExists=") < unit.find("[Service]"));
+    }
+
+    #[test]
+    fn a_named_daemon_is_the_program_that_has_to_exist() {
+        let unit = render_unit("/srv/w beam", Some("/opt/w beam/wbeamd"), 5001, 5000, "");
+        let start = "ExecStart=\"/opt/w beam/wbeamd\" --control-port 5001 --stream-port 5000 --root \"/srv/w beam\"";
+        assert!(has_line(&unit, start), "{unit}");
+        assert!(has_line(&unit, "ConditionPathExists=/opt/w beam/wbeamd"), "{unit}");
+        // A name that is looked up in PATH has no path to check.
+        let unit = render_unit("/srv/wbeam", Some("wbeamd"), 5001, 5000, "");
+        assert!(!unit.contains("ConditionPathExists"), "{unit}");
+    }
+
+    #[test]
+    fn a_unit_written_before_keeps_its_settings_when_written_anew() {
+        let old = "[Service]\nExecStart=/srv/w/host/scripts/run_wbeamd.sh 5001 5000\nEnvironment=WBEAM_ROOT=/srv/w\nEnvironment=WBEAM_CAPTURE_BACKEND=evdi\n";
+        let preserved = preserved_service_environment(old);
+        let new = render_unit("/srv/w", None, 5001, 5000, &preserved);
+        assert_eq!(preserved_service_environment(&new), "Environment=WBEAM_CAPTURE_BACKEND=evdi");
+        assert_eq!(render_unit("/srv/w", None, 5001, 5000, &preserved_service_environment(&new)), new);
+    }
 
     #[test]
     fn desktop_service_reinstall_preserves_explicit_installer_backend_and_binds() {
