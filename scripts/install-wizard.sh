@@ -6,6 +6,10 @@ ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 
 WBEAM_PRODUCT_NAME=WayBeam
 if [[ -f "$ROOT_DIR/config/branding.sh" ]]; then source "$ROOT_DIR/config/branding.sh"; fi
+# Debian leaves modprobe and modinfo out of the path of ordinary users.
+PATH="$PATH:/usr/sbin:/sbin"
+# shellcheck source=scripts/evdi-compat.sh
+source "$ROOT_DIR/scripts/evdi-compat.sh"
 
 BACKEND="${WBEAM_INSTALL_BACKEND:-auto}"
 YES=0
@@ -378,6 +382,25 @@ confirm_plan() {
   return 1
 }
 
+with_sudo() {
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    run_cmd "$@"
+  else
+    run_cmd sudo "$@"
+  fi
+}
+
+# The EVDI package does not load its module, so load it now and at every start.
+# Failures only warn: the rest of the install does not depend on the module.
+enable_evdi_module() {
+  if ! load_evdi_at_every_start; then
+    warn "EVDI may not load after a restart. Check /etc/modules-load.d/wbeam-evdi.conf, then run: sudo udevadm control --reload-rules"
+  fi
+  if ! with_sudo modprobe evdi initial_device_count=4; then
+    warn "EVDI did not load now. Check Secure Boot (MOK) and the dkms build, then run: sudo modprobe evdi initial_device_count=4"
+  fi
+}
+
 install_system_deps() {
   [[ "$SKIP_SYSTEM_DEPS" -eq 0 ]] || return 0
   [[ "$DEVICE_ONLY" -eq 0 ]] || return 0
@@ -407,6 +430,7 @@ install_system_deps() {
       if [[ "$BACKEND" == "evdi" ]]; then
         run_cmd "${apt_cmd[@]}" install -y --no-install-recommends \
           dkms "linux-headers-$(uname -r)" evdi-dkms
+        enable_evdi_module
       fi
       ;;
     *)

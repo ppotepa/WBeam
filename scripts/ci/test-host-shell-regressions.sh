@@ -192,4 +192,57 @@ shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on
   [[ "$SELECTED_ANDROID_SERIAL" == "$wifi" ]]
   [[ "$(printf 'emulator-5554\nemulator-5556\n' | one_connection_per_device | wc -l)" -eq 2 ]]
 )
-echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists'
+# Debian's EVDI install also loads the module now and at every start; the
+# portal backend runs none of it. The wizard is sourced from a copy whose
+# last line (main) is dropped, so its ROOT_DIR finds evdi-compat.sh there.
+[[ "$(tail -n 1 "$ROOT_DIR/scripts/install-wizard.sh")" == 'main "$@"' ]]
+wizard_tree="$tmp/wizard-tree"
+mkdir -p "$wizard_tree/scripts" "$tmp/evdi-bin"
+cp "$ROOT_DIR/scripts/evdi-compat.sh" "$wizard_tree/scripts/"
+sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$wizard_tree/scripts/install-wizard.sh"
+cat > "$tmp/evdi-bin/sudo" <<'MOCK'
+#!/bin/sh
+printf 'sudo %s\n' "$*" >> "$WBEAM_TEST_EVDI_LOG"
+[ "$1" != "${WBEAM_TEST_FAIL:-}" ] || exit 1
+MOCK
+for command in apt-get modprobe udevadm; do
+  cat > "$tmp/evdi-bin/$command" <<'MOCK'
+#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$WBEAM_TEST_EVDI_LOG"
+[ "${0##*/}" != "${WBEAM_TEST_FAIL:-}" ] || exit 1
+MOCK
+done
+chmod +x "$tmp/evdi-bin/"*
+evdi_log="$tmp/evdi-steps.log"
+(
+  export PATH="$tmp/evdi-bin:$PATH" WBEAM_TEST_EVDI_LOG="$evdi_log"
+  source "$wizard_tree/scripts/install-wizard.sh"
+  DISTRO_ID=debian DISTRO_VERSION=13 SKIP_SYSTEM_DEPS=0 DEVICE_ONLY=0
+  BACKEND=evdi DRY_RUN=0
+  install_system_deps > "$tmp/evdi-install.out" 2>&1
+  grep -Fq 'evdi-dkms' "$evdi_log"
+  grep -Fq 'modprobe evdi initial_device_count=4' "$evdi_log"
+  grep -Fq 'udevadm control --reload-rules' "$evdi_log"
+  grep -Fq 'evdi_write_configuration' "$evdi_log"
+
+  : > "$evdi_log"
+  BACKEND=wayland install_system_deps > "$tmp/portal-install.out" 2>&1
+  [[ -s "$evdi_log" ]] && ! grep -Eq 'modprobe|udevadm|evdi' "$evdi_log"
+
+  : > "$evdi_log"
+  BACKEND=evdi DRY_RUN=1 install_system_deps > "$tmp/evdi-dry-run.out" 2>&1
+  [[ ! -s "$evdi_log" ]]
+  grep -Fq 'DRY-RUN: sudo modprobe evdi initial_device_count=4' "$tmp/evdi-dry-run.out"
+
+  # A failed modprobe or reload warns with the next step and never stops the install.
+  BACKEND=evdi DRY_RUN=0
+  : > "$evdi_log"
+  WBEAM_TEST_FAIL=modprobe install_system_deps > "$tmp/evdi-modprobe-fail.out" 2>&1
+  grep -Fq 'WARN' "$tmp/evdi-modprobe-fail.out"
+  grep -Fq 'sudo modprobe evdi initial_device_count=4' "$tmp/evdi-modprobe-fail.out"
+  : > "$evdi_log"
+  WBEAM_TEST_FAIL=udevadm install_system_deps > "$tmp/evdi-udev-fail.out" 2>&1
+  grep -Fq 'WARN' "$tmp/evdi-udev-fail.out"
+  grep -Fq 'modprobe evdi initial_device_count=4' "$evdi_log"
+)
+echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load'
