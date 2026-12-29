@@ -151,6 +151,8 @@ struct Layout {
     mode: Option<u32>,
     /// Such as VR headsets, which are not part of the desktop.
     leased: Vec<String>,
+    /// Every display that is there, switched on or not.
+    plugged_in: Vec<Spec>,
 }
 
 impl Layout {
@@ -194,6 +196,11 @@ impl Layout {
             complete: screens.len() == count,
             screens,
             mode: mode.filter(|_| is_set(&properties, "supports-changing-layout-mode")),
+            plugged_in: {
+                let mut specs: Vec<Spec> = monitors.iter().map(|(spec, _, _)| spec.clone()).collect();
+                specs.sort();
+                specs
+            },
             leased: monitors
                 .iter()
                 .filter(|(_, _, properties)| is_set(properties, "is-for-lease"))
@@ -322,8 +329,12 @@ pub(crate) async fn monitor_at(position: (i32, i32)) -> Result<Monitor> {
 }
 
 /// Keeps the placement of the display up to date until the program ends.
-/// `main_screen` moves the top bar there, once: later the user may move it back.
-pub(crate) fn follow(monitor: Monitor, main_screen: bool) -> SharedPlacement {
+/// `main_screen` moves the top bar there, once: later the user may move it back,
+/// and then it is called.
+pub(crate) fn follow(
+    monitor: Monitor,
+    mut main_screen: Option<impl FnMut() + Send + 'static>,
+) -> SharedPlacement {
     let placement = SharedPlacement::default();
     let shared = Arc::clone(&placement);
     thread::spawn(move || {
@@ -331,10 +342,10 @@ pub(crate) fn follow(monitor: Monitor, main_screen: bool) -> SharedPlacement {
             Ok(runtime) => runtime,
             Err(err) => return eprintln!("[wbeam-display] cannot start a runtime: {err}"),
         };
-        let mut attempts = if main_screen { MAIN_SCREEN_ATTEMPTS } else { 0 };
+        let mut attempts = if main_screen.is_some() { MAIN_SCREEN_ATTEMPTS } else { 0 };
         let mut last_error = String::new();
         loop {
-            let result = runtime.block_on(watch(&monitor, &mut attempts, &shared));
+            let result = runtime.block_on(watch(&monitor, &mut attempts, &mut main_screen, &shared));
             // Touches wait until GNOME answers again.
             set(&shared, None);
             let error = result.err().map(|err| format!("{err:#}")).unwrap_or_default();
@@ -352,16 +363,54 @@ fn set(shared: &SharedPlacement, value: Option<Placement>) {
     *shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
 }
 
+/// Notices that the user took the main screen away from our display.
+#[derive(Default)]
+struct MainScreen {
+    /// The plugged in displays when ours was last seen as the main one.
+    ours_among: Option<Vec<Spec>>,
+}
+
+impl MainScreen {
+    /// True once, when ours was the main screen and no longer is. A desktop also
+    /// moves it when a display comes or goes, ours included: that is no choice
+    /// of the user.
+    fn moved_away(&mut self, layout: &Layout, monitor: &Monitor) -> bool {
+        match layout.find(monitor) {
+            Some(screen) if screen.main => {
+                self.ours_among = Some(layout.plugged_in.clone());
+                false
+            }
+            Some(_) => self.ours_among.take().is_some_and(|before| before == layout.plugged_in),
+            None => {
+                self.ours_among = None;
+                false
+            }
+        }
+    }
+}
+
 /// `attempts` to make it the main screen are left.
-async fn watch(monitor: &Monitor, attempts: &mut u32, shared: &SharedPlacement) -> Result<()> {
+async fn watch(
+    monitor: &Monitor,
+    attempts: &mut u32,
+    moved: &mut Option<impl FnMut()>,
+    shared: &SharedPlacement,
+) -> Result<()> {
     let connection = Connection::session().await?;
     let proxy = display_config(&connection).await?;
     // Before the first look, so that no change is missed.
     let mut changes = proxy.receive_signal("MonitorsChanged").await?;
+    // Starts anew with each connection: a desktop that restarted may have moved it.
+    let mut main_screen = MainScreen::default();
     loop {
         let layout = read_layout(&proxy).await?;
         let screen = layout.find(monitor);
         set(shared, screen.map(|screen| layout.placement(screen)));
+        if main_screen.moved_away(&layout, monitor) {
+            if let Some(moved) = moved {
+                moved();
+            }
+        }
         if let Some(screen) = screen.filter(|_| *attempts > 0 && layout.complete) {
             *attempts -= 1;
             if screen.main {
@@ -447,6 +496,53 @@ mod tests {
             (0, 0, 2.0, 0, false, "eDP-1", "big"),
             (1440, 0, 1.0, 0, true, "DVI-I-1", "full"),
         ]);
+    }
+
+    /// The layout with the main screen on the laptop or on the device, and
+    /// which of the displays are plugged in.
+    fn main_on(device: bool, third: bool) -> Layout {
+        let mut desktop = state(1, 1440, "0x00000002");
+        desktop.2[0].4 = !device;
+        desktop.2[1].4 = device;
+        if third {
+            desktop.1.push((spec("DP-9", "0x9"), Vec::new(), HashMap::new()));
+        }
+        Layout::from_state(desktop)
+    }
+
+    fn without_the_device() -> Layout {
+        let mut desktop = state(1, 1440, "0x00000002");
+        desktop.1.truncate(1);
+        desktop.2.truncate(1);
+        Layout::from_state(desktop)
+    }
+
+    fn moves(layouts: &[Layout]) -> Vec<bool> {
+        let mut main = MainScreen::default();
+        layouts.iter().map(|layout| main.moved_away(layout, &Monitor::ours(2))).collect()
+    }
+
+    #[test]
+    fn a_main_screen_moved_elsewhere_is_noticed_once() {
+        let seen = [main_on(false, false), main_on(true, false), main_on(true, false)];
+        assert_eq!(moves(&seen), [false, false, false]);
+        let moved = [main_on(true, false), main_on(false, false), main_on(false, false)];
+        assert_eq!(moves(&moved), [false, true, false]);
+    }
+
+    #[test]
+    fn a_display_that_was_never_the_main_one_loses_nothing() {
+        assert_eq!(moves(&[main_on(false, false), main_on(false, false)]), [false, false]);
+    }
+
+    #[test]
+    fn displays_that_come_and_go_are_not_the_user_moving_the_bar() {
+        // The end of the stream, and the display plugged in again.
+        let gone = [main_on(true, false), without_the_device(), main_on(false, false)];
+        assert_eq!(moves(&gone), [false, false, false]);
+        // Another monitor is plugged in and the desktop loads another layout.
+        let docked = [main_on(true, false), main_on(false, true), main_on(false, true)];
+        assert_eq!(moves(&docked), [false, false, false]);
     }
 
     #[test]

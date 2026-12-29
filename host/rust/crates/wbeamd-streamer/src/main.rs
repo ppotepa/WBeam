@@ -75,7 +75,15 @@ async fn start_touch(
             }
         }
     };
-    let placement = gnome::follow(monitor.clone(), main_screen);
+    let port = address.port();
+    let forget = main_screen.then(|| {
+        move || {
+            if let Err(err) = input::session::forget_main_screen(port, &session) {
+                eprintln!("[wbeam-display] a restart will make it the main screen again: {err}");
+            }
+        }
+    });
+    let placement = gnome::follow(monitor.clone(), forget);
     if !touch {
         return None;
     }
