@@ -270,18 +270,28 @@ evdi_log="$tmp/evdi-steps.log"
 )
 # The wizard's own user unit names the daemon program in a quoted ExecStart, a
 # ConditionPathExists and a quoted WBEAM_ROOT. A checkout whose path has a space
-# and a percent sign must reach systemd unchanged, with % doubled.
+# and a percent sign must reach systemd unchanged, with % doubled. A dollar sign
+# stays single in the program word: systemd does not substitute variables there.
 (
-  tree="$tmp/wb root 100%/tree"
+  tree="$tmp/wb root 100%\$x/tree"
   mkdir -p "$tree/scripts" "$tree/host/scripts"
   cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
   sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"
   source "$tree/scripts/install-wizard.sh"
   CONTROL_PORT=5001 STREAM_PORT=5000 BACKEND=wayland
   service_unit_content > "$tmp/wizard-unit.out"
-  grep -Fxq "ConditionPathExists=$tmp/wb root 100%%/tree/host/scripts/run_wbeamd.sh" "$tmp/wizard-unit.out"
-  grep -Fxq "ExecStart=\"$tmp/wb root 100%%/tree/host/scripts/run_wbeamd.sh\" 5001 5000" "$tmp/wizard-unit.out"
-  grep -Fxq "Environment=\"WBEAM_ROOT=$tmp/wb root 100%%/tree\"" "$tmp/wizard-unit.out"
+  grep -Fxq "ConditionPathExists=$tmp/wb root 100%%\$x/tree/host/scripts/run_wbeamd.sh" "$tmp/wizard-unit.out"
+  grep -Fxq "ExecStart=\"$tmp/wb root 100%%\$x/tree/host/scripts/run_wbeamd.sh\" 5001 5000" "$tmp/wizard-unit.out"
+  grep -Fxq "Environment=\"WBEAM_ROOT=$tmp/wb root 100%%\$x/tree\"" "$tmp/wizard-unit.out"
   awk '/^\[Service\]/{exit} /^ConditionPathExists=/{found=1} END{exit !found}' "$tmp/wizard-unit.out"
+  # systemd must parse the same unit: a stub at the daemon path makes verify
+  # check the syntax instead of reporting a missing program.
+  if command -v systemd-analyze >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexit 0\n' > "$tree/host/scripts/run_wbeamd.sh"
+    chmod +x "$tree/host/scripts/run_wbeamd.sh"
+    mkdir -p "$tmp/wizard-verify"
+    cp "$tmp/wizard-unit.out" "$tmp/wizard-verify/wbeam-wizard-test.service"
+    systemd-analyze verify "$tmp/wizard-verify/wbeam-wizard-test.service" > "$tmp/wizard-verify.out" 2>&1
+  fi
 )
 echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load, diagnostics location'

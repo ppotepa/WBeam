@@ -460,14 +460,16 @@ service_environment() {
   printf 'Environment="%s=%s"\n' "$key" "$value"
 }
 
-# systemd reads % specifiers in every unit value; inside a quoted ExecStart word
-# it also reads backslashes, double quotes and $ variables.
+# systemd reads % specifiers in every unit value. Inside a quoted ExecStart word
+# it also reads backslashes and double quotes. It does not substitute variables
+# in the program word itself, so a $ there stays single (arguments differ: see
+# install_systemd_user.sh, where --root is escaped for $ as well).
 systemd_percent() {
   printf '%s' "$1" | sed -e 's/%/%%/g'
 }
 
-systemd_quoted() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/$$/g' -e 's/%/%%/g'
+systemd_program_quoted() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
 }
 
 service_unit_content() {
@@ -480,7 +482,7 @@ ConditionPathExists=$(systemd_percent "$daemon")
 
 [Service]
 Type=simple
-ExecStart="$(systemd_quoted "$daemon")" $CONTROL_PORT $STREAM_PORT
+ExecStart="$(systemd_program_quoted "$daemon")" $CONTROL_PORT $STREAM_PORT
 Restart=on-failure
 RestartSec=3
 Environment=RUST_LOG=info
