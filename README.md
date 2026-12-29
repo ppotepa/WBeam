@@ -165,6 +165,34 @@ listener. Read the
 [security and network model](docs/SECURITY_RELEASE.md) before using a direct/LAN
 connection or changing bind settings.
 
+## Uninstall
+
+1. Stop the background service and remove it. In the panel, open **Settings**, then
+   **Background service**, and choose **Remove**. Or run:
+
+   ```bash
+   systemctl --user disable --now wbeam-daemon.service
+   rm ~/.config/systemd/user/wbeam-daemon.service
+   systemctl --user daemon-reload
+   ```
+
+2. Remove the package: `sudo apt remove wbeam` on Debian or Ubuntu, `sudo dnf remove wbeam`
+   on Fedora.
+3. Remove the app from the phone or tablet: `adb uninstall com.wbeam`.
+4. Remove the system files that setup created, then reload the udev rules:
+
+   ```bash
+   sudo rm -f /etc/modules-load.d/wbeam-evdi.conf /etc/modprobe.d/wbeam-evdi.conf \
+     /etc/udev/rules.d/70-wbeam-evdi.rules \
+     /etc/modules-load.d/wbeam-touch.conf /etc/udev/rules.d/70-wbeam-touch.rules
+   sudo udevadm control --reload-rules
+   ```
+
+   `sudo wbeam deps touch remove` removes the two touch files on its own. The EVDI
+   module stays loaded until the next restart. Packages that the installer added, such
+   as `evdi-dkms`, stay installed; remove them with your package manager if you no
+   longer need them.
+
 ## Documentation and licensing
 
 The [documentation index](docs/README.md) covers setup, architecture, the live
