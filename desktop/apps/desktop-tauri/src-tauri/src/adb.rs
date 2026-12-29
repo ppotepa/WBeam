@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -87,7 +87,7 @@ struct StaticDeviceInfo {
     api_level: String,
 }
 
-static ADB_CMD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static ADB_CMD_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static DEVICE_SNAPSHOT_CACHE: OnceLock<Mutex<HashMap<String, CachedDeviceSnapshot>>> =
     OnceLock::new();
 static DEVICE_STATIC_CACHE: OnceLock<Mutex<HashMap<String, StaticDeviceInfo>>> = OnceLock::new();
@@ -159,12 +159,53 @@ pub(crate) fn now_epoch_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Asks one device during one scan. After a call that times out it is not
+/// asked again, because every further call would take as long.
+struct DeviceReader<'a> {
+    serial: &'a str,
+    hung: bool,
+    /// Every question was answered, so what was read may be kept.
+    complete: bool,
+}
+
+impl<'a> DeviceReader<'a> {
+    fn new(serial: &'a str) -> Self {
+        Self { serial, hung: false, complete: true }
+    }
+
+    fn shell(&mut self, args: &[&str]) -> Option<String> {
+        if self.hung {
+            return None;
+        }
+        match adb_shell(self.serial, args) {
+            Ok(out) => Some(out),
+            Err(err) => {
+                self.hung = err.contains(" timeout after ");
+                self.complete &= device_answered(&err);
+                None
+            }
+        }
+    }
+
+    fn prop(&mut self, key: &str) -> Option<String> {
+        self.shell(&["getprop", key]).filter(|v| !v.is_empty())
+    }
+}
+
+/// Whether a failed `adb shell` is the command's own answer, like `pm path` for
+/// an app that is not installed, and not adb failing to reach the device.
+fn device_answered(err: &str) -> bool {
+    err.starts_with("adb exited with")
+        || !["adb ", "adb:", "error:", "*"].iter().any(|start| err.starts_with(start))
+}
+
 /// Fetch (or return cached) static device properties.
 ///
 /// Static properties (model, resolution, API level…) never change while a
 /// device remains connected, so a 5-minute TTL is safe and dramatically
 /// reduces the number of `adb getprop` subprocess calls per poll cycle.
-fn collect_static_info(serial: &str, now_ms: u128) -> StaticDeviceInfo {
+fn collect_static_info(reader: &mut DeviceReader, now_ms: u128) -> StaticDeviceInfo {
+    let serial = reader.serial;
     const STATIC_TTL_MS: u128 = 300_000; // 5 minutes
     if let Ok(cache) = device_static_cache().lock() {
         if let Some(hit) = cache.get(serial) {
@@ -173,20 +214,20 @@ fn collect_static_info(serial: &str, now_ms: u128) -> StaticDeviceInfo {
             }
         }
     }
-    let model = adb_getprop(serial, "ro.product.model");
-    let manufacturer = adb_getprop(serial, "ro.product.manufacturer").unwrap_or_default();
-    let os_version = adb_getprop(serial, "ro.build.version.release");
+    let model = reader.prop("ro.product.model");
+    let manufacturer = reader.prop("ro.product.manufacturer").unwrap_or_default();
+    let os_version = reader.prop("ro.build.version.release");
     let platform = detect_platform(&manufacturer);
-    let resolution = adb_resolution(serial);
-    let density = adb_density(serial);
+    let resolution = adb_resolution(reader);
+    let density = adb_density(reader);
     let device_class = classify_device(&resolution, density);
-    let max_resolution = adb_max_resolution(serial, &resolution);
-    let api_level = adb_getprop(serial, "ro.build.version.sdk");
+    let max_resolution = adb_max_resolution(reader, &resolution);
+    let api_level = reader.prop("ro.build.version.sdk");
     let info = StaticDeviceInfo {
         ts_epoch_ms: now_ms,
         hardware_id: hardware_id(
-            &adb_getprop(serial, "ro.serialno").unwrap_or_default(),
-            &adb_shell(serial, &["settings", "get", "secure", "android_id"]).unwrap_or_default(),
+            &reader.prop("ro.serialno").unwrap_or_default(),
+            &reader.shell(&["settings", "get", "secure", "android_id"]).unwrap_or_default(),
         ),
         model: crate::or_unknown(model),
         platform,
@@ -196,8 +237,10 @@ fn collect_static_info(serial: &str, now_ms: u128) -> StaticDeviceInfo {
         max_resolution,
         api_level: crate::or_unknown(api_level),
     };
-    if let Ok(mut cache) = device_static_cache().lock() {
-        cache.insert(serial.to_string(), info.clone());
+    if reader.complete {
+        if let Ok(mut cache) = device_static_cache().lock() {
+            cache.insert(serial.to_string(), info.clone());
+        }
     }
     info
 }
@@ -261,15 +304,13 @@ pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
     }
 
     // Static fields come from the long-TTL tier; dynamic fields are re-probed.
-    let static_info = collect_static_info(serial, now_ms);
-    let (battery_percent, battery_level, battery_charging) = adb_battery_info(serial);
-    let apk_path = adb_shell(serial, &["pm", "path", "com.wbeam"]);
-    let apk_installed = apk_path
-        .as_ref()
-        .map(|out| out.contains("package:"))
-        .unwrap_or(false);
+    let mut reader = DeviceReader::new(serial);
+    let static_info = collect_static_info(&mut reader, now_ms);
+    let (battery_percent, battery_level, battery_charging) = adb_battery_info(&mut reader);
+    let apk_path = reader.shell(&["pm", "path", "com.wbeam"]);
+    let apk_installed = apk_path.is_some_and(|out| out.contains("package:"));
     let apk_version = if apk_installed {
-        adb_apk_version(serial)
+        apk_version(&mut reader)
     } else {
         String::new()
     };
@@ -291,10 +332,27 @@ pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
         hardware_id: static_info.hardware_id,
     };
 
-    if let Ok(mut cache) = device_snapshot_cache().lock() {
-        cache.insert(serial.to_string(), snap.clone());
+    if reader.complete {
+        if let Ok(mut cache) = device_snapshot_cache().lock() {
+            cache.insert(serial.to_string(), snap.clone());
+        }
     }
     snap
+}
+
+/// Reads all devices side by side, so that a slow one does not add to the wait
+/// for the others. The result is in the order of `serials`.
+fn read_devices(serials: &[String]) -> Vec<CachedDeviceSnapshot> {
+    thread::scope(|scope| {
+        let readers: Vec<_> = serials
+            .iter()
+            .map(|serial| scope.spawn(move || collect_device_snapshot(serial)))
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| reader.join().expect("reading a device panicked"))
+            .collect()
+    })
 }
 
 fn adb_devices() -> Result<(Vec<String>, Vec<UnreadyDevice>), String> {
@@ -323,14 +381,8 @@ fn parse_adb_devices(output: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn adb_getprop(serial: &str, key: &str) -> Option<String> {
-    adb_shell(serial, &["getprop", key])
-        .ok()
-        .filter(|v| !v.is_empty())
-}
-
-pub(crate) fn adb_resolution(serial: &str) -> String {
-    let wm = adb_shell(serial, &["wm", "size"]).unwrap_or_default();
+fn adb_resolution(reader: &mut DeviceReader) -> String {
+    let wm = reader.shell(&["wm", "size"]).unwrap_or_default();
     for line in wm.lines() {
         let clean = line.trim();
         if let Some(val) = clean.strip_prefix("Physical size:") {
@@ -343,8 +395,8 @@ pub(crate) fn adb_resolution(serial: &str) -> String {
     "unknown".to_string()
 }
 
-pub(crate) fn adb_density(serial: &str) -> Option<u32> {
-    let wm = adb_shell(serial, &["wm", "density"]).unwrap_or_default();
+fn adb_density(reader: &mut DeviceReader) -> Option<u32> {
+    let wm = reader.shell(&["wm", "density"]).unwrap_or_default();
     for line in wm.lines() {
         let clean = line.trim();
         if let Some(val) = clean.strip_prefix("Physical density:") {
@@ -387,8 +439,8 @@ pub(crate) fn classify_device(resolution: &str, density: Option<u32>) -> String 
     }
 }
 
-pub(crate) fn adb_max_resolution(serial: &str, fallback: &str) -> String {
-    let dumpsys = adb_shell(serial, &["dumpsys", "display"]).unwrap_or_default();
+fn adb_max_resolution(reader: &mut DeviceReader, fallback: &str) -> String {
+    let dumpsys = reader.shell(&["dumpsys", "display"]).unwrap_or_default();
     let mut best: Option<(u32, u32)> = None;
 
     for line in dumpsys.lines() {
@@ -424,8 +476,8 @@ pub(crate) fn adb_max_resolution(serial: &str, fallback: &str) -> String {
     }
 }
 
-pub(crate) fn adb_battery_info(serial: &str) -> (String, Option<u8>, bool) {
-    let dumpsys = adb_shell(serial, &["dumpsys", "battery"]).unwrap_or_default();
+fn adb_battery_info(reader: &mut DeviceReader) -> (String, Option<u8>, bool) {
+    let dumpsys = reader.shell(&["dumpsys", "battery"]).unwrap_or_default();
     let mut level: Option<u8> = None;
     let mut status: Option<u8> = None;
 
@@ -448,7 +500,11 @@ pub(crate) fn adb_battery_info(serial: &str) -> (String, Option<u8>, bool) {
 }
 
 pub(crate) fn adb_apk_version(serial: &str) -> String {
-    let dumpsys = adb_shell(serial, &["dumpsys", "package", "com.wbeam"]).unwrap_or_default();
+    apk_version(&mut DeviceReader::new(serial))
+}
+
+fn apk_version(reader: &mut DeviceReader) -> String {
+    let dumpsys = reader.shell(&["dumpsys", "package", "com.wbeam"]).unwrap_or_default();
     for line in dumpsys.lines() {
         let clean = line.trim();
         if let Some(val) = clean.strip_prefix("versionName=") {
@@ -464,17 +520,28 @@ pub(crate) fn adb_shell(serial: &str, args: &[&str]) -> Result<String, String> {
     adb_cmd(&cmd)
 }
 
+/// One adb call at a time per device, so that a slow one delays only its own.
+fn adb_lock(args: &[&str]) -> Arc<Mutex<()>> {
+    let serial = match args {
+        ["-s", serial, ..] => serial,
+        _ => "",
+    };
+    let mut locks = ADB_CMD_LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("adb locks poisoned");
+    locks.entry(serial.to_string()).or_default().clone()
+}
+
 // Separate lock so that only one thread at a time runs the adb-server restart
 // sequence, without holding ADB_CMD_LOCK during the 120ms sleep.
 static ADB_RESTART_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub(crate) fn adb_cmd(args: &[&str]) -> Result<String, String> {
-    // First attempt: hold the global lock only for this one adb invocation.
+    // First attempt: hold the device's lock only for this one adb invocation.
+    let lock = adb_lock(args);
     let needs_restart = {
-        let _guard = ADB_CMD_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("adb lock poisoned");
+        let _guard = lock.lock().expect("adb lock poisoned");
         let output = run_adb(args)?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout)
@@ -490,11 +557,11 @@ pub(crate) fn adb_cmd(args: &[&str]) -> Result<String, String> {
         } else {
             return Err(stderr);
         }
-    }; // ADB_CMD_LOCK released here
+    }; // the lock is released here
 
     if needs_restart {
-        // Serialise the adb-server restart (rare path) without holding
-        // ADB_CMD_LOCK during the sleep — unrelated adb calls are not blocked.
+        // Serialise the adb-server restart (rare path) without holding the
+        // device's lock during the sleep.
         let _restart_guard = ADB_RESTART_LOCK
             .get_or_init(|| Mutex::new(()))
             .lock()
@@ -502,11 +569,8 @@ pub(crate) fn adb_cmd(args: &[&str]) -> Result<String, String> {
         let _ = run_adb(&["start-server"]);
         std::thread::sleep(Duration::from_millis(120));
 
-        // Retry under the main lock.
-        let _guard = ADB_CMD_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("adb lock poisoned");
+        // Retry under the device's lock.
+        let _guard = lock.lock().expect("adb lock poisoned");
         let retry = run_adb(args)?;
         if retry.status.success() {
             return Ok(String::from_utf8_lossy(&retry.stdout)
@@ -790,10 +854,8 @@ pub(crate) fn launch_app(serial: &str, stream_port: u16, touch_key: Option<&str>
 /// Every user of this computer can read the arguments of a process, so the
 /// command goes through its input. The secret is removed from what it prints.
 fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<String, String> {
-    let _guard = ADB_CMD_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .expect("adb lock poisoned");
+    let lock = adb_lock(&["-s", serial]);
+    let _guard = lock.lock().expect("adb lock poisoned");
     let (mut ours, theirs) = UnixStream::pair().map_err(|e| format!("adb input failed: {e}"))?;
     ours.write_all(format!("{command}\nexit\n").as_bytes())
         .map_err(|e| format!("adb input failed: {e}"))?;
@@ -1119,10 +1181,12 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         port_map_changed = true;
     }
 
+    let snapshots: HashMap<String, CachedDeviceSnapshot> =
+        serials.iter().cloned().zip(read_devices(&serials)).collect();
     let mut listed = LISTED_CONNECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let serials = one_connection_per_device(
         serials,
-        |serial| collect_static_info(serial, now_epoch_ms()).hardware_id,
+        |serial| snapshots.get(serial).and_then(|snap| snap.hardware_id.clone()),
         |serial| {
             svc.active
                 && daemon_stream_state_and_port(serial, None)
@@ -1134,7 +1198,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
     drop(listed);
     let mut devices = Vec::new();
     for (idx, serial) in serials.into_iter().enumerate() {
-        let snap = collect_device_snapshot(&serial);
+        let snap = snapshots[&serial].clone();
         let apk_matches_host = !host_apk_version.is_empty() && snap.apk_version == host_apk_version;
         let apk_matches_daemon =
             !daemon_apk_version.is_empty() && snap.apk_version == daemon_apk_version;
@@ -1326,5 +1390,93 @@ mod tests {
             format!("am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
         );
         assert!(launch_command("a';reboot", 1).contains(r"'a'\'';reboot'"));
+    }
+}
+
+#[cfg(test)]
+mod device_reading_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    /// An adb on the PATH that answers by the end of the serial and records
+    /// every call. No real adb is ever reached.
+    fn stub_adb() -> &'static PathBuf {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("wbeam-adb-stub-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+[ "$1" = "-s" ] || exit 0
+serial="$2"; shift 2
+echo "$serial $*" >> "$dir/calls"
+case "$serial" in
+  *-mute) exec sleep 30;;
+  *-slow) sleep 0.2;;
+  *-flaky) [ -e "$dir/flaky" ] && { echo 'error: device offline' >&2; exit 1; };;
+esac
+case "$*" in
+  "shell getprop ro.product.model") echo "Model $serial";;
+  "shell pm path com.wbeam") exit 1;;
+esac
+"#;
+            fs::write(dir.join("adb"), script).unwrap();
+            fs::set_permissions(dir.join("adb"), fs::Permissions::from_mode(0o755)).unwrap();
+            let path = std::env::var("PATH").unwrap_or_default();
+            std::env::set_var("PATH", format!("{}:{path}", dir.display()));
+            dir
+        })
+    }
+
+    fn calls(serial: &str) -> usize {
+        fs::read_to_string(stub_adb().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|call| call.split(' ').next() == Some(serial))
+            .count()
+    }
+
+    fn time_to_read(serials: &[&str]) -> (Duration, Vec<String>) {
+        stub_adb();
+        let serials: Vec<String> = serials.iter().map(|s| s.to_string()).collect();
+        let started = Instant::now();
+        let models = read_devices(&serials).into_iter().map(|d| d.model).collect();
+        (started.elapsed(), models)
+    }
+
+    #[test]
+    fn devices_are_read_side_by_side_and_kept_in_order() {
+        let (alone, _) = time_to_read(&["TESTPAD1-slow"]);
+        let (three, models) = time_to_read(&["TESTPAD4-slow", "TESTPAD2-slow", "TESTPAD3-slow"]);
+        assert_eq!(models, ["Model TESTPAD4-slow", "Model TESTPAD2-slow", "Model TESTPAD3-slow"]);
+        assert!(three < alone * 2, "one took {alone:?}, three took {three:?}");
+    }
+
+    #[test]
+    fn a_failed_answer_is_not_kept() {
+        let flag = stub_adb().join("flaky");
+        fs::write(&flag, "").unwrap();
+        assert_eq!(collect_device_snapshot("TESTPAD1-flaky").model, "unknown");
+        fs::remove_file(&flag).unwrap();
+        assert_eq!(collect_device_snapshot("TESTPAD1-flaky").model, "Model TESTPAD1-flaky");
+    }
+
+    #[test]
+    fn a_missing_app_is_an_answer_like_any_other() {
+        stub_adb();
+        assert!(!collect_device_snapshot("TESTPAD1-noapp").apk_installed);
+        let asked = calls("TESTPAD1-noapp");
+        collect_device_snapshot("TESTPAD1-noapp");
+        assert_eq!(calls("TESTPAD1-noapp"), asked);
+    }
+
+    #[test]
+    fn a_device_that_does_not_answer_is_asked_only_once() {
+        stub_adb();
+        assert_eq!(collect_device_snapshot("TESTPAD1-mute").model, "unknown");
+        assert_eq!(calls("TESTPAD1-mute"), 1);
     }
 }
