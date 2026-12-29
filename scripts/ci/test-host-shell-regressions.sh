@@ -217,6 +217,9 @@ evdi_log="$tmp/evdi-steps.log"
 (
   export PATH="$tmp/evdi-bin:$PATH" WBEAM_TEST_EVDI_LOG="$evdi_log"
   source "$wizard_tree/scripts/install-wizard.sh"
+  # As root, the real with_sudo would run the configuration step itself and write
+  # /etc. Always go through the fake sudo, which records and never runs anything.
+  with_sudo() { run_cmd sudo "$@"; }
   DISTRO_ID=debian DISTRO_VERSION=13 SKIP_SYSTEM_DEPS=0 DEVICE_ONLY=0
   BACKEND=evdi DRY_RUN=0
   install_system_deps > "$tmp/evdi-install.out" 2>&1
