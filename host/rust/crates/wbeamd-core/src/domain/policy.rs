@@ -169,10 +169,12 @@ fn scaled_fps(base_fps: u32, fps_pct: u32, png_profile: bool) -> u32 {
 
 fn scaled_bitrate(base_bitrate: u32, bitrate_pct: u32, png_profile: bool, encoder: &str) -> u32 {
     let bitrate_max = if encoder == "h265" { 100_000 } else { 120_000 };
+    // Never more than the user chose.
+    let bitrate_min = base_bitrate.min(4_000);
     if png_profile {
-        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(4_000, 80_000)
+        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(bitrate_min, 80_000)
     } else {
-        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(4_000, bitrate_max)
+        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(bitrate_min, bitrate_max)
     }
 }
 
@@ -305,6 +307,21 @@ mod tests {
         base.bitrate_kbps = 150_000;
         let cfg = config_for_level(&base, 0);
         assert_eq!(cfg.bitrate_kbps, 100_000);
+    }
+
+    #[test]
+    fn a_chosen_bitrate_below_the_floor_is_never_raised() {
+        for encoder in ["h264", "rawpng"] {
+            let mut base = ActiveConfig::balanced_default();
+            base.encoder = encoder.to_string();
+            base.bitrate_kbps = 2_000;
+            for level in 0..=MAX_ADAPTATION_LEVEL {
+                assert_eq!(config_for_level(&base, level).bitrate_kbps, 2_000, "{encoder} {level}");
+            }
+            // From 4000 on the floor stays 4000.
+            base.bitrate_kbps = 5_000;
+            assert_eq!(config_for_level(&base, MAX_ADAPTATION_LEVEL).bitrate_kbps, 4_000);
+        }
     }
 
     #[test]
