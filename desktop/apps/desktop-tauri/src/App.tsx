@@ -98,7 +98,8 @@ export default function App() {
     if (extendBackend === "wayland_portal") hints.push("Your desktop asks for permission before it starts.");
     if (extendBackend === null && canExtend()) hints.push("The way of extending chosen in Options can't add a display here.");
     const touch = optionsOf(device.serial).touch && !touchProblem(device, session.hostProbe());
-    if (touch && (extendBackend === "evdi" || canMirror())) hints.push("Touching the device controls this computer.");
+    if (touch && extendBackend === "evdi") hints.push("Touching the device controls this computer.");
+    else if (touch && canMirror()) hints.push("When you mirror, touching the device controls this computer.");
     return hints.join(" ");
   }
 

@@ -48,3 +48,8 @@ test("keyboard focus is visible and animation can be reduced", () => {
   assert.match(card, /aria-label=\{`Extend desktop to \$\{props\.device\.model\}`\}/);
   assert.match(card, /aria-label=\{`Mirror a screen on \$\{props\.device\.model\}`\}/);
 });
+
+test("the touch hint names the control that is really used", () => {
+  assert.match(app, /if \(touch && extendBackend === "evdi"\) hints\.push\("Touching the device controls this computer\."\);\s+else if \(touch && canMirror\(\)\) hints\.push\("When you mirror, touching the device controls this computer\."\);/);
+});
+
