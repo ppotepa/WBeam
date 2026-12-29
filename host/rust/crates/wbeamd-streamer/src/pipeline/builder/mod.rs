@@ -559,6 +559,24 @@ mod tests {
         assert!(!caps_without_rate.to_string().contains("framerate="));
     }
 
+    #[test]
+    fn the_benchmark_scene_reaches_the_sink() {
+        init_gst();
+        let cfg = ResolvedConfig {
+            encoder: "rawpng".to_string(),
+            width: 640,
+            height: 400,
+            ..test_config()
+        };
+        let capture = PreparedCapture::BenchmarkGame;
+        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, "", 0, false).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
+        let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert!(frame.is_some(), "{error:?}");
+    }
+
     /// One white BGRx frame without a pixel aspect ratio, as EVDI delivers it,
     /// through the converter, the scaler and the raw caps of `cfg`. Returns the
     /// luma plane and its stride.
