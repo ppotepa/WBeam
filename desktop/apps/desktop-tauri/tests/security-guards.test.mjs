@@ -30,7 +30,8 @@ test("serials are URL-encoded before building daemon queries", () => {
   assert.match(main, /fn encode_query_component\(raw: &str\)/);
   assert.match(main, /let serial_param = encode_query_component\(serial\);/);
   assert.match(main, /let serial_param = encode_query_component\(&serial\);/);
-  assert.match(adb, /crate::encode_query_component\(serial\)/);
+  assert.match(adb, /format!\("serial=\{\}", crate::encode_query_component\(\w+\)\)/);
+  assert.doesNotMatch(adb, /serial=\{\w+\}/);
   assert.match(doctor, /crate::encode_query_component\(trimmed\)/);
   assert.doesNotMatch(main, /\/v1\/stop\?serial=\{serial\}/);
 });

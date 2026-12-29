@@ -61,6 +61,9 @@ export function createSessionManager(api: HostApiManager) {
   const [unreadyDevices, setUnreadyDevices] = createSignal<UnreadyDevice[]>([]);
   const [streamStats, setStreamStats] = createSignal<Record<string, StreamStats>>({});
   const [startedSessions, setStartedSessions] = createSignal<Record<string, StartedSession>>({});
+  // Over Wi-Fi a device can come back under another serial while its stream goes on.
+  const deviceKey = (device: DeviceBasic) => device.deviceId || device.serial;
+  const startedSession = (device: DeviceBasic): StartedSession | undefined => startedSessions()[deviceKey(device)];
   const [slowStarts, setSlowStarts] = createSignal<string[]>([]);
   const startingSince = new Map<string, number>();
   let lastDevicesKey = "";
@@ -230,7 +233,7 @@ export function createSessionManager(api: HostApiManager) {
   async function loadStreamStats(): Promise<void> {
     // A start that failed leaves the daemon idle, with the reason in its error.
     const targets = devices().filter((d) => d.streamState === "STREAMING" || d.streamState === "ERROR"
-      || (d.streamState === "IDLE" && startedSessions()[d.serial] !== undefined));
+      || (d.streamState === "IDLE" && startedSession(d) !== undefined));
     if (targets.length === 0) {
       if (Object.keys(streamStats()).length > 0) setStreamStats({});
       return;
@@ -368,7 +371,7 @@ export function createSessionManager(api: HostApiManager) {
       await prepare?.();
       const config = typeof connectConfig === "function" ? connectConfig() : connectConfig;
       setStartedSessions((prev) => ({
-        ...prev, [device.serial]: { displayMode, backend: config?.captureBackend },
+        ...prev, [deviceKey(device)]: { displayMode, backend: config?.captureBackend },
       }));
       await api.connectDevice(device, displayMode, config);
     });
@@ -377,7 +380,7 @@ export function createSessionManager(api: HostApiManager) {
   async function disconnectDevice(device: DeviceBasic): Promise<DeviceActionResult> {
     return runDeviceAction(device, "disconnect", async () => {
       await api.disconnectDevice(device);
-      setStartedSessions(({ [device.serial]: _stopped, ...rest }) => rest);
+      setStartedSessions(({ [deviceKey(device)]: _stopped, ...rest }) => rest);
     });
   }
 
@@ -412,7 +415,7 @@ export function createSessionManager(api: HostApiManager) {
     installApp,
     unreadyDevices,
     streamStats,
-    startedSessions,
+    startedSession,
     slowStarts,
     setDeviceActionError,
     setError,

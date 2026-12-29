@@ -76,7 +76,7 @@ export default function App() {
   }
 
   function viewOf(device: DeviceBasic) {
-    const started = session.startedSessions()[device.serial];
+    const started = session.startedSession(device);
     const backend = started?.backend;
     return describeDevice({
       device,

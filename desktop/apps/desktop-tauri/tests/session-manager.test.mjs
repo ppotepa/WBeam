@@ -422,3 +422,14 @@ test("a failed install stays on the card while the device is streaming", async (
   await session.refreshSnapshot({ silent: true, forceDevices: true });
   assert.equal(session.deviceActionErrors()[device.serial], "install failed");
 });
+
+test("a device that is back under another serial keeps what was started on it", async () => {
+  const session = createSessionManager(api());
+  const before = { ...device, serial: "adb-TESTPAD1-aB3dE9._adb-tls-connect._tcp", deviceId: "TESTPAD1" };
+  const after = { ...before, serial: "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp" };
+  await session.connectDevice(before, "virtual_monitor");
+  assert.equal(session.startedSession(after)?.displayMode, "virtual_monitor");
+  assert.equal(session.startedSession({ ...device, deviceId: "TESTPAD2" }), undefined);
+  await session.disconnectDevice(after);
+  assert.equal(session.startedSession(before), undefined);
+});
