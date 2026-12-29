@@ -3,12 +3,6 @@ package com.wbeam.ui;
 import org.json.JSONObject;
 
 public final class StatusPollerUiUpdateCoordinator {
-    public interface TransitionHooks {
-        void onConnectedHost(String hostName);
-        void onHostErrorChanged(String lastError);
-        void onShouldStopLiveView();
-    }
-
     private StatusPollerUiUpdateCoordinator() {
     }
 
@@ -19,25 +13,6 @@ public final class StatusPollerUiUpdateCoordinator {
     public static void maybeStartTransportProbe(boolean requiresProbe, Runnable starter) {
         if (requiresProbe) {
             starter.run();
-        }
-    }
-
-    public static void handleStatusTransition(
-            boolean wasReachable,
-            String hostName,
-            boolean errorChanged,
-            String lastError,
-            boolean shouldStopLiveView,
-            TransitionHooks hooks
-    ) {
-        if (!wasReachable) {
-            hooks.onConnectedHost(hostName);
-        }
-        if (errorChanged && lastError != null && !lastError.isEmpty()) {
-            hooks.onHostErrorChanged(lastError);
-        }
-        if (shouldStopLiveView) {
-            hooks.onShouldStopLiveView();
         }
     }
 

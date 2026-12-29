@@ -15,14 +15,6 @@ public final class MainDaemonRuntimeCoordinator {
         void start(boolean requiresProbe);
     }
 
-    public interface HostConnectedNotifier {
-        void notify(String hostName);
-    }
-
-    public interface LineLogger {
-        void log(String level, String line);
-    }
-
     public interface UiStatusSink {
         void onStatus(String state, String info, long bps);
     }
@@ -41,12 +33,10 @@ public final class MainDaemonRuntimeCoordinator {
 
     public static final class StatusInput {
         private boolean reachable;
-        private boolean wasReachable;
         private String hostName;
         private String state;
         private long runId;
         private String lastError;
-        private boolean errorChanged;
         private long uptimeSec;
         private String service;
         private String buildRevision;
@@ -58,14 +48,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setReachable(boolean reachable) {
             this.reachable = reachable;
-        }
-
-        public boolean isWasReachable() {
-            return wasReachable;
-        }
-
-        public void setWasReachable(boolean wasReachable) {
-            this.wasReachable = wasReachable;
         }
 
         public String getHostName() {
@@ -98,14 +80,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setLastError(String lastError) {
             this.lastError = lastError;
-        }
-
-        public boolean isErrorChanged() {
-            return errorChanged;
-        }
-
-        public void setErrorChanged(boolean errorChanged) {
-            this.errorChanged = errorChanged;
         }
 
         public long getUptimeSec() {
@@ -146,8 +120,6 @@ public final class MainDaemonRuntimeCoordinator {
         private MainUiState uiState;
         private BoolProvider requiresTransportProbeNowProvider;
         private ProbeStarter probeStarter;
-        private HostConnectedNotifier hostConnectedNotifier;
-        private LineLogger lineLogger;
         private UiTask stopLiveViewTask;
         private UiTask refreshUiTask;
         private StatsSink statsSink;
@@ -183,22 +155,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setProbeStarter(ProbeStarter probeStarter) {
             this.probeStarter = probeStarter;
-        }
-
-        public HostConnectedNotifier getHostConnectedNotifier() {
-            return hostConnectedNotifier;
-        }
-
-        public void setHostConnectedNotifier(HostConnectedNotifier hostConnectedNotifier) {
-            this.hostConnectedNotifier = hostConnectedNotifier;
-        }
-
-        public LineLogger getLineLogger() {
-            return lineLogger;
-        }
-
-        public void setLineLogger(LineLogger lineLogger) {
-            this.lineLogger = lineLogger;
         }
 
         public UiTask getStopLiveViewTask() {
@@ -239,13 +195,10 @@ public final class MainDaemonRuntimeCoordinator {
         private MainUiState uiState;
         private TransportProbeCoordinator transportProbe;
         private String stateError;
-        private String apiBase;
         private UiTask stopLiveViewTask;
         private UiTask updatePerfHudUnavailableTask;
-        private UiTask refreshStatusTextTask;
         private UiTask refreshConnectionScreenTask;
         private UiStatusSink uiStatusSink;
-        private LineLogger lineLogger;
 
         public MainDaemonState getDaemon() {
             return daemon;
@@ -279,14 +232,6 @@ public final class MainDaemonRuntimeCoordinator {
             this.stateError = stateError;
         }
 
-        public String getApiBase() {
-            return apiBase;
-        }
-
-        public void setApiBase(String apiBase) {
-            this.apiBase = apiBase;
-        }
-
         public UiTask getStopLiveViewTask() {
             return stopLiveViewTask;
         }
@@ -303,14 +248,6 @@ public final class MainDaemonRuntimeCoordinator {
             this.updatePerfHudUnavailableTask = updatePerfHudUnavailableTask;
         }
 
-        public UiTask getRefreshStatusTextTask() {
-            return refreshStatusTextTask;
-        }
-
-        public void setRefreshStatusTextTask(UiTask refreshStatusTextTask) {
-            this.refreshStatusTextTask = refreshStatusTextTask;
-        }
-
         public UiTask getRefreshConnectionScreenTask() {
             return refreshConnectionScreenTask;
         }
@@ -325,14 +262,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setUiStatusSink(UiStatusSink uiStatusSink) {
             this.uiStatusSink = uiStatusSink;
-        }
-
-        public LineLogger getLineLogger() {
-            return lineLogger;
-        }
-
-        public void setLineLogger(LineLogger lineLogger) {
-            this.lineLogger = lineLogger;
         }
     }
 
@@ -364,11 +293,8 @@ public final class MainDaemonRuntimeCoordinator {
         MainActivityDaemonStatusCoordinator.Input daemonInput =
                 new MainActivityDaemonStatusCoordinator.Input();
         daemonInput.setReachable(input.isReachable());
-        daemonInput.setWasReachable(input.isWasReachable());
-        daemonInput.setHostName(input.getHostName());
         daemonInput.setState(input.getState());
         daemonInput.setLastError(input.getLastError());
-        daemonInput.setErrorChanged(input.isErrorChanged());
         daemonInput.setService(input.getService());
         daemonInput.setMetrics(input.getMetrics());
         daemonInput.setHandshakeResolved(context.getUiState().handshakeResolved);
@@ -380,14 +306,7 @@ public final class MainDaemonRuntimeCoordinator {
                         () -> context.getProbeStarter().start(
                                 context.getRequiresTransportProbeNowProvider().get()
                         ),
-                        StatusTransitionHooksFactory.create(
-                                context.getHostConnectedNotifier()::notify,
-                                changedLastError -> context.getLineLogger().log(
-                                        "E",
-                                        "host last_error: " + changedLastError
-                                ),
-                                context.getStopLiveViewTask()::run
-                        )
+                        context.getStopLiveViewTask()::run
                 );
         uiState.handshakeResolved = output.isHandshakeResolved();
 
@@ -418,7 +337,6 @@ public final class MainDaemonRuntimeCoordinator {
                 wasReachable,
                 error,
                 context.getStateError(),
-                context.getApiBase(),
                 HostOfflineHooksFactory.create(
                         () -> {
                             context.getDaemon().markDisconnected();
@@ -430,9 +348,7 @@ public final class MainDaemonRuntimeCoordinator {
                             context.getUpdatePerfHudUnavailableTask().run();
                             context.getRefreshConnectionScreenTask().run();
                         },
-                        context.getRefreshStatusTextTask()::run,
-                        context.getUiStatusSink()::onStatus,
-                        line -> context.getLineLogger().log("E", line)
+                        context.getUiStatusSink()::onStatus
                 )
         );
     }

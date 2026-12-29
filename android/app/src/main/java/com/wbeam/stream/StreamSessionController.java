@@ -21,7 +21,7 @@ public final class StreamSessionController {
 
     /** Callback interface — implemented by MainActivity. */
     public interface Callbacks {
-        /** Current UI state: update status bar. */
+        /** Current UI state. */
         void onStatus(String state, String info, long bps);
 
         /** Raw daemon status JSON received — forward to StatusPoller for state update. */
@@ -33,7 +33,7 @@ public final class StreamSessionController {
         /** Show a toast. */
         void showToast(String msg, boolean longToast);
 
-        /** Log an error line to the live log and update status. */
+        /** Log an error and update the status. */
         void handleApiFailure(String prefix, boolean userAction, Exception e);
     }
 

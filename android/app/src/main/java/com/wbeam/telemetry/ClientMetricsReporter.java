@@ -19,20 +19,13 @@ public final class ClientMetricsReporter {
     private static final long   CLIENT_METRICS_INTERVAL_MS = 500L;
 
     private final ExecutorService ioExecutor;
-    private final WarnLogger      warnLogger;
 
     private long lastPostAt = 0L;
     private boolean postInFlight = false;
     private ClientMetricsSample pendingMetrics;
 
-    /** Callback to surface warning messages to the UI live-log. */
-    public interface WarnLogger {
-        void appendWarn(String msg);
-    }
-
-    public ClientMetricsReporter(ExecutorService ioExecutor, WarnLogger warnLogger) {
+    public ClientMetricsReporter(ExecutorService ioExecutor) {
         this.ioExecutor = ioExecutor;
-        this.warnLogger = warnLogger;
     }
 
     /**
@@ -80,7 +73,6 @@ public final class ClientMetricsReporter {
                 msg = e.getClass().getSimpleName();
             }
             Log.w(TAG, "client-metrics post failed: " + msg);
-            warnLogger.appendWarn("client-metrics post failed: " + msg);
         } finally {
             synchronized (this) {
                 postInFlight = false;

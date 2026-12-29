@@ -10,10 +10,6 @@ public final class MainSessionControlCoordinator {
         void onStatus(String state, String info, long bps);
     }
 
-    public interface LineLogger {
-        void onLine(String level, String line);
-    }
-
     private MainSessionControlCoordinator() {
     }
 
@@ -26,7 +22,6 @@ public final class MainSessionControlCoordinator {
         private boolean userAction;
         private Exception error;
         private StatusSink statusSink;
-        private LineLogger lineLogger;
 
         public ApiFailureInput setContext(Context value) { context = value; return this; }
         public ApiFailureInput setTag(String value) { tag = value; return this; }
@@ -35,11 +30,9 @@ public final class MainSessionControlCoordinator {
         public ApiFailureInput setUserAction(boolean value) { userAction = value; return this; }
         public ApiFailureInput setError(Exception value) { error = value; return this; }
         public ApiFailureInput setStatusSink(StatusSink value) { statusSink = value; return this; }
-        public ApiFailureInput setLineLogger(LineLogger value) { lineLogger = value; return this; }
     }
 
     public static void handleApiFailure(ApiFailureInput input) {
-        LineLogger logger = input.lineLogger;
         HostApiFailureNotifier.handle(
                 input.context,
                 input.tag,
@@ -47,8 +40,7 @@ public final class MainSessionControlCoordinator {
                 input.prefix,
                 input.userAction,
                 input.error,
-                input.statusSink::onStatus,
-                line -> logger.onLine("E", line)
+                input.statusSink::onStatus
         );
     }
 

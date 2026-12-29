@@ -6,35 +6,6 @@ package com.wbeam.ui;
 public final class StatusTextFormatter {
     private StatusTextFormatter() {}
 
-    public static String buildTransportDetail(
-            String uiInfo,
-            boolean daemonReachable,
-            String daemonHostName,
-            String daemonStateUi
-    ) {
-        String host = safe(daemonHostName, "-");
-        String transport = "USB:" + (daemonReachable ? "Connected" : "Disconnected")
-                + " | Host:" + host
-                + " | Stream:" + safe(daemonStateUi, "-");
-        if (uiInfo == null || uiInfo.trim().isEmpty()) {
-            return transport;
-        }
-        return uiInfo + " | " + transport;
-    }
-
-    public static String formatBytesPerSec(long bytesPerSec) {
-        if (bytesPerSec <= 0) {
-            return "-";
-        }
-        if (bytesPerSec >= 1024L * 1024L) {
-            return formatFixed(bytesPerSec / (1024.0 * 1024.0), 2) + " MB/s";
-        }
-        if (bytesPerSec >= 1024L) {
-            return formatFixed(bytesPerSec / 1024.0, 1) + " KB/s";
-        }
-        return bytesPerSec + " B/s";
-    }
-
     public static String formatBitsPerSec(long bitsPerSec) {
         if (bitsPerSec <= 0) {
             return "-";
@@ -46,17 +17,6 @@ public final class StatusTextFormatter {
             return formatFixed(bitsPerSec / 1_000.0, 1) + " Kb/s";
         }
         return bitsPerSec + " b/s";
-    }
-
-    public static String formatBps(long bps) {
-        return formatBytesPerSec(bps);
-    }
-
-    private static String safe(String value, String fallback) {
-        if (value == null || value.trim().isEmpty()) {
-            return fallback;
-        }
-        return value.trim();
     }
 
     private static String formatFixed(double value, int decimals) {

@@ -10,11 +10,8 @@ public final class MainActivityDaemonStatusCoordinator {
     @SuppressWarnings("java:S1104")
     public static final class Input {
         private boolean reachable;
-        private boolean wasReachable;
-        private String hostName;
         private String state;
         private String lastError;
-        private boolean errorChanged;
         private String service;
         private JSONObject metrics;
         private boolean handshakeResolved;
@@ -26,22 +23,6 @@ public final class MainActivityDaemonStatusCoordinator {
 
         public void setReachable(boolean reachable) {
             this.reachable = reachable;
-        }
-
-        public boolean isWasReachable() {
-            return wasReachable;
-        }
-
-        public void setWasReachable(boolean wasReachable) {
-            this.wasReachable = wasReachable;
-        }
-
-        public String getHostName() {
-            return hostName;
-        }
-
-        public void setHostName(String hostName) {
-            this.hostName = hostName;
         }
 
         public String getState() {
@@ -58,14 +39,6 @@ public final class MainActivityDaemonStatusCoordinator {
 
         public void setLastError(String lastError) {
             this.lastError = lastError;
-        }
-
-        public boolean isErrorChanged() {
-            return errorChanged;
-        }
-
-        public void setErrorChanged(boolean errorChanged) {
-            this.errorChanged = errorChanged;
         }
 
         public String getService() {
@@ -129,7 +102,7 @@ public final class MainActivityDaemonStatusCoordinator {
     public static Output process(
             Input input,
             TransportProbeStarter transportProbeStarter,
-            StatusPollerUiUpdateCoordinator.TransitionHooks statusTransitionHooks
+            Runnable stopLiveView
     ) {
         Output output = new Output();
         output.setHandshakeResolved(StatusPollerUiUpdateCoordinator.resolveHandshake(
@@ -140,14 +113,9 @@ public final class MainActivityDaemonStatusCoordinator {
                 input.isRequiresTransportProbeNow(),
                 transportProbeStarter::start
         );
-        StatusPollerUiUpdateCoordinator.handleStatusTransition(
-                input.isWasReachable(),
-                input.getHostName(),
-                input.isErrorChanged(),
-                input.getLastError(),
-                StatusPollerUiUpdateCoordinator.shouldStopLiveViewForDaemonState(input.getState()),
-                statusTransitionHooks
-        );
+        if (StatusPollerUiUpdateCoordinator.shouldStopLiveViewForDaemonState(input.getState())) {
+            stopLiveView.run();
+        }
         output.setHostStatsLine(
                 StatusPollerUiUpdateCoordinator.buildStatsLine(input.getMetrics(), input.getLastError())
         );

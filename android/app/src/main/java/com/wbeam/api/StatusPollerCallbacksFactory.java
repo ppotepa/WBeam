@@ -7,12 +7,10 @@ public final class StatusPollerCallbacksFactory {
     public interface DaemonStatusUpdate {
         void onDaemonStatusUpdate(
                 boolean reachable,
-                boolean wasReachable,
                 String hostName,
                 String state,
                 long runId,
                 String lastError,
-                boolean errorChanged,
                 long uptimeSec,
                 String service,
                 String buildRevision,
@@ -40,12 +38,10 @@ public final class StatusPollerCallbacksFactory {
             @Override
             public void onDaemonStatusUpdate(
                     boolean reachable,
-                    boolean wasReachable,
                     String hostName,
                     String state,
                     long runId,
                     String lastError,
-                    boolean errorChanged,
                     long uptimeSec,
                     String service,
                     String buildRevision,
@@ -53,12 +49,10 @@ public final class StatusPollerCallbacksFactory {
             ) {
                 daemonStatusUpdate.onDaemonStatusUpdate(
                         reachable,
-                        wasReachable,
                         hostName,
                         state,
                         runId,
                         lastError,
-                        errorChanged,
                         uptimeSec,
                         service,
                         buildRevision,

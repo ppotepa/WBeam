@@ -1,6 +1,5 @@
 package com.wbeam.ui;
 
-import com.wbeam.api.HostApiClient;
 import com.wbeam.startup.TransportProbeCoordinator;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
@@ -14,12 +13,10 @@ public final class MainDaemonRuntimeInputFactory {
     @SuppressWarnings("java:S107")
     public static MainDaemonRuntimeCoordinator.StatusInput createStatusInput(
             boolean reachable,
-            boolean wasReachable,
             String hostName,
             String state,
             long runId,
             String lastError,
-            boolean errorChanged,
             long uptimeSec,
             String service,
             String buildRevision,
@@ -28,12 +25,10 @@ public final class MainDaemonRuntimeInputFactory {
         MainDaemonRuntimeCoordinator.StatusInput input =
                 new MainDaemonRuntimeCoordinator.StatusInput();
         input.setReachable(reachable);
-        input.setWasReachable(wasReachable);
         input.setHostName(hostName);
         input.setState(state);
         input.setRunId(runId);
         input.setLastError(lastError);
-        input.setErrorChanged(errorChanged);
         input.setUptimeSec(uptimeSec);
         input.setService(service);
         input.setBuildRevision(buildRevision);
@@ -47,8 +42,6 @@ public final class MainDaemonRuntimeInputFactory {
             MainUiState uiState,
             MainDaemonRuntimeCoordinator.BoolProvider requiresTransportProbeNowProvider,
             MainDaemonRuntimeCoordinator.ProbeStarter probeStarter,
-            MainDaemonRuntimeCoordinator.HostConnectedNotifier hostConnectedNotifier,
-            MainDaemonRuntimeCoordinator.LineLogger lineLogger,
             MainDaemonRuntimeCoordinator.UiTask stopLiveViewTask,
             MainDaemonRuntimeCoordinator.UiTask refreshUiTask,
             MainDaemonRuntimeCoordinator.StatsSink statsSink,
@@ -60,8 +53,6 @@ public final class MainDaemonRuntimeInputFactory {
         context.setUiState(uiState);
         context.setRequiresTransportProbeNowProvider(requiresTransportProbeNowProvider);
         context.setProbeStarter(probeStarter);
-        context.setHostConnectedNotifier(hostConnectedNotifier);
-        context.setLineLogger(lineLogger);
         context.setStopLiveViewTask(stopLiveViewTask);
         context.setRefreshUiTask(refreshUiTask);
         context.setStatsSink(statsSink);
@@ -77,10 +68,8 @@ public final class MainDaemonRuntimeInputFactory {
             String stateError,
             MainDaemonRuntimeCoordinator.UiTask stopLiveViewTask,
             MainDaemonRuntimeCoordinator.UiTask updatePerfHudUnavailableTask,
-            MainDaemonRuntimeCoordinator.UiTask refreshStatusTextTask,
             MainDaemonRuntimeCoordinator.UiTask refreshConnectionScreenTask,
-            MainDaemonRuntimeCoordinator.UiStatusSink uiStatusSink,
-            MainDaemonRuntimeCoordinator.LineLogger lineLogger
+            MainDaemonRuntimeCoordinator.UiStatusSink uiStatusSink
     ) {
         MainDaemonRuntimeCoordinator.OfflineContext context =
                 new MainDaemonRuntimeCoordinator.OfflineContext();
@@ -88,13 +77,10 @@ public final class MainDaemonRuntimeInputFactory {
         context.setUiState(uiState);
         context.setTransportProbe(transportProbe);
         context.setStateError(stateError);
-        context.setApiBase(HostApiClient.API_BASE);
         context.setStopLiveViewTask(stopLiveViewTask);
         context.setUpdatePerfHudUnavailableTask(updatePerfHudUnavailableTask);
-        context.setRefreshStatusTextTask(refreshStatusTextTask);
         context.setRefreshConnectionScreenTask(refreshConnectionScreenTask);
         context.setUiStatusSink(uiStatusSink);
-        context.setLineLogger(lineLogger);
         return context;
     }
 }

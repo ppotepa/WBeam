@@ -6,7 +6,6 @@ import com.wbeam.ui.MainActivityStatusPresenter;
 public final class MainStatusState {
     private String uiState;
     private String uiInfo;
-    private long uiBps;
     private String criticalErrorInfo;
     private long criticalErrorLogAtMs;
     private String statsLine;
@@ -14,7 +13,6 @@ public final class MainStatusState {
     public MainStatusState(String defaultUiState, String defaultUiInfo) {
         uiState = defaultUiState;
         uiInfo = defaultUiInfo;
-        uiBps = 0L;
         criticalErrorInfo = "";
         criticalErrorLogAtMs = 0L;
         statsLine = MainActivityStatusPresenter.DEFAULT_STATS_LINE;
@@ -34,14 +32,6 @@ public final class MainStatusState {
 
     public void setUiInfo(String uiInfo) {
         this.uiInfo = uiInfo;
-    }
-
-    public long getUiBps() {
-        return uiBps;
-    }
-
-    public void setUiBps(long uiBps) {
-        this.uiBps = uiBps;
     }
 
     public String getCriticalErrorInfo() {

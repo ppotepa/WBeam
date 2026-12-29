@@ -48,8 +48,6 @@ import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
 import com.wbeam.telemetry.ClientMetricsReporter;
 import com.wbeam.ui.LiveBarController;
-import com.wbeam.ui.LiveLogBuffer;
-import com.wbeam.ui.LiveLogUiAppender;
 import com.wbeam.ui.MainDaemonRuntimeCoordinator;
 import com.wbeam.ui.MainDaemonRuntimeInputFactory;
 import com.wbeam.ui.MainActivityRuntimeStateView;
@@ -77,8 +75,6 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "WBeamMain";
     private static final String STATE_IDLE = "idle";
-    private static final String STATE_CONNECTING = "connecting";
-    private static final String STATE_STREAMING = "streaming";
     private static final String STATE_ERROR = "error";
     /** Placeholder of the daemon state for values it has not reported. */
     private static final String UNKNOWN_VALUE = "-";
@@ -92,7 +88,6 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEFAULT_PROFILE = "default";
     private static final String PREFERRED_VIDEO = "h264";
 
-    private static final int LIVE_LOG_MAX_LINES = 80;
     private static final float DEBUG_INFO_ALPHA_IDLE = 0.55f;
     private static final float DEBUG_INFO_ALPHA_TOUCH = 0.92f;
     private static final long DEBUG_INFO_ALPHA_RESET_MS = 1300L;
@@ -107,20 +102,13 @@ public class MainActivity extends AppCompatActivity {
     private static final double FPS_LOW_ANCHOR = 10.0;
 
     // ── Views ──────────────────────────────────────────────────────────────────
-    private View statusPanel;
     private View perfHudPanel;
     private View debugInfoPanel;
     private FpsLossGraphView debugFpsGraphView;
-    private View statusLed;
     private SurfaceView previewSurface;
-    private TextView statusText;
-    private TextView detailText;
-    private TextView bpsText;
-    private TextView statsText;
     private TextView perfHudText;
     private WebView perfHudWebView;
     private TextView debugInfoText;
-    private TextView liveLogText;
 
     // ── UI state ───────────────────────────────────────────────────────────────
     private final MainUiState uiState = new MainUiState();
@@ -137,7 +125,6 @@ public class MainActivity extends AppCompatActivity {
     private final MainStatusState statusState =
             new MainStatusState(STATE_IDLE, "waiting for desktop connect");
     private final HudOverlayDisplay.State hudOverlayState = new HudOverlayDisplay.State();
-    private final LiveLogBuffer liveLogBuffer = new LiveLogBuffer(LIVE_LOG_MAX_LINES);
     private final ResourceUsageTracker resourceUsageTracker = new ResourceUsageTracker(HUD_RESOURCE_SERIES_MAX);
     private final MetricSeriesBuffer runtimePresentSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
     private final MetricSeriesBuffer runtimeMbpsSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
@@ -281,7 +268,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initializeControllers() {
-        metricsReporter = new ClientMetricsReporter(telemetryExecutor, msg -> appendLiveLog("W", msg));
+        metricsReporter = new ClientMetricsReporter(telemetryExecutor);
         statusPoller = createStatusPoller();
         sessionController = createSessionController();
         streamCoordinator = createStreamCoordinator();
@@ -339,12 +326,10 @@ public class MainActivity extends AppCompatActivity {
                 StatusPollerCallbacksFactory.create(
                         (
                                 reachable,
-                                wasReachable,
                                 hostName,
                                 state,
                                 runId,
                                 lastError,
-                                errorChanged,
                                 uptimeSec,
                                 service,
                                 buildRevision,
@@ -352,12 +337,10 @@ public class MainActivity extends AppCompatActivity {
                         ) -> handleDaemonStatusUpdate(
                                 MainDaemonRuntimeInputFactory.createStatusInput(
                                         reachable,
-                                        wasReachable,
                                         hostName,
                                         state,
                                         runId,
                                         lastError,
-                                        errorChanged,
                                         uptimeSec,
                                         service,
                                         buildRevision,
@@ -378,8 +361,6 @@ public class MainActivity extends AppCompatActivity {
                     uiState,
                     this::requiresTransportProbeNow,
                     this::maybeStartTransportProbeNow,
-                    this::notifyConnectedHost,
-                    this::appendLiveLog,
                     this::stopLiveView,
                     this::refreshUiAfterDaemonStateChange,
                     this::updateStatsLine,
@@ -419,10 +400,8 @@ public class MainActivity extends AppCompatActivity {
                         STATE_ERROR,
                         this::stopLiveView,
                         this::updatePerfHudUnavailable,
-                        this::refreshStatusText,
                         this::refreshConnectionScreen,
-                        this::updateStatus,
-                        this::appendLiveLog
+                        this::updateStatus
                 );
 
         MainDaemonRuntimeCoordinator.onOffline(wasReachable, e, context);
@@ -484,12 +463,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshUiAfterDaemonStateChange() {
         if (activityTornDown) return;
-        refreshStatusText();
         refreshConnectionScreen();
-    }
-
-    private void notifyConnectedHost(String hostName) {
-        appendLiveLog("I", "connected to host " + hostName);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -499,19 +473,12 @@ public class MainActivity extends AppCompatActivity {
     private void bindViews() {
         MainViewBindingCoordinator.BoundViews bound = MainViewBindingCoordinator.bind(this);
         MainActivityPrimaryViewsBinder.Views primaryViews = bound.getPrimaryViews();
-        statusPanel = primaryViews.getStatusPanel();
         perfHudPanel = primaryViews.getPerfHudPanel();
         debugInfoPanel = primaryViews.getDebugInfoPanel();
         debugFpsGraphView = primaryViews.getDebugFpsGraphView();
-        statusLed = primaryViews.getStatusLed();
-        statusText = primaryViews.getStatusText();
-        detailText = primaryViews.getDetailText();
-        bpsText = primaryViews.getBpsText();
-        statsText = primaryViews.getStatsText();
         perfHudText = primaryViews.getPerfHudText();
         perfHudWebView = primaryViews.getPerfHudWebView();
         debugInfoText = primaryViews.getDebugInfoText();
-        liveLogText = primaryViews.getLiveLogText();
         previewSurface = bound.getPreviewSurface();
 
         immersiveModeController = bound.getImmersiveModeController();
@@ -556,7 +523,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyBuildVariantUi() {
-        MainActivityUiBinder.applyVisibility(View.GONE, statusPanel, perfHudPanel);
+        MainActivityUiBinder.applyVisibility(View.GONE, perfHudPanel);
         MainViewBehaviorCoordinator.applyBuildVariantUi(
                 new MainViewBehaviorCoordinator.BuildVariantUiInput()
                         .setBuildDebug(BuildConfig.DEBUG)
@@ -676,7 +643,6 @@ public class MainActivity extends AppCompatActivity {
                         .setUserAction(userAction)
                         .setError(e)
                         .setStatusSink(this::updateStatus)
-                        .setLineLogger(this::appendLiveLog)
         );
     }
 
@@ -728,40 +694,13 @@ public class MainActivity extends AppCompatActivity {
                 STATE_IDLE,
                 STATE_ERROR,
                 statusState,
-                line -> appendLiveLog("E", line),
                 TAG
         );
-        refreshStatusText();
         refreshDebugInfoOverlay();
     }
 
-    private void appendLiveLog(String level, String line) {
-        LiveLogUiAppender.append(
-                liveLogText,
-                liveLogBuffer,
-                level,
-                line,
-                this::runOnUiThread
-        );
-    }
-
-    private void refreshStatusText() {
-        MainStatusCoordinator.renderStatus(
-                statusText,
-                detailText,
-                bpsText,
-                statusLed,
-                statusState,
-                daemon.reachable,
-                daemon.hostName,
-                effectiveDaemonStateUi(),
-                STATE_STREAMING,
-                STATE_CONNECTING
-        );
-    }
-
     private void updateStatsLine(String line) {
-        MainStatusCoordinator.updateStatsLine(statusState, statsText, line);
+        MainStatusCoordinator.updateStatsLine(statusState, line);
         refreshDebugInfoOverlay();
     }
 
@@ -989,11 +928,7 @@ public class MainActivity extends AppCompatActivity {
                 requiresProbe,
                 probeExecutor,
                 uiHandler,
-                TransportProbeCallbacksFactory.create(
-                        line -> appendLiveLog("I", line),
-                        line -> appendLiveLog("W", line),
-                        this::refreshConnectionScreen
-                )
+                TransportProbeCallbacksFactory.create(this::refreshConnectionScreen)
         );
     }
 

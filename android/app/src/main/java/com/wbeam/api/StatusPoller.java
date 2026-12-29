@@ -109,12 +109,10 @@ public final class StatusPoller {
         @SuppressWarnings("java:S107")
         void onDaemonStatusUpdate(
                 boolean reachable,
-                boolean wasReachable,
                 String  hostName,
                 String  daemonState,
                 long    runId,
                 String  lastError,
-                boolean errorChanged,
                 long    uptimeSec,
                 String  service,
                 String  buildRevision,
@@ -273,8 +271,8 @@ public final class StatusPoller {
         if (shouldDispatchUiUpdate(wasReachable, statusChanged, errorChanged, metrics, nowMs)) {
             lastUiDispatchAtMs = nowMs;
             callbacks.onDaemonStatusUpdate(
-                    true, wasReachable,
-                    daemonHostName, daemonState, daemonRunId, daemonLastError, errorChanged,
+                    true,
+                    daemonHostName, daemonState, daemonRunId, daemonLastError,
                     daemonUptimeSec, daemonService, daemonBuildRevision, metrics
             );
         }

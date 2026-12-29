@@ -4,7 +4,6 @@ public final class MainActivityStatusTracker {
     public static final class UpdateResult {
         private final String state;
         private final String info;
-        private final long bps;
         private final String criticalErrorInfo;
         private final long criticalErrorLogAtMs;
         private final boolean shouldLogCritical;
@@ -14,7 +13,6 @@ public final class MainActivityStatusTracker {
         private UpdateResult(
                 String state,
                 String info,
-                long bps,
                 String criticalErrorInfo,
                 long criticalErrorLogAtMs,
                 boolean shouldLogCritical,
@@ -22,7 +20,6 @@ public final class MainActivityStatusTracker {
         ) {
             this.state = state;
             this.info = info;
-            this.bps = bps;
             this.criticalErrorInfo = criticalErrorInfo;
             this.criticalErrorLogAtMs = criticalErrorLogAtMs;
             this.shouldLogCritical = shouldLogCritical;
@@ -35,10 +32,6 @@ public final class MainActivityStatusTracker {
 
         public String getInfo() {
             return info;
-        }
-
-        public long getBps() {
-            return bps;
         }
 
         public String getCriticalErrorInfo() {
@@ -171,7 +164,6 @@ public final class MainActivityStatusTracker {
             return new UpdateResult(
                     nextState,
                     nextInfo,
-                    input.getBps(),
                     nextCriticalErrorInfo,
                     nextCriticalErrorLogAtMs,
                     false,
@@ -193,7 +185,6 @@ public final class MainActivityStatusTracker {
         return new UpdateResult(
                 nextState,
                 nextInfo,
-                input.getBps(),
                 nextCriticalErrorInfo,
                 nextCriticalErrorLogAtMs,
                 shouldLogCritical,

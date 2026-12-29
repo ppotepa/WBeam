@@ -18,11 +18,6 @@ public final class HostApiFailureNotifier {
         void onStatus(String state, String info, long bps);
     }
 
-    @FunctionalInterface
-    public interface LogSink {
-        void onError(String line);
-    }
-
     private HostApiFailureNotifier() {
     }
 
@@ -33,13 +28,11 @@ public final class HostApiFailureNotifier {
             String prefix,
             boolean userAction,
             Exception e,
-            StatusSink statusSink,
-            LogSink liveLogSink
+            StatusSink statusSink
     ) {
         String reason = ErrorTextUtil.shortError(e);
         String line = prefix + ": " + reason;
         statusSink.onStatus(errorState, line, 0);
-        liveLogSink.onError(line);
         Log.e(tag, line, e);
         if (userAction) {
             Toast.makeText(context, userMessage(context, e), Toast.LENGTH_LONG).show();

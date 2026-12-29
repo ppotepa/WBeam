@@ -20,10 +20,6 @@ public final class TransportProbeCoordinator {
     public interface Callbacks {
         String shortError(Exception e);
 
-        void onProbeLogInfo(String msg);
-
-        void onProbeLogWarn(String msg);
-
         void onProbeStateChanged();
     }
 
@@ -89,7 +85,6 @@ public final class TransportProbeCoordinator {
                     probeInFlight = false;
                     probeRetryAfterMs = 0L;
                     probeInfo = "1MB in " + elapsed + "ms";
-                    callbacks.onProbeLogInfo("transport probe OK: " + probeInfo);
                     callbacks.onProbeStateChanged();
                 });
             } catch (Exception e) {
@@ -98,7 +93,6 @@ public final class TransportProbeCoordinator {
                     probeInFlight = false;
                     probeRetryAfterMs = SystemClock.elapsedRealtime() + 4_000L;
                     probeInfo = callbacks.shortError(e);
-                    callbacks.onProbeLogWarn("transport probe failed: " + probeInfo);
                     callbacks.onProbeStateChanged();
                 });
             }
