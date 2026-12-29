@@ -330,7 +330,6 @@ public final class H264TcpPlayer {
 
     private final class PlayerRuntimeState implements
             StreamReconnectLoop.RuntimeState,
-            LegacyAnnexBDecodeLoop.RuntimeState,
             FramedPngLoop.RuntimeState,
             FramedVideoDecodeLoop.RuntimeState {
 

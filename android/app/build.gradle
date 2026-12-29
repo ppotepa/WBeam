@@ -92,7 +92,6 @@ android {
         resValue "string", "app_name", "\"${wbeamAppName}\""
         resValue "string", "settings_title", "\"${wbeamAppName} Settings\""
         resValue "string", "quick_menu_title", "\"${wbeamAppName} Quick Menu\""
-        resValue "string", "stream_channel_name", "\"${wbeamAppName} Stream\""
         buildConfigField "String", "WBEAM_BUILD_REV", "\"${wbeamBuildRevision}\""
         buildConfigField "String", "WBEAM_HOST", "\"${wbeamHost}\""
         buildConfigField "String", "WBEAM_API_HOST", "\"${wbeamApiHost}\""

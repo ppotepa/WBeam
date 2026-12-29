@@ -16,11 +16,6 @@ final class StreamNalUtils {
         return -1;
     }
 
-    static boolean isRecoveryNal(byte[] data, int offset, int size) {
-        int type = firstNalType(data, offset, size);
-        return type == 5 || type == 7 || type == 8; // IDR/SPS/PPS
-    }
-
     @SuppressWarnings({"java:S3776", "java:S135"})
     static boolean containsRecoveryNal(byte[] data, int size, boolean isHevc, int scanLimit) {
         int limit = Math.min(size, scanLimit);
@@ -75,20 +70,6 @@ final class StreamNalUtils {
             start = next;
         }
         return new AvcCsd(sps, pps);
-    }
-
-    private static int firstNalType(byte[] data, int offset, int size) {
-        if (size <= 0 || offset < 0 || offset >= data.length) return -1;
-        int end = Math.min(data.length, offset + size);
-        int i = offset;
-        if (i + 3 < end && data[i] == 0 && data[i + 1] == 0) {
-            if (data[i + 2] == 1)
-                i += 3;
-            else if (i + 4 < end && data[i + 2] == 0 && data[i + 3] == 1)
-                i += 4;
-        }
-        if (i >= end) return -1;
-        return data[i] & 0x1F;
     }
 
     static final class AvcCsd {

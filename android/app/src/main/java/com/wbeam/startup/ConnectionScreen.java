@@ -84,6 +84,17 @@ public final class ConnectionScreen {
         return new ConnectionScreen(Kind.IDLE, in.hostName, "");
     }
 
+    /**
+     * True while a picture is shown or on its way. Nobody touches the device then, so without this
+     * the screen would switch off; at any other time it may, also with the app still open.
+     */
+    public static boolean keepsScreenOn(Input in) {
+        return in.video.isShowing()
+                || in.reachable
+                && LocalVideoState.isActive(in.daemonState)
+                && in.video.getUnsupportedCodec() == null;
+    }
+
     private static ConnectionScreen resolveActive(Input in) {
         String codec = in.video.getUnsupportedCodec();
         if (codec != null && !codec.startsWith("H.")) {

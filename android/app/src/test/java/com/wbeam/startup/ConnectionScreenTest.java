@@ -162,6 +162,38 @@ public class ConnectionScreenTest {
         assertEquals(Kind.HIDDEN, kind());
     }
 
+    private boolean screenOn() {
+        return ConnectionScreen.keepsScreenOn(in);
+    }
+
+    @Test public void theScreenStaysOnOnlyWhileAPictureIsShownOrOnItsWay() {
+        assertFalse("idle", screenOn());
+        daemon("STARTING");
+        assertTrue(screenOn());
+        daemon("STREAMING");
+        video.onPlayerStatus("streaming", "");
+        assertTrue(screenOn());
+        daemon("RECONNECTING");
+        video.onPlayerStatus("error", "");
+        assertTrue(screenOn());
+        daemon("IDLE");
+        assertFalse("after the stream ended", screenOn());
+    }
+
+    @Test public void aPictureThatStillMovesKeepsTheScreenOnWithoutTheApi() {
+        in.reachable = false;
+        in.daemonState = "DISCONNECTED";
+        assertFalse(screenOn());
+        video.onPlayerStatus("streaming", "");
+        assertTrue(screenOn());
+    }
+
+    @Test public void aPictureThatCannotBePlayedLetsTheScreenSleep() {
+        daemon("STREAMING");
+        video.onPlayerStatus(H264TcpPlayer.STATE_UNSUPPORTED_CODEC, "H.265");
+        assertFalse(screenOn());
+    }
+
     /** Prints the final wording and checks the format arguments of every state. */
     @Test public void everyStateHasATitleAndASentence() throws Exception {
         Map<String, String> strings = new HashMap<>();

@@ -407,7 +407,7 @@ final class FramedVideoDecodeLoop {
                             break;
                         }
                         long t0 = SystemClock.elapsedRealtimeNanos();
-                        if (MediaCodecBridge.queueNal(codec, inputIndex, payloadBuf, 0, payloadLen, ptsUs)) {
+                        if (MediaCodecBridge.queueNal(codec, inputIndex, payloadBuf, payloadLen, ptsUs)) {
                             decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
                             inFrames++;
                             decoder.onQueued();

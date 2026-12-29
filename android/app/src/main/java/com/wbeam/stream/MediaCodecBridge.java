@@ -17,21 +17,8 @@ final class MediaCodecBridge {
 
     static boolean queueNal(
             MediaCodec codec,
-            byte[] data,
-            int offset,
-            int size,
-            long ptsUs,
-            long inputTimeoutUs
-    ) {
-        int inputIndex = codec.dequeueInputBuffer(inputTimeoutUs);
-        return inputIndex >= 0 && queueNal(codec, inputIndex, data, offset, size, ptsUs);
-    }
-
-    static boolean queueNal(
-            MediaCodec codec,
             int inputIndex,
             byte[] data,
-            int offset,
             int size,
             long ptsUs
     ) {
@@ -39,7 +26,7 @@ final class MediaCodecBridge {
         if (inputBuffer == null) {
             return false;
         }
-        inputBuffer.put(data, offset, size);
+        inputBuffer.put(data, 0, size);
         codec.queueInputBuffer(inputIndex, 0, size, ptsUs, 0);
         return true;
     }

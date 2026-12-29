@@ -348,7 +348,6 @@ public class MainActivity extends AppCompatActivity {
                         .setEncoderOptions(ENCODER_OPTIONS)
                         .setCursorOptions(CURSOR_OPTIONS)
                         .setBindViewsTask(this::bindViews)
-                        .setSetScreenAlwaysOnTask(() -> setScreenAlwaysOn(true))
                         .setSetupSurfaceCallbacksTask(this::setupSurfaceCallbacks)
                         .setSetupButtonsTask(this::setupButtons)
                         .setLoadSavedSettingsTask(this::loadSavedSettings)
@@ -582,7 +581,6 @@ public class MainActivity extends AppCompatActivity {
         if (statusPoller != null) {
             statusPoller.start();
         }
-        setScreenAlwaysOn(true);
         enforceImmersiveModeIfNeeded();
     }
 
@@ -1447,6 +1445,7 @@ public class MainActivity extends AppCompatActivity {
         input.video = localVideo;
         input.nowMs = nowMs;
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
+        setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();
         boolean touch = showing && streamCoordinator.touchSender() != null;
         liveBar.setTouchMode(touch);

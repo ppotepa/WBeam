@@ -37,7 +37,6 @@ public final class MainInitializationCoordinator {
         private String[] encoderOptions;
         private String[] cursorOptions;
         private UiTask bindViewsTask;
-        private UiTask setScreenAlwaysOnTask;
         private UiTask setupSurfaceCallbacksTask;
         private UiTask setupButtonsTask;
         private UiTask loadSavedSettingsTask;
@@ -73,11 +72,6 @@ public final class MainInitializationCoordinator {
             return this;
         }
 
-        public UiBindingsConfig setSetScreenAlwaysOnTask(UiTask setScreenAlwaysOnTask) {
-            this.setScreenAlwaysOnTask = setScreenAlwaysOnTask;
-            return this;
-        }
-
         public UiBindingsConfig setSetupSurfaceCallbacksTask(UiTask setupSurfaceCallbacksTask) {
             this.setupSurfaceCallbacksTask = setupSurfaceCallbacksTask;
             return this;
@@ -110,7 +104,6 @@ public final class MainInitializationCoordinator {
             CursorPolicyTask enforceCursorOverlayPolicyTask
     ) {
         config.bindViewsTask.run();
-        config.setScreenAlwaysOnTask.run();
 
         TextView startupBuildVersionText = config.activity.findViewById(R.id.startupBuildVersion);
         Spinner profileSpinner = config.activity.findViewById(R.id.profileSpinner);
