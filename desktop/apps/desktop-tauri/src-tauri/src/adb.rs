@@ -10,7 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeviceBasic {
+    /// The connection. A device can come back under another one.
     serial: String,
+    /// The device itself, or the connection when the device can't be told apart.
+    device_id: String,
     model: String,
     platform: String,
     os_version: String,
@@ -62,6 +65,7 @@ pub(crate) struct CachedDeviceSnapshot {
     pub(crate) battery_charging: bool,
     pub(crate) apk_installed: bool,
     pub(crate) apk_version: String,
+    hardware_id: Option<String>,
 }
 
 /// Static device properties: hardware identity that does not change while
@@ -70,6 +74,7 @@ pub(crate) struct CachedDeviceSnapshot {
 #[derive(Clone, Debug)]
 struct StaticDeviceInfo {
     ts_epoch_ms: u128,
+    hardware_id: Option<String>,
     model: String,
     platform: String,
     os_version: String,
@@ -91,6 +96,9 @@ static DEVICES_BASIC_CACHE: Mutex<DevicesCache> = Mutex::new(DevicesCache {
     generation: 0,
     entry: None,
 });
+
+/// The connections shown after the last scan, see `one_connection_per_device`.
+static LISTED_CONNECTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 struct DevicesCache {
     /// Grows with every change made by the panel. A scan that began before
@@ -173,6 +181,10 @@ fn collect_static_info(serial: &str, now_ms: u128) -> StaticDeviceInfo {
     let api_level = adb_getprop(serial, "ro.build.version.sdk");
     let info = StaticDeviceInfo {
         ts_epoch_ms: now_ms,
+        hardware_id: hardware_id(
+            &adb_getprop(serial, "ro.serialno").unwrap_or_default(),
+            &adb_shell(serial, &["settings", "get", "secure", "android_id"]).unwrap_or_default(),
+        ),
         model: crate::or_unknown(model),
         platform,
         os_version: crate::or_unknown(os_version),
@@ -185,6 +197,52 @@ fn collect_static_info(serial: &str, now_ms: u128) -> StaticDeviceInfo {
         cache.insert(serial.to_string(), info.clone());
     }
     info
+}
+
+/// Names the device itself, not the connection to it. Some cheap devices all
+/// carry the same serial number, so the Android ID has to be there as well.
+fn hardware_id(serial_number: &str, android_id: &str) -> Option<String> {
+    let (serial_number, android_id) = (serial_number.trim(), android_id.trim());
+    let is_android_id = (8..=16).contains(&android_id.len())
+        && android_id.chars().all(|c| c.is_ascii_hexdigit());
+    (!serial_number.is_empty() && is_android_id).then(|| format!("{serial_number}/{android_id}"))
+}
+
+/// One device can be connected several times: by cable and over Wi-Fi, or
+/// twice over Wi-Fi. Keeps one connection per device, in the given order. The
+/// one with a running stream wins, then the cable, then the name adb announces
+/// over mDNS, because an address changes its port on every reconnect. Between
+/// equal ones the choice of the last scan stays, so an error stays on its card.
+fn one_connection_per_device(
+    serials: Vec<String>,
+    id_of: impl Fn(&str) -> Option<String>,
+    is_streaming: impl Fn(&str) -> bool,
+    listed_before: &[String],
+) -> Vec<String> {
+    let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for serial in serials {
+        let id = id_of(&serial);
+        match groups.iter_mut().find(|(known, _)| id.is_some() && *known == id) {
+            Some((_, connections)) => connections.push(serial),
+            None => groups.push((id, vec![serial])),
+        }
+    }
+    let kind = |serial: &str| match serial {
+        s if s.contains("._adb-tls-connect.") => 1,
+        s if s.contains(':') => 2,
+        _ => 0,
+    };
+    groups
+        .into_iter()
+        .filter_map(|(_, mut connections)| {
+            if connections.len() > 1 {
+                connections.sort_by_cached_key(|s| {
+                    (!is_streaming(s), kind(s), !listed_before.contains(s), s.len(), s.clone())
+                });
+            }
+            connections.into_iter().next()
+        })
+        .collect()
 }
 
 pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
@@ -227,6 +285,7 @@ pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
         battery_charging,
         apk_installed,
         apk_version,
+        hardware_id: static_info.hardware_id,
     };
 
     if let Ok(mut cache) = device_snapshot_cache().lock() {
@@ -977,6 +1036,19 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         port_map_changed = true;
     }
 
+    let mut listed = LISTED_CONNECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let serials = one_connection_per_device(
+        serials,
+        |serial| collect_static_info(serial, now_epoch_ms()).hardware_id,
+        |serial| {
+            svc.active
+                && daemon_stream_state_and_port(serial, None)
+                    .is_some_and(|(state, _)| !matches!(state.as_str(), "IDLE" | "ERROR" | "unknown"))
+        },
+        &listed,
+    );
+    listed.clone_from(&serials);
+    drop(listed);
     let mut devices = Vec::new();
     for (idx, serial) in serials.into_iter().enumerate() {
         let snap = collect_device_snapshot(&serial);
@@ -995,6 +1067,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         port_map_changed |= did_change;
 
         devices.push(DeviceBasic {
+            device_id: snap.hardware_id.unwrap_or_else(|| serial.clone()),
             serial,
             model: snap.model,
             platform: snap.platform,
@@ -1061,6 +1134,35 @@ mod tests {
         assert!(cache.get(1_700).is_none());
         cache.store(cache.generation, 1_800, response());
         assert!(cache.get(1_900).is_some());
+    }
+
+    #[test]
+    fn a_device_connected_twice_is_listed_once() {
+        const WIFI_FIRST: &str = "adb-TESTPAD1-aB3dE9._adb-tls-connect._tcp";
+        let list_after = |serials: &[&str], streaming: &str, before: &[String]| {
+            one_connection_per_device(
+                serials.iter().map(|s| s.to_string()).collect(),
+                |serial| match serial {
+                    "OTHER" => hardware_id("OTHER", "00112233aabbccdd"),
+                    "CLONE-A" | "CLONE-B" => hardware_id("0123456789ABCDEF", "null"),
+                    _ => hardware_id("TESTPAD1", "a1b2c3d4e5f60718"),
+                },
+                |serial| serial == streaming,
+                before,
+            )
+        };
+        let list = |serials: &[&str], streaming: &str| list_after(serials, streaming, &[]);
+        assert_eq!(list(&[WIFI_SERIAL, "OTHER", WIFI_FIRST], ""), [WIFI_FIRST, "OTHER"]);
+        assert_eq!(list(&[WIFI_FIRST, "192.168.1.20:41234", "TESTPAD1"], ""), ["TESTPAD1"]);
+        assert_eq!(list(&["192.168.1.20:41234", WIFI_FIRST], ""), [WIFI_FIRST]);
+        // Plugging in the cable must not hide the Stop button of the running stream.
+        assert_eq!(list(&["TESTPAD1", WIFI_SERIAL], WIFI_SERIAL), [WIFI_SERIAL]);
+        // After Stop the card keeps its connection, but a new cable is still preferred.
+        let before = [WIFI_SERIAL.to_string()];
+        assert_eq!(list_after(&[WIFI_FIRST, WIFI_SERIAL], "", &before), [WIFI_SERIAL]);
+        assert_eq!(list_after(&[WIFI_SERIAL, "TESTPAD1"], "", &before), ["TESTPAD1"]);
+        // Without a trustworthy identity nothing is merged.
+        assert_eq!(list(&["CLONE-A", "CLONE-B"], ""), ["CLONE-A", "CLONE-B"]);
     }
 
     #[test]

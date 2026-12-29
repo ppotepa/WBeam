@@ -68,16 +68,16 @@ function readAll(storage: Storage): Record<string, unknown> {
   }
 }
 
-export function loadSessionOptions(serial: string, storage: Storage = globalThis.localStorage): SessionOptions {
+export function loadSessionOptions(deviceId: string, storage: Storage = globalThis.localStorage): SessionOptions {
   const all = readAll(storage);
-  return sanitizeOptions(Object.prototype.hasOwnProperty.call(all, serial) ? all[serial] : undefined);
+  return sanitizeOptions(Object.prototype.hasOwnProperty.call(all, deviceId) ? all[deviceId] : undefined);
 }
 
 export function saveSessionOptions(
-  serial: string, options: SessionOptions, storage: Storage = globalThis.localStorage,
+  deviceId: string, options: SessionOptions, storage: Storage = globalThis.localStorage,
 ): void {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify({ ...readAll(storage), [serial]: sanitizeOptions(options) }));
+    storage.setItem(STORAGE_KEY, JSON.stringify({ ...readAll(storage), [deviceId]: sanitizeOptions(options) }));
   } catch {
     // Without storage the choice lasts until the window closes.
   }

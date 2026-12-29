@@ -1,5 +1,5 @@
 export const device = (over = {}) => ({
-  serial: "tablet", model: "Tablet", platform: "Android", osVersion: "16", deviceClass: "Tablet",
+  serial: "tablet", deviceId: "tablet-id", model: "Tablet", platform: "Android", osVersion: "16", deviceClass: "Tablet",
   resolution: "1600x2560", maxResolution: "1600x2560", apiLevel: "36",
   batteryPercent: "80%", batteryLevel: 80, batteryCharging: false,
   apkInstalled: true, apkVersion: "1", apkMatchesHost: true, apkMatchesDaemon: true,

@@ -1,5 +1,8 @@
 export type DeviceBasic = {
+  /** The connection in use; a device can come back under another one. */
   serial: string;
+  /** The device itself, for everything that is remembered about it. */
+  deviceId: string;
   model: string;
   platform: string;
   osVersion: string;

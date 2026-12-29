@@ -50,7 +50,9 @@ export default function App() {
     equals: (a, b) => a.length === b.length && a.every((serial, i) => serial === b[i]),
   });
   const findDevice = (serial: string) => session.devices().find((device) => device.serial === serial);
-  const optionsOf = (serial: string) => options()[serial] ?? loadSessionOptions(serial);
+  // Options belong to the device, not to the cable or Wi-Fi connection in use.
+  const optionsKey = (serial: string) => findDevice(serial)?.deviceId ?? serial;
+  const optionsOf = (serial: string) => options()[optionsKey(serial)] ?? loadSessionOptions(optionsKey(serial));
   const streamsActive = () => session.devices().some((device) => isSessionActive(device.streamState));
   const canExtend = () => resolveExtendBackend("auto", session.hostProbe()) !== null;
   const canMirror = () => resolveSupportedBackend("wayland_portal", session.hostProbe()) !== null;
@@ -98,8 +100,9 @@ export default function App() {
   }
 
   function saveOptions(serial: string, next: SessionOptions): void {
-    setOptions((prev) => ({ ...prev, [serial]: next }));
-    saveSessionOptions(serial, next);
+    const key = optionsKey(serial);
+    setOptions((prev) => ({ ...prev, [key]: next }));
+    saveSessionOptions(key, next);
     setOptionsFor(null);
   }
 
