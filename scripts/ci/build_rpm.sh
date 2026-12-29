@@ -130,6 +130,12 @@ install -m 0644 README.md %{buildroot}/usr/share/doc/wbeam/README.md
 /usr/local/bin/wbeam-desktop-tauri
 /usr/local/bin/wbeam-desktop
 /usr/local/bin/waybeam-desktop
+%dir /usr/share/wbeam
+%dir /usr/share/wbeam/host
+%dir /usr/share/wbeam/host/rust
+%dir /usr/share/wbeam/host/rust/scripts
+%dir /usr/share/wbeam/host/rust/systemd
+%dir /usr/share/doc/wbeam
 /usr/share/wbeam/wbeam
 /usr/share/wbeam/waybeam
 /usr/share/wbeam/desktop-icon.png

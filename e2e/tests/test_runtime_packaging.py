@@ -314,7 +314,8 @@ class RuntimePackagingTests(unittest.TestCase):
         for requirement in ("gstreamer1-plugins-bad-free", "pipewire-gstreamer", "polkit"):
             self.assertIn(f"Requires:       {requirement}\n", spec)
         manifest = spec.split("\n%files\n", 1)[1].split("\n%changelog", 1)[0].splitlines()
-        owned = [line.strip() for line in manifest if line.strip() and not line.startswith("#")]
+        # %dir names the directory alone, not what is in it.
+        owned = [line.strip() for line in manifest if line.strip() and not line.startswith(("#", "%dir "))]
         self.assertTrue(all(path.startswith("/") for path in owned), owned)
         for path in package.rglob("*"):
             if not path.is_file() and not path.is_symlink():
@@ -326,6 +327,17 @@ class RuntimePackagingTests(unittest.TestCase):
                 ) for entry in owned),
                 "RPM would omit staged asset: " + absolute,
             )
+
+    def test_rpm_removes_the_directories_it_made(self):
+        self.assert_success(self.run_command(["bash", self.root / "scripts/ci/build_rpm.sh"]))
+        spec = (self.capture / "wbeam.spec").read_text()
+        manifest = spec.split("\n%files\n", 1)[1].split("\n%changelog", 1)[0].splitlines()
+        owned = {line.removeprefix("%dir ").strip() for line in manifest if line.strip()}
+        # A directory of ours that the package does not own stays behind, empty.
+        for path in sorted(owned):
+            for parent in Path(path).parents:
+                if "wbeam" in parent.parts:
+                    self.assertIn(str(parent), owned, path)
 
     def test_source_aliases_preserve_arguments_exit_and_symlink_resolution(self):
         arguments = ["path with spaces", "", "--literal=$HOME;$(exit 99)"]
