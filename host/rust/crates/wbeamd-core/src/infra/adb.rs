@@ -3,21 +3,33 @@
 //! Keeps the Android device able to reach the host's stream and control
 //! ports over USB via `usb_reverse.sh` and `adb reverse`.
 
+use std::collections::HashMap;
+use std::io;
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::{Mutex as StdMutex, OnceLock};
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::process::Command;
-use tracing::warn;
+use tracing::{debug, warn};
 
 const ANDROID_DEVICE_STREAM_PORT: u16 = 5000;
 const ANDROID_DEVICE_CONTROL_PORT: u16 = 5001;
 /// A start waits for `wm size`, so a hung adb must not hold the session forever.
-const ADB_QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+const ADB_TIMEOUT: Duration = Duration::from_secs(8);
+const REVERSE_PAUSE: Duration = Duration::from_millis(800);
 
-static USB_REVERSE_GUARD: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-static USB_REVERSE_LAST_AT: OnceLock<StdMutex<Option<Instant>>> = OnceLock::new();
+/// One task at a time renews the mappings of a device; the value is when.
+type ReverseSlot = Arc<tokio::sync::Mutex<Option<Instant>>>;
+
+fn reverse_slot(serial: &str) -> ReverseSlot {
+    static SLOTS: OnceLock<StdMutex<HashMap<String, ReverseSlot>>> = OnceLock::new();
+    let mut slots = SLOTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    slots.entry(serial.to_string()).or_default().clone()
+}
 
 /// Run `usb_reverse.sh` and `adb reverse` to expose host ports on the device.
 pub async fn ensure_usb_reverse(
@@ -27,23 +39,6 @@ pub async fn ensure_usb_reverse(
     reason: &str,
     target_serial: Option<&str>,
 ) {
-    let guard = USB_REVERSE_GUARD.get_or_init(|| tokio::sync::Mutex::new(()));
-    let _guard = match guard.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            warn!(
-                reason,
-                "skipping reverse refresh (another reverse task in progress)"
-            );
-            return;
-        }
-    };
-    if refresh_throttled() {
-        return;
-    }
-
-    tracing::info!(reason, "refreshing adb reverse mappings");
-
     let script = root.join("host/scripts/usb_reverse.sh");
     let serials = adb_target_serials(target_serial).await;
 
@@ -56,21 +51,30 @@ pub async fn ensure_usb_reverse(
     }
 
     for serial in serials {
+        let slot = reverse_slot(&serial);
+        let Ok(mut last) = slot.try_lock() else {
+            debug!(reason, %serial, "skipping reverse refresh (another one is in progress)");
+            continue;
+        };
+        if last.is_some_and(|at| at.elapsed() < REVERSE_PAUSE) {
+            continue;
+        }
+        *last = Some(Instant::now());
+        debug!(reason, %serial, "refreshing adb reverse mappings");
         ensure_serial_reverse(&script, &serial, stream_port, control_port, reason).await;
     }
 }
 
-fn refresh_throttled() -> bool {
-    let last = USB_REVERSE_LAST_AT.get_or_init(|| StdMutex::new(None));
-    if let Ok(mut slot) = last.lock() {
-        if let Some(prev) = *slot {
-            if prev.elapsed() < Duration::from_millis(800) {
-                return true;
-            }
-        }
-        *slot = Some(Instant::now());
-    }
-    false
+/// Run a command whose output does not matter, for at most `ADB_TIMEOUT`.
+async fn run_quiet(command: &mut Command) -> io::Result<ExitStatus> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    tokio::time::timeout(ADB_TIMEOUT, command.status())
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "timed out")))
 }
 
 async fn ensure_serial_reverse(
@@ -102,15 +106,12 @@ async fn ensure_serial_reverse(
 }
 
 async fn apply_usb_reverse_script(script: &Path, serial: &str, stream_port: u16, reason: &str) {
-    match Command::new(script)
+    let mut command = Command::new(script);
+    command
         .arg(ANDROID_DEVICE_STREAM_PORT.to_string())
         .arg(stream_port.to_string())
-        .env("WBEAM_ANDROID_SERIAL", serial)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-    {
+        .env("WBEAM_ANDROID_SERIAL", serial);
+    match run_quiet(&mut command).await {
         Ok(s) if s.success() => {}
         Ok(s) => warn!(reason, %serial, code = ?s.code(), "usb_reverse.sh failed"),
         Err(e) => warn!(reason, %serial, error = %e, "failed to execute usb_reverse.sh"),
@@ -124,17 +125,14 @@ async fn apply_adb_reverse(
     reason: &str,
     log_label: &'static str,
 ) {
-    match Command::new("adb")
+    let mut command = Command::new("adb");
+    command
         .arg("-s")
         .arg(serial)
         .arg("reverse")
         .arg(format!("tcp:{device_port}"))
-        .arg(format!("tcp:{host_port}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-    {
+        .arg(format!("tcp:{host_port}"));
+    match run_quiet(&mut command).await {
         Ok(s) if s.success() => {}
         Ok(s) => warn!(reason, %serial, code = ?s.code(), label = log_label, "adb reverse failed"),
         Err(e) => {
@@ -257,10 +255,10 @@ pub async fn device_ready(serial: &str) -> Option<bool> {
 /// Run a short adb query and return its stdout, or `None` on failure or timeout.
 async fn adb_query(mut command: Command) -> Option<String> {
     command.stdin(Stdio::null()).kill_on_drop(true);
-    let output = match tokio::time::timeout(ADB_QUERY_TIMEOUT, command.output()).await {
+    let output = match tokio::time::timeout(ADB_TIMEOUT, command.output()).await {
         Ok(result) => result.ok()?,
         Err(_) => {
-            warn!(timeout = ?ADB_QUERY_TIMEOUT, "adb query timed out");
+            warn!(timeout = ?ADB_TIMEOUT, "adb query timed out");
             return None;
         }
     };

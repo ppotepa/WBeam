@@ -31,7 +31,8 @@ fn test_dir() -> &'static PathBuf {
              [ -e \"$dir/adb-fails\" ] && exit 1\n\
              echo 'List of devices attached'\n\
              cat \"$dir\"/devices/* 2>/dev/null;;\n\
-             *' reverse '*) echo \"$*\" >> \"$dir/reverses\";;\n\
+             *' reverse '*) echo \"$*\" >> \"$dir/reverses\"\n\
+             case \"$2\" in *-hangs) exec sleep 120;; esac;;\n\
              *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
@@ -936,4 +937,35 @@ async fn a_client_that_left_takes_its_numbers_with_it() {
     assert!(metrics.latest_client_metrics.is_none());
     assert_eq!(metrics.kpi.present_fps, 0.0);
     session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
+    let root = test_dir().join("hung-reverse");
+    std::fs::create_dir_all(root.join("host/scripts")).unwrap();
+    write_script(
+        &root.join("host/scripts/usb_reverse.sh"),
+        "case \"$WBEAM_ANDROID_SERIAL\" in *-hangs) exec sleep 120;; esac",
+    );
+    let hung = tokio::spawn({
+        let root = root.clone();
+        async move { adb::ensure_usb_reverse(&root, 5900, 5901, "test", Some("TESTPAD-hangs")).await }
+    });
+    sleep(Duration::from_millis(200)).await;
+    adb::ensure_usb_reverse(&root, 5902, 5901, "test", Some("TESTPAD-beside")).await;
+    assert_eq!(reverses("TESTPAD-beside"), 1);
+    // The script and both adb calls are given up on.
+    tokio::time::timeout(Duration::from_secs(40), hung)
+        .await
+        .expect("still waiting for the hung device")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_pause_between_renewals_is_per_device() {
+    let root = test_dir().join("two-devices");
+    for serial in ["TESTPAD-first", "TESTPAD-next", "TESTPAD-first"] {
+        adb::ensure_usb_reverse(&root, 5910, 5901, "test", Some(serial)).await;
+    }
+    assert_eq!((reverses("TESTPAD-first"), reverses("TESTPAD-next")), (1, 1));
 }
