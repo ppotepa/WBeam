@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${WBEAM_E2E_GUEST_ROOT:-$(pwd)}"
 BACKEND="${1:-${WBEAM_E2E_BACKEND:-benchmark_game}}"
 DURATION_SEC="${2:-${WBEAM_E2E_DURATION_SEC:-60}}"
@@ -85,52 +86,7 @@ start_daemon_if_needed() {
 }
 
 stream_client() {
-  python3 - "$STREAM_PORT" "$DURATION_SEC" "$REPORT_DIR/client.json" <<'PY'
-import json
-import socket
-import sys
-import time
-
-port = int(sys.argv[1])
-duration = int(sys.argv[2])
-out_path = sys.argv[3]
-deadline = time.time() + duration
-connected_at = None
-bytes_read = 0
-chunks = 0
-last_error = ""
-
-while time.time() < deadline:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1.0) as sock:
-            connected_at = time.time()
-            sock.settimeout(1.0)
-            while time.time() < deadline:
-                try:
-                    data = sock.recv(65536)
-                except socket.timeout:
-                    continue
-                if not data:
-                    break
-                bytes_read += len(data)
-                chunks += 1
-            break
-    except OSError as exc:
-        last_error = str(exc)
-        time.sleep(0.5)
-
-payload = {
-    "connected": connected_at is not None,
-    "bytes_read": bytes_read,
-    "chunks": chunks,
-    "last_error": last_error,
-}
-with open(out_path, "w", encoding="utf-8") as fh:
-    json.dump(payload, fh, indent=2, sort_keys=True)
-
-if connected_at is None or bytes_read <= 0:
-    sys.exit(1)
-PY
+  python3 "$SCRIPT_DIR/stream_client.py" "$STREAM_PORT" "$DURATION_SEC" --report "$REPORT_DIR/client.json" >/dev/null
 }
 
 main() {
@@ -183,7 +139,7 @@ main() {
   done
 
   if ! wait "$client_pid"; then
-    echo "[e2e-guest-stream] stream client did not receive bytes" >&2
+    echo "[e2e-guest-stream] stream client did not receive a picture" >&2
     cat "$REPORT_DIR/client.json" >&2 || true
     exit 4
   fi

@@ -130,15 +130,18 @@ adb_device_cmd() {
 }
 
 android_connected_serials() {
+  # adb separates serial and state with a tab. The serial can contain a space:
+  # a second Wi-Fi connection is named "adb-XXXX (2)._adb-tls-connect._tcp".
   if [[ -n "${WBEAM_ANDROID_SERIALS:-}" ]]; then
     printf '%s\n' "${WBEAM_ANDROID_SERIALS}" \
-      | tr ',;[:space:]' '\n' \
-      | awk 'NF { print $1 }'
+      | tr ',;' '\n' \
+      | sed -E 's/[[:space:]]+([^[:space:](])/\n\1/g' \
+      | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; /^$/d'
     return 0
   fi
   require_cmd adb
   adb start-server >/dev/null 2>&1 || true
-  adb devices | awk 'NR>1 && $2=="device"{print $1}'
+  adb devices | awk -F'\t' '$2=="device" { print $1 }'
 }
 
 android_select_serial_if_needed() {
@@ -1295,6 +1298,7 @@ android_deploy() {
 android_deploy_all() {
   if [[ "$INSTALLED_MODE" -eq 1 ]]; then
     local serial device_list failures=0
+    local -a targets=()
     if ! device_list="$(android_connected_serials)"; then
       echo "[android] Failed to enumerate connected adb devices." >&2
       return 1
@@ -1303,10 +1307,11 @@ android_deploy_all() {
       echo "[android] No connected adb devices in 'device' state; authorize a device and retry." >&2
       return 1
     fi
-    while IFS= read -r serial; do
-      [[ -n "$serial" ]] || continue
+    # Not a read loop: adb shell would take the rest of the list as its input.
+    mapfile -t targets <<< "$device_list"
+    for serial in "${targets[@]}"; do
       ANDROID_SERIAL="$serial" android_deploy || failures=$((failures + 1))
-    done <<< "$device_list"
+    done
     (( failures == 0 )) || return 1
     return 0
   fi
@@ -1813,13 +1818,15 @@ watch_android_max_res() {
 watch_session_status_json() {
   local serial="$1"
   local stream_port="$2"
-  curl -fsS --max-time 1 "${CONTROL_BASE_URL}/v1/status?serial=${serial}&stream_port=${stream_port}" 2>/dev/null || true
+  curl -fsS --max-time 1 -G --data-urlencode "serial=${serial}" --data-urlencode "stream_port=${stream_port}" \
+    "${CONTROL_BASE_URL}/v1/status" 2>/dev/null || true
 }
 
 watch_session_metrics_json() {
   local serial="$1"
   local stream_port="$2"
-  curl -fsS --max-time 1 "${CONTROL_BASE_URL}/v1/metrics?serial=${serial}&stream_port=${stream_port}" 2>/dev/null || true
+  curl -fsS --max-time 1 -G --data-urlencode "serial=${serial}" --data-urlencode "stream_port=${stream_port}" \
+    "${CONTROL_BASE_URL}/v1/metrics" 2>/dev/null || true
 }
 
 watch_adb_reverse_has_port() {

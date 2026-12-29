@@ -530,7 +530,8 @@ validate_install() {
 }
 
 adb_rows() {
-  adb devices | awk 'NR > 1 && NF >= 2 { print $1 " " $2 }'
+  # Tab-separated: a serial can contain spaces.
+  adb devices | awk -F'\t' -v OFS='\t' 'NF >= 2 { print $1, $2 }'
 }
 
 select_adb_device() {
@@ -540,12 +541,12 @@ select_adb_device() {
     attempt=$((attempt + 1))
     adb start-server >/dev/null 2>&1 || true
     rows="$(adb_rows || true)"
-    devices="$(printf '%s\n' "$rows" | awk '$2 == "device" { print $1 }')"
-    unauthorized="$(printf '%s\n' "$rows" | awk '$2 == "unauthorized" { print $1 }')"
-    offline="$(printf '%s\n' "$rows" | awk '$2 == "offline" { print $1 }')"
+    devices="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "device" { print $1 }')"
+    unauthorized="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "unauthorized" { print $1 }')"
+    offline="$(printf '%s\n' "$rows" | awk -F'\t' '$2 == "offline" { print $1 }')"
 
     if [[ -n "$ANDROID_SERIAL" ]]; then
-      status="$(printf '%s\n' "$rows" | awk -v s="$ANDROID_SERIAL" '$1 == s { print $2; exit }')"
+      status="$(printf '%s\n' "$rows" | awk -F'\t' -v s="$ANDROID_SERIAL" '$1 == s { print $2; exit }')"
       if [[ "$status" == "device" ]]; then
         SELECTED_ANDROID_SERIAL="$ANDROID_SERIAL"
         return 0

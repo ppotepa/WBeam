@@ -235,7 +235,7 @@ run_build_all() {
 }
 
 adb_connected_serials() {
-  adb devices | awk 'NR>1 && $2=="device" { print $1 }'
+  adb devices | awk -F'\t' '$2=="device" { print $1 }'
 }
 
 adb_api_level() {

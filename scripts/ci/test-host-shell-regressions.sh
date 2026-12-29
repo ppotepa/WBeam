@@ -133,4 +133,48 @@ grep -Fq 'must not contain a newline' "$tmp/invalid-unit.log"
 status=0
 bash "$installer" --dry-run --backend x11 --skip-device > "$tmp/x11.log" 2>&1 || status=$?
 [[ "$status" -eq 2 ]]
-echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate'
+# Device lists: Wi-Fi serials can contain a space, and an empty list has no rows.
+mkdir -p "$tmp/adb"
+wifi='adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp'
+cat > "$tmp/adb/adb" <<'MOCK'
+#!/bin/sh
+case "$1:$3" in
+  devices:*) echo "List of devices attached"; cat "$WBEAM_TEST_DEVICES"; echo ;;
+  *:shell) cat >/dev/null ;; # like the real one, takes whatever is on stdin
+esac
+MOCK
+chmod +x "$tmp/adb/adb"
+export WBEAM_TEST_DEVICES="$tmp/devices"
+shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on && $0 == "}" { exit }' "$ROOT_DIR/$1"; }
+(
+  PATH="$tmp/adb:$PATH"
+  require_cmd() { :; }
+  sleep() { :; }
+  eval "$(shell_function wbeam android_connected_serials)"
+  eval "$(shell_function wbeam android_deploy_all)"
+  eval "$(shell_function devtool adb_connected_serials)"
+  eval "$(shell_function redeploy-local adb_connected_serials_retry)"
+  eval "$(shell_function scripts/install-wizard.sh adb_rows)"
+  eval "$(shell_function scripts/install-wizard.sh select_adb_device)"
+
+  : > "$WBEAM_TEST_DEVICES"
+  for list in android_connected_serials adb_connected_serials adb_connected_serials_retry; do
+    [[ "$($list | wc -l)" -eq 0 ]]
+  done
+  printf '%s\tdevice\nR58M\tunauthorized\nX1\tdevice\n' "$wifi" > "$WBEAM_TEST_DEVICES"
+  for list in android_connected_serials adb_connected_serials adb_connected_serials_retry; do
+    [[ "$($list)" == "$wifi"$'\n'X1 ]]
+  done
+  [[ "$(WBEAM_ANDROID_SERIALS="$wifi,X1" android_connected_serials)" == "$wifi"$'\n'X1 ]]
+  [[ "$(WBEAM_ANDROID_SERIALS='A1 B2;C3' android_connected_serials)" == $'A1\nB2\nC3' ]]
+
+  # shellcheck disable=SC2034 # Read by the function under test.
+  INSTALLED_MODE=1
+  android_deploy() { adb -s "$ANDROID_SERIAL" shell true; echo "$ANDROID_SERIAL"; }
+  [[ "$(android_deploy_all < /dev/null)" == "$wifi"$'\n'X1 ]]
+
+  ANDROID_SERIAL="$wifi" SELECTED_ANDROID_SERIAL=""
+  select_adb_device
+  [[ "$SELECTED_ANDROID_SERIAL" == "$wifi" ]]
+)
+echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists'

@@ -67,7 +67,7 @@ adb_connected_serials_retry() {
 
   adb start-server >/dev/null 2>&1 || true
   while (( attempts < 6 )); do
-    mapfile -t serials < <(adb devices | awk 'NR>1 && $2=="device" {print $1}')
+    mapfile -t serials < <(adb devices | awk -F'\t' '$2=="device" { print $1 }')
     cur="${serials[*]:-}"
     if [[ "$cur" == "$prev" ]]; then
       stable=$((stable + 1))
@@ -82,7 +82,9 @@ adb_connected_serials_retry() {
     sleep 1
   done
 
-  printf '%s\n' "${serials[@]}"
+  if [[ "${#serials[@]}" -gt 0 ]]; then
+    printf '%s\n' "${serials[@]}"
+  fi
 }
 
 adb_installed_wbeam_version() {
