@@ -195,3 +195,24 @@ test("starting all reads the saved profiles once, and only when a device uses on
   await plain.launcher.startAll(() => defaults);
   assert.equal(plain.world.profileReads, undefined);
 });
+
+test("a profile measured for the other capture method starts under the method that is used", async () => {
+  const profiles = [
+    { key: "evdi-h264-20mbps-60fps", name: "evdi", backend: "evdi", encoder: "h264" },
+    { key: "wayland_portal-h264-20mbps-60fps", name: "portal", backend: "wayland_portal", encoder: "h264" },
+  ];
+  const { world, launcher } = await setup({
+    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
+    profiles,
+    probe: probe("evdi", ["evdi", "wayland_portal"]),
+  });
+  const portal = { ...defaults, backend: "wayland_portal", quality: "profile", profileKey: "wayland_portal-h264-20mbps-60fps" };
+  const result = await launcher.startAll((serial) => (serial === "a" ? portal : { ...defaults, quality: "profile", profileKey: "evdi-h264-20mbps-60fps" }));
+  assert.deepEqual(result, { started: 2, skipped: 0, failed: 0, reason: "" });
+  assert.deepEqual(world.requests.map((r) => r.config.profileName), ["evdi-h264-20mbps-60fps", "evdi-h264-20mbps-60fps"]);
+  // Later, a single start on the portal uses the same profile under its own key.
+  world.requests.length = 0;
+  assert.equal((await launcher.start("a", "extend", portal)).ok, true);
+  assert.equal(world.requests[0].config.captureBackend, "wayland_portal");
+  assert.equal(world.requests[0].config.profileName, "wayland_portal-h264-20mbps-60fps");
+});

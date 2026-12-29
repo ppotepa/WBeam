@@ -148,6 +148,12 @@ export function sizeForPreset(device: DeviceBasic, sizeId: string): string | und
   return landscapeSize(first) ?? landscapeSize(second);
 }
 
+// Built-in profile keys start with the capture method they were measured for.
+// The same profile under the other method has the other prefix.
+function profileKeyForBackend(key: string, backend: SupportedCaptureBackend): string {
+  return key.replace(/^(evdi|wayland_portal)-/, `${backend}-`);
+}
+
 export function buildSessionConfig(
   use: SessionUse,
   options: SessionOptions,
@@ -169,7 +175,8 @@ export function buildSessionConfig(
     };
   }
   if (options.quality === "profile") {
-    const profile = profiles.find((item) => item.key === options.profileKey && item.backend === backend);
+    const key = profileKeyForBackend(options.profileKey, backend);
+    const profile = profiles.find((item) => item.key === key && item.backend === backend);
     if (!profile) throw new Error("The saved quality profile is no longer available. Pick another one in Options.");
     return { captureBackend: backend, profileName: profile.key, ...sized };
   }
