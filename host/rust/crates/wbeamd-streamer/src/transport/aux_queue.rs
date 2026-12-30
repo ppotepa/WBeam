@@ -9,7 +9,10 @@ use super::latency::lock;
 /// A fifth of a second of sound; the oldest goes when it is full.
 const CAPACITY: usize = 10;
 
+/// The kinds of such frames.
+#[allow(dead_code)] // For the clipboard.
 pub(crate) const AUX_CLIPBOARD: u8 = 1;
+#[allow(dead_code)] // For the sound.
 pub(crate) const AUX_AUDIO: u8 = 2;
 
 #[derive(Default)]
