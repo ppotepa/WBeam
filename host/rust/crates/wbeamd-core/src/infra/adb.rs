@@ -13,6 +13,7 @@ use tokio::process::Command;
 use tracing::{debug, warn};
 
 use crate::domain::device_name::device_of;
+use crate::infra::cable;
 
 /// A start waits for `wm size`, so a hung adb must not hold the session forever.
 const ADB_TIMEOUT: Duration = Duration::from_secs(8);
@@ -38,6 +39,10 @@ pub async fn ensure_usb_reverse(
     reason: &str,
     target_serial: Option<&str>,
 ) {
+    // Its ports go through its own tunnel.
+    if target_serial.is_some_and(cable::is_cable) {
+        return;
+    }
     let mut serials = adb_target_serials(target_serial).await;
     // A device that is back may have another name by now.
     if target_serial.is_some() {
@@ -73,6 +78,9 @@ pub async fn ensure_usb_reverse(
 
 /// Whether adb reaches the device over Wi-Fi.
 pub async fn over_wifi(target_serial: Option<&str>) -> bool {
+    if target_serial.is_some_and(cable::is_cable) {
+        return false;
+    }
     let Some(serial) = adb_target_serials(target_serial).await.into_iter().next() else {
         return false;
     };
@@ -120,6 +128,9 @@ pub struct DeviceScreen {
 }
 
 pub async fn device_screen(target_serial: Option<&str>) -> Option<DeviceScreen> {
+    if let Some(serial) = target_serial.filter(|serial| cable::is_cable(serial)) {
+        return cable::get(serial).map(|device| device.screen);
+    }
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
     parse_screen(&shell_query(&serial, &["wm size; wm density"]).await?)
 }
@@ -162,6 +173,9 @@ pub async fn decoder_limit(target_serial: Option<&str>, encoder: &str) -> Option
         "h265" => "video/hevc",
         _ => return None,
     };
+    if let Some(serial) = target_serial.filter(|serial| cable::is_cable(serial)) {
+        return cable::get(serial).and_then(|device| if encoder == "h265" { device.h265 } else { device.h264 });
+    }
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
     let listing = shell_query(&serial, &["dumpsys", "media.player"]).await?;
     parse_decoder_limit(&listing, media_type)
@@ -204,6 +218,9 @@ fn parse_decoder_limit(raw: &str, media_type: &str) -> Option<DecoderLimit> {
 /// Whether adb can use the device right now, under any of its names; `None`
 /// when adb does not say.
 pub async fn device_ready(serial: &str) -> Option<bool> {
+    if cable::is_cable(serial) {
+        return Some(cable::get(serial).is_some());
+    }
     Some(listed_name(ready_serials().await?, serial).is_some())
 }
 

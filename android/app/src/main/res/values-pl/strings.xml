@@ -6,6 +6,8 @@
     <string name="screen_not_found_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”. Urządzenie połączy się samo. Jeśli nie, sprawdź kabel lub debugowanie bezprzewodowe.</string>
     <string name="screen_versions_title">Aplikacja i komputer mają różne wersje</string>
     <string name="screen_versions_text">Zaktualizuj aplikację z programu %1$s na komputerze.</string>
+    <string name="screen_versions_cable_text">Najnowsza aplikacja jest na stronie wydań. Zainstaluj ją na tym urządzeniu, a na komputerze najnowszy %1$s.</string>
+    <string name="screen_releases">Otwórz stronę wydań</string>
     <string name="screen_idle_title">Połączono: %2$s</string>
     <string name="screen_idle_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”.</string>
     <string name="screen_starting_title">Uruchamiam obraz</string>
@@ -21,6 +23,12 @@
     <string name="screen_error_title">Komputer zgłosił problem</string>
     <string name="screen_error_text">%2$s Uruchom ponownie w %1$s na komputerze.</string>
     <string name="screen_error_unknown_text">Obraz się nie uruchomił albo nagle się zatrzymał. Uruchom ponownie w %1$s na komputerze.</string>
+    <string name="screen_cable_title">Połączono kablem</string>
+    <string name="screen_cable_text">W %1$s na komputerze połącz to urządzenie i uruchom obraz.</string>
+    <string name="screen_cable_busy_title">Nie można użyć kabla</string>
+    <string name="screen_cable_busy_text">Przeszkadza inne połączenie z komputerem. Wyłącz debugowanie bezprzewodowe, potem odłącz kabel i podłącz go ponownie.</string>
+    <string name="screen_cable_broken_title">Połączenie przez kabel zostało przerwane</string>
+    <string name="screen_cable_broken_text">Odłącz kabel, podłącz go ponownie i połącz z %1$s na komputerze.</string>
     <string name="screen_unknown_host">komputer</string>
     <string name="screen_try_again">Spróbuj ponownie</string>
     <string name="screen_details_show">Szczegóły</string>
@@ -36,6 +44,7 @@
     <string name="live_rate">%1$d kl./s, %2$.1f Mb/s</string>
     <string name="live_still">%1$s (wysyłane są tylko zmiany)</string>
     <string name="live_disconnect">Rozłącz</string>
+    <string name="live_keyboard">Klawiatura</string>
     <string name="live_disconnecting">Rozłączam</string>
 
     <string name="api_no_answer">Komputer nie odpowiedział. Sprawdź połączenie i spróbuj ponownie.</string>
@@ -63,4 +72,24 @@
     <string name="state_stopping">zatrzymuje obraz</string>
     <string name="state_error">błąd</string>
     <string name="state_disconnected">brak połączenia</string>
+
+    <string name="send_label">Wyślij na komputer</string>
+    <string name="send_looking">Szukam komputera</string>
+    <string name="send_sending">Wysyłam %1$s</string>
+    <string name="send_sending_of">Wysyłam %1$s (%2$d z %3$d)</string>
+    <string name="send_done_one">%1$s jest w folderze Pobrane na komputerze.</string>
+    <plurals name="send_done">
+        <item quantity="one">%1$d plik jest w folderze Pobrane na komputerze.</item>
+        <item quantity="few">%1$d pliki są w folderze Pobrane na komputerze.</item>
+        <item quantity="many">%1$d plików jest w folderze Pobrane na komputerze.</item>
+        <item quantity="other">%1$d pliku jest w folderze Pobrane na komputerze.</item>
+    </plurals>
+    <string name="send_nothing">Nie ma pliku do wysłania. Można wysyłać tylko pliki.</string>
+    <string name="send_no_computer">Nie znaleziono komputera. Uruchom obraz z %1$s na komputerze i udostępnij jeszcze raz.</string>
+    <string name="send_no_picture">Obraz nie jest uruchomiony. Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen” i udostępnij jeszcze raz.</string>
+    <string name="send_not_allowed">Komputer nie przyjmuje plików z tego urządzenia. Zezwól na to w %1$s na komputerze i uruchom ponownie.</string>
+    <string name="send_unreadable">Nie da się odczytać %1$s. Udostępnij ten plik z innej aplikacji.</string>
+    <string name="send_failed">Nie udało się wysłać %1$s. Sprawdź połączenie i udostępnij jeszcze raz.</string>
+    <string name="send_cancel">Anuluj</string>
+    <string name="send_close">Zamknij</string>
 </resources>

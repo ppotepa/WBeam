@@ -11,8 +11,8 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Messages to the computer, see wire.rs there: type u8, length u16, payload. A touch message
- * carries the time and every finger that is on the glass at that moment, so a merged one can't
- * leave a finger pressed.
+ * carries the time and every finger that is on the glass at that moment, and a pen message the
+ * whole state of the pen, so a merged one can't leave anything pressed.
  *
  * <p>Each is signed for one connection and one place in it. The key itself is never sent,
  * because another app could be answering on our port.
@@ -21,10 +21,22 @@ final class ClientMessages {
     static final int TYPE_AUTH = 0;
     static final int TYPE_TOUCH = 1;
     static final int TYPE_CANCEL = 2;
+    static final int TYPE_PEN = 3;
+    static final int TYPE_KEY = 4;
+    static final int TYPE_TEXT = 5;
+    static final int TYPE_MOUSE = 6;
+    static final int TYPE_CLIPBOARD = 7;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
     /** The version of the video connection that AUTH names. */
     private static final int VERSION = 3;
+
+    /** Pen flags; none of them means that the pen left. */
+    static final int PEN_NEAR = 1;
+    static final int PEN_DOWN = 2;
+    static final int PEN_ERASER = 4;
+    static final int PEN_FIRST_BUTTON = 8;
+    static final int PEN_SECOND_BUTTON = 16;
 
     static final int MAX_FINGERS = 10;
     /** The system took the fingers away, for a gesture of its own. That is no click. */
@@ -71,26 +83,69 @@ final class ClientMessages {
                 .array();
     }
 
-    /** The fingers that stay down after this event, on a picture of the given size. */
-    static byte[] fromEvent(MotionEvent event, int width, int height) {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_CANCEL) {
-            return CANCELLED;
+    /** Positions as {@link #position}, pressure 0 to 65535, tilt in degrees. */
+    static byte[] pen(long timeMs, int flags, int x, int y, int pressure, int tiltX, int tiltY) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 13)
+                .put((byte) TYPE_PEN).putShort((short) 13)
+                .putInt((int) timeMs).put((byte) flags)
+                .putShort((short) x).putShort((short) y).putShort((short) pressure)
+                .put((byte) tiltX).put((byte) tiltY)
+                .array();
+    }
+
+    static byte[] clipboard(String text) {
+        return utf8(TYPE_CLIPBOARD, text);
+    }
+
+    static byte[] text(String text) {
+        return utf8(TYPE_TEXT, text);
+    }
+
+    private static byte[] utf8(int type, String text) {
+        byte[] data = text.getBytes(Charset.forName("UTF-8"));
+        return ByteBuffer.allocate(PAYLOAD_AT + data.length)
+                .put((byte) type).putShort((short) data.length)
+                .put(data)
+                .array();
+    }
+
+    /** A key of the Linux input layer. */
+    static byte[] key(int code, boolean down) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 3)
+                .put((byte) TYPE_KEY).putShort((short) 3)
+                .putShort((short) code).put((byte) (down ? 1 : 0))
+                .array();
+    }
+
+    /** Buttons as MotionEvent has them; a wheel step is 120, down and right positive. */
+    static byte[] mouse(int x, int y, int buttons, int wheelY, int wheelX) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 9)
+                .put((byte) TYPE_MOUSE).putShort((short) 9)
+                .putShort((short) x).putShort((short) y).put((byte) buttons)
+                .putShort((short) wheelY).putShort((short) wheelX)
+                .array();
+    }
+
+    static int mouseButtons(byte[] message) {
+        return message[PAYLOAD_AT + 4];
+    }
+
+    private static boolean turnsWheel(byte[] message) {
+        return (message[8] | message[9] | message[10] | message[11]) != 0;
+    }
+
+    /** What rests on the screen, to be sent again: the same now, without the wheel's steps. */
+    static byte[] again(long timeMs, byte[] message) {
+        if (message[0] != TYPE_MOUSE) {
+            return at(timeMs, message);
         }
-        long time = event.getEventTime();
-        if (action == MotionEvent.ACTION_UP) {
-            return start(time, 0);
-        }
-        int lifted = action == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1;
-        int count = Math.min(MAX_FINGERS, event.getPointerCount() - (lifted < 0 ? 0 : 1));
-        byte[] out = start(time, count);
-        for (int i = 0, n = 0; i < event.getPointerCount() && n < count; i++) {
-            if (i != lifted) {
-                putFinger(out, n++, event.getPointerId(i),
-                        position(event.getX(i), width), position(event.getY(i), height));
-            }
-        }
+        byte[] out = message.clone();
+        out[8] = out[9] = out[10] = out[11] = 0;
         return out;
+    }
+
+    static int penFlags(byte[] message) {
+        return message[HEADER_LENGTH] & 0xFF;
     }
 
     static byte[] start(long timeMs, int fingers) {
@@ -126,12 +181,25 @@ final class ClientMessages {
         return Math.round(part * POSITION_MAX);
     }
 
-    static boolean isTouch(byte[] message) {
-        return message[0] == TYPE_TOUCH || message[0] == TYPE_CANCEL;
-    }
-
     static boolean anyFinger(byte[] message) {
         return message[0] == TYPE_TOUCH && message.length > HEADER_LENGTH;
+    }
+
+    /**
+     * True when the second message only moves what the first one has on the screen. A pen that
+     * writes never just moves: each of its points is part of the line.
+     */
+    static boolean onlyMoved(byte[] before, byte[] after) {
+        if (before[0] != after[0]) {
+            return false;
+        }
+        if (before[0] == TYPE_MOUSE) {
+            return mouseButtons(before) == mouseButtons(after) && !turnsWheel(before) && !turnsWheel(after);
+        }
+        if (before[0] == TYPE_PEN) {
+            return penFlags(before) == penFlags(after) && (penFlags(after) & PEN_DOWN) == 0;
+        }
+        return before[0] == TYPE_TOUCH && sameFingers(before, after);
     }
 
     /** True when only the time and the positions differ. */

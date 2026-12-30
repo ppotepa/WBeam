@@ -1,9 +1,12 @@
 import type {
-  CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, QualityMode,
+  CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, Monitor, QualityMode,
   SessionUse,
 } from "../types";
 import { t } from "../i18n";
-import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
+import {
+  mirrorBackend, mirrorsSilently, ownBackend, resolveExtendBackend, resolveSupportedBackend,
+  type ProbeCapabilities, type SupportedCaptureBackend,
+} from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
 import { isWirelessSerial } from "./deviceView";
 import presets from "../config/connect-resolution-presets.json";
@@ -20,6 +23,11 @@ export type SessionOptions = {
   sizeId: string;
   touch: boolean;
   mainScreen: boolean;
+  // Both off until asked for: they reach beyond the picture.
+  audio: boolean;
+  clipboard: boolean;
+  // The connector of the screen to mirror, empty for the main one.
+  monitor: string;
   // "Start when it is connected", and what such a start does.
   autoStart: boolean;
   lastUse: SessionUse;
@@ -37,6 +45,9 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
+  audio: false,
+  clipboard: false,
+  monitor: "",
   autoStart: false,
   lastUse: "extend",
 };
@@ -60,7 +71,7 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
   const d = DEFAULT_SESSION_OPTIONS;
   const quality = oneOf(value.quality, ["adaptive", "manual"], d.quality);
   return {
-    backend: oneOf(value.backend, ["auto", "gnome", "evdi", "wayland_portal"], d.backend),
+    backend: oneOf(value.backend, ["auto", "gnome", "kde", "evdi", "wayland_portal"], d.backend),
     codec: oneOf(value.codec, ["h264", "h265"], d.codec),
     quality,
     fps: clampInt(value.fps, 24, 120, d.fps),
@@ -69,6 +80,9 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
+    audio: value.audio === true,
+    clipboard: value.clipboard === true,
+    monitor: typeof value.monitor === "string" && value.monitor.length <= 64 ? value.monitor : d.monitor,
     autoStart: typeof value.autoStart === "boolean" ? value.autoStart : d.autoStart,
     lastUse: oneOf(value.lastUse, ["extend", "mirror"], d.lastUse),
   };
@@ -104,26 +118,27 @@ export function isDefaultOptions(options: SessionOptions): boolean {
     === JSON.stringify(DEFAULT_SESSION_OPTIONS);
 }
 
-// The desktop asks which screen to mirror at every start, so only extending
-// can start by itself.
-export function startsByItself(options: Pick<SessionOptions, "autoStart" | "lastUse">): boolean {
-  return options.autoStart && options.lastUse === "extend";
+// Where the desktop asks which screen to mirror at every start, only
+// extending can start by itself.
+export function startsByItself(
+  options: Pick<SessionOptions, "autoStart" | "lastUse">, probe: ProbeCapabilities,
+): boolean {
+  return options.autoStart && (options.lastUse === "extend" || mirrorsSilently(probe));
 }
 
-export function anyStartsByItself(storage: Storage = globalThis.localStorage): boolean {
-  return Object.values(readAll(storage)).some((saved) => startsByItself(sanitizeOptions(saved)));
+export function anyStartsByItself(probe: ProbeCapabilities, storage: Storage = globalThis.localStorage): boolean {
+  return Object.values(readAll(storage)).some((saved) => startsByItself(sanitizeOptions(saved), probe));
 }
 
-// Only the desktop's own screen sharing can show an existing display. The other
-// ways always add a new one, so they can never mirror.
+// The other ways always add a new display, so they can never mirror.
 export function resolveUseBackend(
   use: SessionUse, options: Pick<SessionOptions, "backend" | "touch" | "mainScreen">, probe: HostProbeBrief,
 ): SupportedCaptureBackend | null {
-  if (use === "mirror") return resolveSupportedBackend("wayland_portal", probe);
+  if (use === "mirror") return mirrorBackend(probe);
   // A saved way that this computer no longer has counts as Automatic.
   const chosen = resolveExtendBackend(options.backend, probe) ? options.backend : "auto";
-  // Without GNOME's own display, only the driver's can take touches or become the main screen.
-  const needsDriver = !resolveSupportedBackend("gnome", probe)
+  // Without the desktop's own display, only the driver's can take touches or become the main screen.
+  const needsDriver = !ownBackend(probe)
     && ((options.touch && probe.touch === "ready")
       || (options.mainScreen && probe.touch !== undefined && probe.touch !== "unsupported"));
   const driver = chosen === "auto" && needsDriver ? resolveSupportedBackend("evdi", probe) : null;
@@ -132,36 +147,46 @@ export function resolveUseBackend(
 
 // An added display that the streamer can tell apart from the others.
 export function isOwnDisplay(backend: SupportedCaptureBackend | null): boolean {
-  return backend === "gnome" || backend === "evdi";
+  return backend === "gnome" || backend === "kde" || backend === "evdi";
 }
 
 // Touch needs a display that the desktop knows: an added one of its own, or the
-// one that is mirrored. Only an added one can become the main screen.
+// one that is mirrored. Only an added one can become the main screen, on GNOME.
 export function displayConfig(
   use: SessionUse, backend: SupportedCaptureBackend, options: SessionOptions,
 ): Pick<ConnectSessionConfig, "touch" | "mainScreen"> {
   const added = use === "extend" && isOwnDisplay(backend);
   return {
     ...(options.touch && (added || use === "mirror") ? { touch: true } : {}),
-    ...(options.mainScreen && added ? { mainScreen: true } : {}),
+    ...(options.mainScreen && added && backend !== "kde" ? { mainScreen: true } : {}),
   };
+}
+
+// Others can read the key in the start command there, so it must open neither
+// input nor the clipboard.
+export function exposedKey(device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">): string {
+  // The key goes to the app through the cable and nowhere else.
+  if (device.usbState) return "";
+  if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
+  return /:5555$|\._adb\._tcp/.test(device.serial) ? t("touch.problemUnencrypted") : "";
 }
 
 // Why touch can't work with this device, as the native side decides it.
 export function touchProblem(
-  device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
+  device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
 ): string {
-  if (probe.touch === "unsupported") return t("touch.problemGnome");
-  if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
-  if (/:5555$|\._adb\._tcp/.test(device.serial)) return t("touch.problemUnencrypted");
-  // GNOME's own display takes touches without the permission.
-  if (probe.touch !== "ready" && backend !== "gnome") return t("touch.problemPermission");
+  // KWin takes input for its own display itself.
+  if (probe.touch === "unsupported" && backend !== "kde") return t("touch.problemGnome");
+  const exposed = exposedKey(device);
+  if (exposed) return exposed;
+  // The desktop's own display takes touches without the permission.
+  if (probe.touch !== "ready" && backend !== "gnome" && backend !== "kde") return t("touch.problemPermission");
   return "";
 }
 
 // What a start from the card will do, in a sentence or two.
 export function startHint(
-  device: Pick<DeviceBasic, "serial" | "apiLevel">,
+  device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">,
   options: SessionOptions,
   extendBackend: SupportedCaptureBackend | null,
   probe: HostProbeBrief,
@@ -170,8 +195,7 @@ export function startHint(
   if (extendBackend === "wayland_portal") hints.push(t("hint.portalAsks"));
   if (options.touch && isOwnDisplay(extendBackend) && !touchProblem(device, probe, extendBackend)) {
     hints.push(t("hint.touch"));
-  } else if (options.touch && resolveSupportedBackend("wayland_portal", probe)
-    && !touchProblem(device, probe, "wayland_portal")) {
+  } else if (options.touch && mirrorBackend(probe) && !touchProblem(device, probe, mirrorBackend(probe))) {
     hints.push(t("hint.touchMirror"));
   }
   return hints.join(" ");
@@ -216,13 +240,22 @@ export function buildSessionConfig(
   options: SessionOptions,
   device: DeviceBasic,
   backend: SupportedCaptureBackend,
+  monitors: readonly Monitor[] = [],
 ): ConnectSessionConfig {
   // An extra display already takes the device's own size on the daemon side.
   // A mirrored one does not, so it always needs an explicit size.
   const size = use === "extend" && options.sizeId === DEFAULT_SESSION_OPTIONS.sizeId
     ? undefined
     : sizeForPreset(device, options.sizeId);
-  const sized = { ...(size ? { size } : {}), ...displayConfig(use, backend, options) };
+  // A screen that is gone gives way to the main one.
+  const monitor = use === "mirror" && backend === "gnome" && monitors.some((item) => item.connector === options.monitor)
+    ? { monitor: options.monitor }
+    : {};
+  const sized = {
+    ...(size ? { size } : {}), ...monitor, ...displayConfig(use, backend, options),
+    ...(options.audio ? { audio: true } : {}),
+    ...(options.clipboard && !exposedKey(device) ? { clipboard: true } : {}),
+  };
 
   if (options.quality === "manual") {
     return {

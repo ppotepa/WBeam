@@ -20,6 +20,7 @@ use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -36,8 +37,9 @@ use wire::{Decoder, Event};
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 /// While it depends on the time what a touch is.
 const SHORT_READ_TIMEOUT: Duration = Duration::from_millis(15);
-/// The app repeats its state four times a second while a finger is down. After
-/// this silence the connection is gone and nothing may stay pressed.
+/// The app repeats its state four times a second while a finger, the pen or a
+/// mouse button is down. After this silence the connection is gone and none of
+/// them may stay pressed.
 const HOLD_LIMIT: Duration = Duration::from_secs(1);
 const PERMISSION_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -114,6 +116,9 @@ impl TouchInput {
         let mouse = optional(Uinput::pointer(product), "a mouse");
         let mut controls = Controls::new(Sink::Uinput(touch), mouse, size);
         controls.keyboard = optional(Uinput::keyboard(product), "a keyboard");
+        // Keys can't type every character; GNOME can.
+        let typist = sink::Gnome::new(Remote::keys_only(), Box::new(|| None));
+        controls.typist = Some(Sink::Gnome(typist));
         // Unmapped, the pen would be spread over every screen.
         match map_to_display(Kind::Tablet, product, monitor) {
             Ok(()) => controls.tablet = optional(Uinput::tablet(product, size), "a pen"),
@@ -129,10 +134,11 @@ impl TouchInput {
         })
     }
 
-    /// Input through GNOME's own session. `size` is that of the picture.
+    /// Input through GNOME's own session. `size` is that of the picture, and
+    /// `shown` gives the display once GNOME shows it.
     pub(crate) fn through_gnome(
         port: u16, size: (u32, u32), picture: Picture, remote: &Remote, placement: SharedPlacement,
-        viewed: Viewed,
+        viewed: Viewed, display_id: u32, shown: Receiver<Monitor>,
     ) -> Self {
         let mirror = matches!(picture, Picture::Mirrored { .. });
         let sink = || {
@@ -142,9 +148,14 @@ impl TouchInput {
         };
         let mut controls = Controls::new(sink(), Some(sink()), size);
         controls.keyboard = Some(sink());
+        controls.typist = Some(sink());
+        let controls = Arc::new(Mutex::new(controls));
+        if uinput::may_create() {
+            add_tablet(Arc::clone(&controls), display_id, size, shown);
+        }
         Self {
             port,
-            controls: Arc::new(Mutex::new(controls)),
+            controls,
             placement,
             picture,
             gnome: true,
@@ -161,6 +172,7 @@ impl TouchInput {
         let source = conn.try_clone().ok()?;
         source.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
         let controls = Arc::clone(&self.controls);
+        let permitted = Arc::clone(&self.controls);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let (port, gnome) = (self.port, self.gnome);
@@ -171,7 +183,8 @@ impl TouchInput {
                 Some(session) if session.key.as_ref() == Some(&key) => {
                     // logind takes the access to uinput away while another user
                     // is active; GNOME's session does that by itself.
-                    if session.touch && (gnome || uinput::may_create()) {
+                    let devices = !gnome || lock(&permitted).tablet.is_some();
+                    if session.touch && (!devices || uinput::may_create()) {
                         Permission::Granted
                     } else {
                         Permission::Paused
@@ -180,8 +193,10 @@ impl TouchInput {
                 _ => Permission::Ended,
             };
             let view = || {
-                lock(&placement)
-                    .map(|now| View::new(picture, if gnome { now.within() } else { now }))
+                lock(&placement).map(|now| match gnome {
+                    true => View::within_session(picture, now),
+                    false => View::new(picture, now),
+                })
             };
             let resized = |size| *lock(&viewed) = Some((size, Instant::now()));
             if permission() == Permission::Granted {
@@ -193,6 +208,26 @@ impl TouchInput {
         });
         Some(InputReader { stream, stop, worker: Some(worker) })
     }
+}
+
+/// GNOME's session has no pressure, so the pen gets a tablet of its own where
+/// we may make one. Without it the pen is the mouse.
+fn add_tablet(
+    controls: Arc<Mutex<Controls<Sink>>>, display_id: u32, size: (u32, u32),
+    shown: Receiver<Monitor>,
+) {
+    let product = (display_id as u16).max(1);
+    thread::spawn(move || {
+        let Ok(monitor) = shown.recv() else {
+            return;
+        };
+        let tablet = map_to_display(Kind::Tablet, product, &monitor)
+            .and_then(|()| Ok(Uinput::tablet(product, size)?));
+        match tablet {
+            Ok(tablet) => lock(&controls).tablet = Some(Sink::Uinput(tablet)),
+            Err(err) => eprintln!("[wbeam-input] no pressure for the pen: {err:#}"),
+        }
+    });
 }
 
 trait Source: Read {
@@ -258,6 +293,8 @@ fn read_touches<S: screen::EventSink>(
 ) {
     let mut chunk = [0u8; 1024];
     let mut last_touch = Instant::now();
+    // Of the pen or the mouse, whose state the app repeats while one is down.
+    let mut last_pointer = Instant::now();
     let mut last_check = Instant::now();
     let mut allowed = permission();
     while !stop.load(Ordering::Acquire) {
@@ -273,7 +310,7 @@ fn read_touches<S: screen::EventSink>(
                         // of a connection with unread data.
                         Event::Refused => println!("[wbeam-input] touch refused: wrong key"),
                         Event::View(width, height) => resized((width.into(), height.into())),
-                        Event::Cancel => report(lock(controls).cancel_all()),
+                        Event::Cancel => report(lock(controls).cancel()),
                         Event::Touch(_, contacts) if allowed != Permission::Granted => {
                             report(lock(controls).refuse(&contacts));
                         }
@@ -282,6 +319,7 @@ fn read_touches<S: screen::EventSink>(
                         Event::Key(key, down) => report(lock(controls).key(key, down)),
                         Event::Text(text) => lock(controls).text(&text),
                         Event::Pen(state) => {
+                            last_pointer = Instant::now();
                             let mut controls = lock(controls);
                             report(match view() {
                                 Some(view) => controls.pen(view, state),
@@ -289,6 +327,7 @@ fn read_touches<S: screen::EventSink>(
                             });
                         }
                         Event::Mouse(state) => {
+                            last_pointer = Instant::now();
                             let mut controls = lock(controls);
                             report(match view() {
                                 Some(view) => controls.mouse(view, state),
@@ -322,6 +361,9 @@ fn read_touches<S: screen::EventSink>(
         }
         if allowed != Permission::Granted || last_touch.elapsed() >= HOLD_LIMIT {
             report(lock(controls).release());
+        }
+        if last_pointer.elapsed() >= HOLD_LIMIT {
+            report(lock(controls).release_pointers());
         }
         if lock(controls).is_waiting() {
             report(lock(controls).tick(view()));
@@ -446,6 +488,46 @@ mod tests {
         assert_eq!(run(chunks.clone()), 1);
         assert_eq!(run([chunks.clone(), vec![vec![], vec![]]].concat()), 0);
         assert_eq!(run([chunks, vec![signer.seal(&CANCEL)]].concat()), 0);
+    }
+
+    /// What the keyboard and the mouse got after these chunks.
+    fn held_after(chunks: Vec<Vec<u8>>) -> (Vec<i32>, Vec<i32>) {
+        let mut controls = Controls::recorded();
+        controls.keyboard = Some(Default::default());
+        let controls = Mutex::new(controls);
+        let stop = AtomicBool::new(false);
+        let decoder = Decoder::new(KEY, 7);
+        let granted = || Permission::Granted;
+        read_touches(&mut Chunks(chunks), decoder, &controls, &stop, &view, &granted, &|_| {});
+        let mut controls = lock(&controls);
+        let presses = |events: Vec<(u16, u16, i32)>| {
+            events.into_iter().filter(|e| e.0 == 1).map(|e| e.2).collect::<Vec<_>>()
+        };
+        let keys = controls.keyboard.as_mut().unwrap().take();
+        (presses(keys), presses(controls.taken().1))
+    }
+
+    /// Shift on the device's keyboard and its left mouse button go down.
+    fn shift_and_button(signer: &mut Signer) -> Vec<Vec<u8>> {
+        vec![
+            signer.seal(&message(4, &[0, 42, 1])),
+            signer.seal(&message(6, &[0, 0, 0, 0, 1, 0, 0, 0, 0])),
+        ]
+    }
+
+    #[test]
+    fn a_cancel_of_the_fingers_leaves_keys_and_buttons() {
+        let mut signer = Signer::new(KEY, 7);
+        let mut chunks = shift_and_button(&mut signer);
+        chunks.push(signer.seal(&CANCEL));
+        assert_eq!(held_after(chunks), (vec![1], vec![1]));
+    }
+
+    #[test]
+    fn a_silent_connection_releases_the_mouse_button_but_no_key() {
+        let mut chunks = shift_and_button(&mut Signer::new(KEY, 7));
+        chunks.extend([vec![], vec![], vec![]]);
+        assert_eq!(held_after(chunks), (vec![1], vec![1, 0]));
     }
 
     #[test]

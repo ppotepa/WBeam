@@ -10,6 +10,7 @@ pictures a second, --series writes one line for each second.
 from __future__ import annotations
 
 import argparse
+import array
 import fcntl
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import json
 import socket
 import struct
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -134,6 +136,34 @@ class Seconds:
                 print(f"report: {problem}", file=sys.stderr)
 
 
+def loudest(packets: list[bytes]) -> int:
+    """The largest sample that these Opus packets decode to."""
+    if not packets:
+        return 0
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    Gst.init(None)
+    with tempfile.NamedTemporaryFile() as raw:
+        pipeline = Gst.parse_launch(
+            "appsrc name=in format=time caps=audio/x-opus,channel-mapping-family=0,channels=2,rate=48000 ! "
+            f"opusdec ! audio/x-raw,format=S16LE ! filesink location={raw.name}"
+        )
+        source = pipeline.get_by_name("in")
+        pipeline.set_state(Gst.State.PLAYING)
+        for number, packet in enumerate(packets):
+            buffer = Gst.Buffer.new_wrapped(packet)
+            buffer.pts, buffer.duration = number * 20 * Gst.MSECOND, 20 * Gst.MSECOND
+            source.emit("push-buffer", buffer)
+        source.emit("end-of-stream")
+        pipeline.get_bus().timed_pop_filtered(5 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+        pipeline.set_state(Gst.State.NULL)
+        samples = array.array("h", raw.read())
+    return max((abs(sample) for sample in samples), default=0)
+
+
 def play(arguments) -> dict:
     began = time.monotonic()
     result = {"frames": 0, "keyframes": 0, "bytes": 0, "audio": 0, "clipboard": None, "first_ms": None, "closed": None}
@@ -150,13 +180,15 @@ def play(arguments) -> dict:
                   offers=[name for bit, name in FLAGS.items() if link.flags & bit])
     link.send(AUTH, b"\x03")
     link.send(VIEW, struct.pack(">HH", link.width, link.height))
-    # Two taps when the test window is there. GNOME may use up the first one to learn of the touch screen.
+    # Taps when the test window is there. A GNOME without a mouse of its own, as
+    # in the test, loses the first two taps of a new window.
     steps = []
     if arguments.touch:
         x, y = arguments.touch
-        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, [])]
+        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, []), (8.0, [(0, x, y)]), (8.1, [])]
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
+    sound = []
     seconds = Seconds(link, arguments) if arguments.report or arguments.series else None
     next_shown = 0.0
     try:
@@ -168,6 +200,7 @@ def play(arguments) -> dict:
                     result["clipboard"] = payload[1:].decode()
                 elif payload[0] == 2:
                     result["audio"] += 1
+                    sound.append(payload[5:])
                 continue
             now = time.monotonic()
             if pictures_from is None:
@@ -192,6 +225,7 @@ def play(arguments) -> dict:
         pass
     except OSError as problem:
         result["closed"] = str(problem)
+    result["loudest"] = loudest(sound)
     return result
 
 

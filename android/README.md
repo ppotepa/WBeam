@@ -1,46 +1,39 @@
-# Android Client
+# Android app
 
-The `:app` Gradle module provides the Android receiver (`com.wbeam` by default),
-MediaCodec video decoding, connection diagnostics and client metrics. Session lifecycle and adaptation remain owned by the host daemon.
+The receiver of [WayBeam](../README.md): it shows the computer's picture, sends touch, pen,
+mouse, keys and text back, and exchanges clipboard, sound and files. One APK for Android 5 and
+newer (`minSdk 21`, `targetSdk 35`), Java, application id `com.wbeam`.
 
-## Build and Deploy
-
-Run from the repository root after [source setup](../docs/INSTALLER_WIZARD.md):
+## Build and test
 
 ```bash
-./waybeam android build
-./waybeam android deploy
-./waybeam version doctor
+./waybeam android build        # the APK
+./waybeam android deploy-all   # build, install and start on every connected device
+scripts/check.sh app           # unit tests, APK build and lint, as GitHub does
 ```
 
-For multiple devices, set `WBEAM_ANDROID_SERIAL=<serial>` before a command or use
-`./waybeam android deploy-all`. Accept USB debugging authorization on the device.
-Signed release builds have separate
-[signing requirements](../docs/ANDROID_RELEASE_SIGNING.md).
+See [build and start](../docs/DEVELOPMENT.md#build-and-start). App, panel and service must come
+from the same version. Tests run on the computer, without a device; a change of behaviour needs
+one that fails without it.
 
-## Compatibility and Transport
-
-[`app/build.gradle`](app/build.gradle) builds one APK with `minSdk=21` (Android 5)
-and `compileSdk=targetSdk=35`. The build scripts still pass `WBEAM_MIN_SDK`; it
-has no effect.
-
-H.264/H.265 availability depends on the device decoder; validate real devices with
-the [release checklist](../docs/release-checklist.md).
-
-The transport is TCP through **ADB reverse**. Both host listeners bind loopback by
-default, so a direct network address also requires the explicit
-[trusted-interface configuration](../docs/SECURITY_RELEASE.md).
-
-## Code Map
+## Code
 
 Under [`app/src/main/java/com/wbeam/`](app/src/main/java/com/wbeam/):
 
-| Package | Responsibility |
-|---|---|
-| `stream/` | WBTP parsing, H.264/H.265 MediaCodec decoding, reconnects |
-| `api/` | Host HTTP client and status polling |
-| `input/` | Signed messages to the computer (key proof, picture size, shown frames, touch), full-screen mode |
-| `telemetry/` | Client metrics for the computer |
-| `startup/`, `ui/` | Connection screen, bar over the picture, lifecycle and activity coordinators |
+| Package | What it does |
+| --- | --- |
+| `stream/` | Video connection: frames, decoder, reconnects, picture shape |
+| `input/` | Signed messages to the computer: touch, pen, mouse, keys, on-screen keyboard |
+| `sound/` | The computer's sound |
+| `share/` | Clipboard and "Send to computer" |
+| `usb/` | The cable without USB debugging: a tunnel that stands in for `adb reverse` |
+| `api/` | HTTP requests and status polling |
+| `startup/`, `ui/` | Screen without a picture, bar over the picture |
+| `telemetry/` | Numbers about playing, for the service |
 
-See [wire and telemetry contracts](../docs/telemetry_schema.md).
+`MainActivity` puts them together. What goes over the wire is described in
+[between the parts](../docs/DEVELOPMENT.md#between-the-parts). The app reaches the computer on
+`127.0.0.1`, through `adb reverse` or through the tunnel of `usb/`; touch, keys and clipboard are
+sent only that way.
+
+Texts are in `res/values` and `res/values-pl`; a test keeps the two together.

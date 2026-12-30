@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -35,6 +35,79 @@ pub(crate) struct DeviceBasic {
     apk_matches_daemon: bool,
     stream_port: u16,
     stream_state: String,
+    /// Set for a device on the cable without USB debugging: what the service
+    /// says about it.
+    usb_state: Option<String>,
+}
+
+/// A device without USB debugging is known to the service, not to adb. Its
+/// serial is its id there.
+pub(crate) fn is_cable(serial: &str) -> bool {
+    serial.starts_with("usb:")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct CableDevice {
+    id: String,
+    name: String,
+    state: String,
+    sdk: u32,
+    width: u32,
+    height: u32,
+    density: u32,
+}
+
+impl Default for CableDevice {
+    fn default() -> Self {
+        let (id, name, state) = Default::default();
+        Self { id, name, state, sdk: 0, width: 0, height: 0, density: 0 }
+    }
+}
+
+fn parse_cable_devices(body: &[u8]) -> Vec<CableDevice> {
+    #[derive(Deserialize)]
+    struct Listed {
+        devices: Vec<CableDevice>,
+    }
+    let devices = serde_json::from_slice::<Listed>(body).map(|list| list.devices).unwrap_or_default();
+    devices.into_iter().filter(|device| is_cable(&device.id)).collect()
+}
+
+fn cable_devices() -> Vec<CableDevice> {
+    let url = format!("http://127.0.0.1:{}/v1/usb-devices", crate::wbeam_control_port());
+    let output = crate::curl().args(["-fsS", "--max-time", "1", &url]).output();
+    output.map(|output| parse_cable_devices(&output.stdout)).unwrap_or_default()
+}
+
+/// Nothing to install or to read over this cable: the app says it all itself.
+fn cable_card(device: CableDevice, stream_port: u16, stream_state: String) -> DeviceBasic {
+    let resolution = if device.width > 0 {
+        format!("{}x{}", device.width, device.height)
+    } else {
+        "unknown".to_string()
+    };
+    DeviceBasic {
+        device_id: device.id.clone(),
+        serial: device.id,
+        model: device.name,
+        platform: "Android".to_string(),
+        os_version: String::new(),
+        device_class: classify_device(&resolution, Some(device.density).filter(|density| *density > 0)),
+        max_resolution: resolution.clone(),
+        resolution,
+        api_level: if device.sdk > 0 { device.sdk.to_string() } else { String::new() },
+        battery_percent: String::new(),
+        battery_level: None,
+        battery_charging: false,
+        apk_installed: true,
+        apk_version: String::new(),
+        apk_matches_host: true,
+        apk_matches_daemon: true,
+        stream_port,
+        stream_state,
+        usb_state: Some(device.state),
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -864,6 +937,10 @@ pub(crate) fn launch_app(
     key: Option<&str>,
     wake: bool,
 ) -> Result<String, String> {
+    // The service tells the app over the cable.
+    if is_cable(serial) {
+        return Ok(String::new());
+    }
     let command = launch_command(serial, stream_port, wake);
     match key {
         None => adb_cmd(&["-s", serial, "shell", &command]),
@@ -991,6 +1068,9 @@ fn set_up_tunnel(serial: &str, stream_port: u16) -> bool {
 /// So that the app, opened by itself on the device, finds this computer.
 #[tauri::command]
 pub(crate) async fn device_prepare_ports(serial: String, stream_port: u16) -> Result<(), String> {
+    if is_cable(&serial) {
+        return Ok(());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let port = port_for_start(&serial, resolve_stream_port_for_serial(&serial, stream_port));
         if set_up_tunnel(&serial, port) { Ok(()) } else { Err("@no-tunnel".to_string()) }
@@ -1000,6 +1080,10 @@ pub(crate) async fn device_prepare_ports(serial: String, stream_port: u16) -> Re
 }
 
 pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> Result<(), String> {
+    // Over this cable the service does it all when the stream starts.
+    if is_cable(serial) {
+        return Ok(());
+    }
     let control_port = crate::wbeam_control_port();
     crate::connect_log(
         serial,
@@ -1054,8 +1138,13 @@ pub(crate) fn adb_api_level(serial: &str) -> Option<u32> {
         .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
-/// Why touch must stay off on this connection. The key would be readable.
+/// Why touch and the clipboard must stay off on this connection: the key would
+/// be readable.
 pub(crate) fn touch_blocked(serial: &str) -> Option<&'static str> {
+    // The key goes to the app through the cable and nowhere else.
+    if is_cable(serial) {
+        return None;
+    }
     if adb_api_level(serial).unwrap_or(0) < 24 {
         return Some("other apps can read the start command before Android 7");
     }
@@ -1231,7 +1320,9 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
             };
         }
     };
-    let connected: HashSet<String> = serials.iter().cloned().collect();
+    let cable = if svc.active { cable_devices() } else { Vec::new() };
+    let connected: HashSet<String> =
+        serials.iter().cloned().chain(cable.iter().map(|device| device.id.clone())).collect();
     if remove_stale_port_map_entries(&mut port_map, &connected) {
         port_map_changed = true;
     }
@@ -1288,7 +1379,22 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
             apk_matches_daemon,
             stream_port,
             stream_state,
+            usb_state: None,
         });
+    }
+    for device in cable {
+        let (stream_port, stream_state, did_change) = resolve_device_stream(
+            &device.id,
+            devices.len(),
+            svc.active,
+            base_stream_port,
+            control_port,
+            &mut port_map,
+            &mut used_ports,
+            |by, port| daemon_status(by, Some(port)),
+        );
+        port_map_changed |= did_change;
+        devices.push(cable_card(device, stream_port, stream_state));
     }
 
     let response = DevicesBasicResponse {
@@ -1598,5 +1704,23 @@ esac
         stub_adb();
         assert_eq!(collect_device_snapshot("TESTPAD1-mute").model, "unknown");
         assert_eq!(calls("TESTPAD1-mute"), 1);
+    }
+}
+
+#[cfg(test)]
+mod cable_tests {
+    use super::{cable_card, parse_cable_devices};
+
+    #[test]
+    fn a_device_without_debugging_is_listed_as_the_service_knows_it() {
+        let body = br#"{"devices":[{"id":"usb:TESTPAD1","name":"Test Pad","state":"ready","sdk":34,
+            "width":1600,"height":2560,"density":240},{"id":"usb:1-2","name":"Phone","state":"available"}]}"#;
+        let cards: Vec<_> = parse_cable_devices(body).into_iter().map(|d| cable_card(d, 5002, "IDLE".into())).collect();
+        assert_eq!(cards[0].resolution, "1600x2560");
+        assert_eq!(cards[0].usb_state.as_deref(), Some("ready"));
+        // Nothing is installed or updated over this cable.
+        assert!(cards[0].apk_installed && cards[0].apk_matches_daemon);
+        assert_eq!((cards[1].resolution.as_str(), cards[1].usb_state.as_deref()), ("unknown", Some("available")));
+        assert!(parse_cable_devices(b"not json").is_empty());
     }
 }

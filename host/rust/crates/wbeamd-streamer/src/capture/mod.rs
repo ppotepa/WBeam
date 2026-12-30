@@ -12,7 +12,9 @@ use gstreamer as gst;
 use crate::cli::{CaptureBackend, ResolvedConfig, WaylandSourceType};
 use crate::gnome;
 
+pub(crate) use backend::kwin::available as kde_available;
 pub(crate) use backend::mutter::{Call, Remote};
+pub(crate) use backend::wayland::SIZE_FILTER as NEW_DISPLAY_SIZE;
 pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, PipeWireStream, Source};
 
 // ─── Structured machine-readable event protocol ──────────────────────────────
@@ -84,7 +86,8 @@ impl PreparedCapture {
     }
 }
 
-pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
+/// `monitor` is the screen to mirror on GNOME; the main one without it.
+pub async fn prepare_capture(cfg: &ResolvedConfig, monitor: Option<&str>) -> Result<PreparedCapture> {
     match cfg.capture_backend {
         CaptureBackend::Gnome => new_gnome_display().await,
         CaptureBackend::WaylandPortal => {
@@ -92,7 +95,7 @@ pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
             if cfg.wayland_source_type == WaylandSourceType::Monitor
                 && backend::mutter::available().await
             {
-                return gnome_main_screen().await;
+                return mirrored_gnome_screen(monitor).await;
             }
             let source_type = match cfg.wayland_source_type {
                 WaylandSourceType::Monitor => "monitor",
@@ -123,8 +126,8 @@ async fn new_gnome_display() -> Result<PreparedCapture> {
     gnome_stream(backend::mutter::Record::NewDisplay, GnomeView::NewDisplay { before, lock }).await
 }
 
-async fn gnome_main_screen() -> Result<PreparedCapture> {
-    let monitor = gnome::main_monitor().await?;
+async fn mirrored_gnome_screen(connector: Option<&str>) -> Result<PreparedCapture> {
+    let monitor = gnome::mirrored_monitor(connector).await?;
     let connector = monitor.connector().context("GNOME names no screen")?.to_string();
     gnome_stream(backend::mutter::Record::Monitor(connector), GnomeView::Mirror(monitor)).await
 }

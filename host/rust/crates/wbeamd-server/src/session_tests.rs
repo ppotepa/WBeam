@@ -83,6 +83,7 @@ pub(crate) fn new_state() -> AppState {
             token: "a".repeat(32),
             runtime_dir: stub_dir().clone(),
         }),
+        usb: usb::new(),
     }
 }
 
@@ -870,4 +871,20 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
         assert!(Instant::now() < deadline, "{:?}", names());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test]
+async fn a_device_without_debugging_has_its_session_until_the_stream_stops() {
+    let state = new_state();
+    let serial = "usb:TESTPAD1";
+    let file = stub_dir().join("wbeam-session-7310");
+    std::fs::write(file, format!("key={}\ntouch=1\n", "0".repeat(32))).unwrap();
+    let (status, _) = start(&state, session(serial, 7310), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    wait_for(&state, serial, "STREAMING").await;
+    usb::sweep(&state).await;
+    assert_eq!(state.usb.sessions(), [serial]);
+    stop(&state, session(serial, 7310)).await;
+    usb::sweep(&state).await;
+    assert!(state.usb.sessions().is_empty());
 }

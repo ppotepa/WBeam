@@ -1,10 +1,12 @@
 package com.wbeam.stream;
 
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
 import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.AuxSink;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
 import com.wbeam.input.MessageSender;
@@ -18,7 +20,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Connects to the host's WBTP stream on port 5000, decodes H.264 or H.265 via
+ * Connects to the host's WBTP stream on the session's port, decodes H.264 or H.265 via
  * MediaCodec, and renders to a Surface. Automatically reconnects on disconnection.
  * See {@link WbtpProtocol}.
  */
@@ -47,6 +49,8 @@ public final class H264TcpPlayer {
     private static final int  HELLO_CODEC_HEVC        = 0x01;
     private static final int  HELLO_INPUT             = 0x04;
     private static final int  HELLO_AUTH              = 0x08;
+    private static final int  HELLO_AUDIO             = 0x40;
+    private static final int  HELLO_CLIPBOARD         = 0x80;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
 
@@ -57,7 +61,7 @@ public final class H264TcpPlayer {
     private static final int  NO_PRESENT_MIN_IN_FRAMES_FLUSH      = 12;
 
     // ── Instance fields ───────────────────────────────────────────────────────
-    private final int            port = HostApiClient.getSessionIdentity().streamSocketPort(isLoopback(HOST));
+    private final int            port = HostApiClient.getSessionIdentity().getStreamPort();
     private final Surface        surface;
     private final StatusListener statusListener;
 
@@ -67,11 +71,13 @@ public final class H264TcpPlayer {
     /** Set after the decoder failed, in case the low latency request was the reason. */
     private boolean plainDecoder;
     private final DecoderFailures decoderFailures = new DecoderFailures();
+    private final QuickReconnect quickReconnect = new QuickReconnect();
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
     private volatile MessageSender sender;
-    private volatile boolean touchAllowed;
+    private volatile boolean inputAllowed;
+    private volatile boolean clipboardShared;
     /** The size of the picture area, guarded by this. */
     private int              viewWidth;
     private int              viewHeight;
@@ -186,11 +192,31 @@ public final class H264TcpPlayer {
                 video.width, video.height, video.fps));
         statusListener.onVideoSize(video.width, video.height);
         startMessages(hello.flags, hello.sessionId);
+        // Not over the network, where nothing protects the connection.
+        boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0 && isLoopback(HOST);
+        clipboardShared = clipboard;
+        boolean audio = (hello.flags & HELLO_AUDIO) != 0;
+        AuxSink aux = new AuxSink() {
+            @Override
+            public void onAudio(long timeMs, byte[] opusPacket) {
+                if (audio) {
+                    statusListener.onAudio(timeMs, opusPacket);
+                }
+            }
+
+            @Override
+            public void onClipboard(String text) {
+                if (clipboard) {
+                    statusListener.onClipboard(text);
+                }
+            }
+        };
 
         FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
                 surface,
                 statusListener,
+                aux,
                 new PlayerRuntimeState(),
                 video,
                 new NoPresentWatchdog(
@@ -311,6 +337,11 @@ public final class H264TcpPlayer {
         public void onUnsupportedCodec() {
             unsupportedCodec = true;
         }
+
+        @Override
+        public boolean reconnectAtOnce(Exception end) {
+            return isExpectedStreamClose(end) && quickReconnect.take(SystemClock.elapsedRealtime());
+        }
     }
 
     /** Without a computer that asks for the key, nothing is sent. */
@@ -334,8 +365,8 @@ public final class H264TcpPlayer {
             sender = next;
             next.view(viewWidth, viewHeight);
         }
-        // Touches not over the network, where nothing protects the connection.
-        touchAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
+        // No input over the network, where nothing protects the connection.
+        inputAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
         next.start();
     }
 
@@ -343,20 +374,27 @@ public final class H264TcpPlayer {
     synchronized void setViewSize(int width, int height) {
         viewWidth = width;
         viewHeight = height;
+        quickReconnect.onView(width, height, SystemClock.elapsedRealtime());
         if (sender != null) {
             sender.view(width, height);
         }
     }
 
-    /** Takes the touches on the picture; null when they do not go to the computer. */
-    public MessageSender touchSender() {
-        return touchAllowed ? sender : null;
+    /** Takes what is done on the picture; null when it does not go to the computer. */
+    public MessageSender inputSender() {
+        return inputAllowed ? sender : null;
+    }
+
+    /** Takes this device's clipboard; null when the computer does not share it. */
+    public MessageSender clipboardSender() {
+        return clipboardShared ? sender : null;
     }
 
     private void closeSocket() {
         MessageSender old = sender;
         sender = null;
-        touchAllowed = false;
+        inputAllowed = false;
+        clipboardShared = false;
         if (old != null) {
             old.close();
         }

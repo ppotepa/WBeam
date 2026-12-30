@@ -1,6 +1,7 @@
 import { Show, createSignal, onMount, type JSX } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
-import type { HostProbeBrief } from "../types";
+import type { HostProbeBrief, NewRelease } from "../types";
+import { ownBackend } from "../managers/backendPolicy";
 import type { createEvdiSetup } from "../managers/evdiSetup";
 import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
@@ -152,8 +153,9 @@ function BackgroundSection(props: { readonly background: Background }) {
 
 export type Releases = {
   readonly on: boolean;
-  // The version of a newer release, or nothing.
-  readonly newer: string;
+  // A newer release, if there is one.
+  readonly newer: NewRelease | null;
+  readonly open: () => void;
   readonly tell: (on: boolean) => void;
 };
 
@@ -166,7 +168,18 @@ function ReleaseSection(props: { readonly releases: Releases }) {
         <span><strong>{t("release.tell")}</strong><small>{t("release.tellWhat")}</small></span>
       </label>
       <Show when={props.releases.newer}>
-        <p class="notice path" role="status">{t("release.newer", { version: props.releases.newer })}</p>
+        {(newer) => (
+          <div class="notice" role="status">
+            <p>{t("release.newer", { version: newer().version })}</p>
+            <Show when={newer().fromPackages} fallback={(
+              <div class="row">
+                <button class="btn" type="button" onClick={() => props.releases.open()}>{t("release.open")}</button>
+              </div>
+            )}>
+              <p>{t("release.withSystem")}</p>
+            </Show>
+          </div>
+        )}
       </Show>
     </section>
   );
@@ -205,8 +218,10 @@ function ReportSection(props: { readonly onReport: () => Promise<string> }) {
 
 function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
-  // GNOME's own display takes touches without any permission.
-  readonly gnome: boolean;
+  // The desktop has its own display, which takes touches without any permission.
+  readonly own: boolean;
+  // A display driver is there, which needs the permission for touch.
+  readonly driver: boolean;
   readonly keyboard: ScreenKeyboard;
   readonly onAllow: () => Promise<void>;
 }) {
@@ -227,22 +242,24 @@ function TouchSection(props: {
     <section class="setting">
       <h3>{t("touch.title")}</h3>
       <p class="hint">{t("touch.what")}</p>
-      <Show when={props.state === "ready" || props.gnome}>
-        <p class="notice ok" role="status">{t(props.state === "ready" ? "driver.ready" : "touch.readyExtended")}</p>
-        <KeyboardChoice keyboard={props.keyboard} />
+      <Show when={props.state === "ready" || props.own}>
+        <p class="notice ok" role="status">{t("driver.ready")}</p>
+        {/* It is a setting of GNOME. */}
+        <Show when={props.state !== "unsupported"}><KeyboardChoice keyboard={props.keyboard} /></Show>
       </Show>
-      <Show when={props.state === "unsupported"}>
+      <Show when={props.state === "unsupported" && !props.own}>
         <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
+      {/* The desktop's own display takes touches without it; the pen and the driver don't. */}
       <Show when={props.state === "setup"}>
-        <Show when={props.gnome}><p class="hint">{t("touch.mirrorNeedsPermission")}</p></Show>
+        <p class="hint">{t(!props.own ? "touch.pen" : props.driver ? "touch.penAndDriver" : "touch.penOwn")}</p>
         <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
         <div class="row">
-          <button class="btn primary" disabled={busy()} onClick={() => void allow()}>
+          <button class="btn" classList={{ primary: !props.own }} disabled={busy()} onClick={() => void allow()}>
             <Show when={busy()}><Loader2 size={16} class="spinning" /></Show>
-            {t("touch.allow")}
+            {t(props.own ? "touch.allowPen" : "touch.allow")}
           </button>
         </div>
       </Show>
@@ -261,7 +278,6 @@ export function SettingsDialog(props: {
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
-  readonly updatedAt: string;
   readonly error: string;
   readonly keyboard: ScreenKeyboard;
   readonly onAllowTouch: () => Promise<void>;
@@ -282,7 +298,8 @@ export function SettingsDialog(props: {
           <Show when={props.driver}><EvdiSection setup={props.setup} streamsActive={props.streamsActive} /></Show>
           <Show when={props.probe.reachable}>
             <TouchSection
-              state={props.probe.touch} gnome={props.probe.availableBackends.includes("gnome")}
+              state={props.probe.touch} own={ownBackend(props.probe) !== null}
+              driver={props.probe.availableBackends.includes("evdi")}
               keyboard={props.keyboard} onAllow={props.onAllowTouch}
             />
           </Show>
@@ -311,7 +328,6 @@ export function SettingsDialog(props: {
               <dt>{t("settings.capture")}</dt><dd>{props.probe.reachable ? methods() : t("settings.serviceOff")}</dd>
               <dt>{t("settings.appVersion")}</dt><dd>{props.panelVersion || t("settings.unknown")}</dd>
               <dt>{t("settings.serviceVersion")}</dt><dd>{props.serviceVersion || t("settings.unknown")}</dd>
-              <dt>{t("settings.lastChange")}</dt><dd>{props.updatedAt}</dd>
             </dl>
           </section>
         </div>

@@ -20,7 +20,11 @@ export function UnreadyDevices(props: { readonly devices: readonly UnreadyDevice
 }
 
 // The screen a new user sees first: what to do on the device, step by step.
-export function ConnectGuide(props: { readonly onWireless: () => void; readonly waiting: boolean }) {
+export function ConnectGuide(props: {
+  readonly onWireless: () => void;
+  readonly onReleases: () => void;
+  readonly waiting: boolean;
+}) {
   return (
     <section class="guide" aria-labelledby="guide-title">
       <h2 id="guide-title">{t("guide.title")}</h2>
@@ -34,6 +38,15 @@ export function ConnectGuide(props: { readonly onWireless: () => void; readonly 
           <li>{t("guide.usb2")}</li>
           <li>{t("guide.usb3")}</li>
         </ol>
+      </details>
+      <details class="guide-method" name="connect-method">
+        <summary data-show={t("guide.show")} data-hide={t("guide.hide")}><Cable size={18} /> {t("guide.cable")}</summary>
+        <ol>
+          <li>{t("guide.cable1")}</li>
+          <li>{t("guide.cable2")}</li>
+          <li>{t("guide.cable3")}</li>
+        </ol>
+        <button class="btn" onClick={() => props.onReleases()}>{t("guide.releases")}</button>
       </details>
       <details class="guide-method" name="connect-method">
         <summary data-show={t("guide.show")} data-hide={t("guide.hide")}><Wifi size={18} /> {t("guide.wifi")}</summary>

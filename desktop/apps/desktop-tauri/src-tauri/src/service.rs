@@ -1,10 +1,10 @@
 use serde::Serialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) const SERVICE_NAME: &str = "wbeam-daemon";
 
@@ -228,7 +228,7 @@ pub(crate) fn systemctl_user(args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user").args(args);
     apply_systemctl_user_env(&mut cmd);
-    let output = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(8), "systemctl")?;
+    let output = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(20), "systemctl")?;
 
     if output.status.success() {
         return Ok(());
@@ -335,6 +335,81 @@ fn unit_quoted(text: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// KWin lets only a program add a display and give input that an installed
+/// desktop file names. A package brings that file, a source checkout needs one.
+const STREAMER_ENTRY: &str = "applications/waybeam-streamer.desktop";
+
+fn streamer_entry_file() -> Option<PathBuf> {
+    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute());
+    let data = absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/share")))?;
+    Some(data.join(STREAMER_ENTRY))
+}
+
+/// The streamer that the service runs, chosen as the service chooses it.
+fn named_streamer(unit: &str) -> Option<String> {
+    preserved_service_environment(unit)
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("Environment=")?.trim_matches('"').strip_prefix("WBEAM_RUST_STREAMER_BIN=")
+        })
+        .last()
+        .map(str::to_string)
+        .or_else(|| crate::wbeam_config_value("WBEAM_RUST_STREAMER_BIN"))
+}
+
+fn streamer_entry(program: &Path) -> String {
+    // KWin compares the first word of Exec with the program, so quotes are only
+    // there where the path can't be written without them.
+    let text = program.to_string_lossy();
+    let plain = !text.chars().any(|c| c.is_whitespace() || "\"'\\<>~|&;$*?#()`%".contains(c));
+    let exec = if plain { text.into_owned() } else { crate::background::quoted(program) };
+    format!(
+        "[Desktop Entry]\nType=Application\nName=WayBeam streamer\nExec={exec}\nNoDisplay=true\n\
+         X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input\n"
+    )
+}
+
+fn write_streamer_entry(file: &Path, root: &Path, named: Option<&str>) -> std::io::Result<()> {
+    if root == Path::new(crate::PACKAGED_ROOT) {
+        // One left from a source checkout would hide the package's own.
+        return remove_if_there(file);
+    }
+    let program = named.map(PathBuf::from).unwrap_or_else(|| {
+        let installed = root.join("bin/wbeamd-streamer");
+        if installed.exists() { installed } else { root.join("host/rust/target/release/wbeamd-streamer") }
+    });
+    // Not built yet: the next start of the service comes here again.
+    let Ok(program) = fs::canonicalize(program) else {
+        return Ok(());
+    };
+    let entry = streamer_entry(&program);
+    if fs::read_to_string(file).is_ok_and(|found| found == entry) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(file, entry)
+}
+
+fn remove_if_there(file: &Path) -> std::io::Result<()> {
+    match fs::remove_file(file) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Only KDE needs the file, so a failure never stops the set-up or the start.
+pub(crate) fn ensure_streamer_entry() {
+    let Some(file) = streamer_entry_file() else {
+        return;
+    };
+    let unit = fs::read_to_string(unit_file_path()).unwrap_or_default();
+    if let Err(err) = write_streamer_entry(&file, &crate::repo_root(), named_streamer(&unit).as_deref()) {
+        crate::ui_service_log("streamer_entry", "error", &err.to_string());
+    }
+}
+
 pub(crate) fn service_unit_content(previous_unit: &str) -> String {
     let root_path = crate::repo_root();
     let daemon_bin = crate::wbeam_config_value("WBEAM_DAEMON_BIN");
@@ -349,7 +424,9 @@ pub(crate) fn service_unit_content(previous_unit: &str) -> String {
 
 #[cfg(test)]
 mod service_unit_migration_tests {
-    use super::{preserved_service_environment, render_unit};
+    use super::{named_streamer, preserved_service_environment, render_unit, write_streamer_entry};
+    use std::fs;
+    use std::path::Path;
 
     fn has_line(unit: &str, line: &str) -> bool {
         unit.lines().any(|found| found == line)
@@ -413,6 +490,45 @@ Environment=WBEAM_RUST_STREAMER_BIN=/elsewhere
     }
 
     #[test]
+    fn a_checkout_names_its_streamer_for_kwin_and_follows_when_it_moves() {
+        let dir = std::env::temp_dir().join(format!("wbeam-streamer-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let built = |root: &str| {
+            let program = dir.join(root).join("host/rust/target/release/wbeamd-streamer");
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(&program, "").unwrap();
+            fs::canonicalize(&program).unwrap()
+        };
+        let file = dir.join("data/applications/waybeam-streamer.desktop");
+
+        // Nothing is named before the streamer is built.
+        write_streamer_entry(&file, &dir.join("empty"), None).unwrap();
+        assert!(!file.exists());
+
+        let first = built("one");
+        write_streamer_entry(&file, &dir.join("one"), None).unwrap();
+        let entry = fs::read_to_string(&file).unwrap();
+        assert!(entry.contains(&format!("\nExec={}\n", first.display())), "{entry}");
+        assert!(entry.contains("\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input\n"));
+
+        built("two words");
+        write_streamer_entry(&file, &dir.join("two words"), None).unwrap();
+        let entry = fs::read_to_string(&file).unwrap();
+        assert!(entry.contains("two words/host/rust/target/release/wbeamd-streamer\"\n"), "{entry}");
+
+        // A package brings its own; the checkout's must not stay in front of it.
+        write_streamer_entry(&file, Path::new(crate::PACKAGED_ROOT), None).unwrap();
+        assert!(!file.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_streamer_named_in_the_unit_is_the_one_kwin_is_told_about() {
+        let unit = "[Service]\nEnvironment=\"WBEAM_RUST_STREAMER_BIN=/opt/my streamer\"\n";
+        assert_eq!(named_streamer(unit).as_deref(), Some("/opt/my streamer"));
+    }
+
+    #[test]
     fn a_backend_that_every_installation_got_is_dropped() {
         for old in ["WBEAM_CAPTURE_BACKEND=wayland_portal", "\"WBEAM_CAPTURE_BACKEND=wayland_portal\""] {
             assert_eq!(preserved_service_environment(&format!("[Service]\nEnvironment={old}\n")), "");
@@ -450,10 +566,52 @@ fn service_install_blocking() -> Result<ServiceStatus, String> {
     };
     fs::write(&unit_path, service_unit_content(&previous))
         .map_err(|e| format!("@service-files|{e}"))?;
+    ensure_streamer_entry();
 
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", SERVICE_NAME])?;
     Ok(service_status_blocking())
+}
+
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Puts this version's service in the place of the one that runs. systemd does it
+/// as one job, so a slow computer can't leave the old one stopped and the new one
+/// not started, whatever becomes of this program.
+#[tauri::command]
+pub(crate) async fn service_update() -> Result<ServiceStatus, String> {
+    let guard = ServiceActionGuard::acquire()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        service_update_blocking()
+    })
+    .await
+    .map_err(|e| format!("service_update worker failed: {e}"))?
+}
+
+fn service_update_blocking() -> Result<ServiceStatus, String> {
+    crate::ui_service_log("service_update", "begin", "");
+    service_install_blocking()?;
+    let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
+    let before = systemctl_show_prop("InvocationID");
+    systemctl_user(&["restart", "--no-block", SERVICE_NAME])?;
+    let deadline = Instant::now() + UPDATE_TIMEOUT;
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(250));
+        let run = systemctl_show_prop("InvocationID");
+        if run.is_some() && run != before {
+            match systemctl_state("is-active").as_deref() {
+                Some("active") => {
+                    crate::ui_service_log("service_update", "ok", "");
+                    return Ok(service_status_blocking());
+                }
+                Some("failed") => break,
+                _ => {}
+            }
+        }
+    }
+    crate::ui_service_log("service_update", "error", "the new service did not start in time");
+    Err("@service-unreachable".to_string())
 }
 
 #[tauri::command]
@@ -474,6 +632,9 @@ fn service_uninstall_blocking() -> Result<ServiceStatus, String> {
     let unit_path = unit_file_path();
     if unit_path.exists() {
         fs::remove_file(&unit_path).map_err(|e| format!("@service-files|{e}"))?;
+    }
+    if let Some(file) = streamer_entry_file() {
+        remove_if_there(&file).map_err(|e| format!("@service-files|{e}"))?;
     }
     systemctl_user(&["daemon-reload"])?;
     Ok(service_status_blocking())
@@ -505,6 +666,7 @@ fn service_start_blocking() -> Result<ServiceStatus, String> {
         fs::write(&unit_path, expected).map_err(|e| format!("@service-files|{e}"))?;
         systemctl_user(&["daemon-reload"])?;
     }
+    ensure_streamer_entry();
     // Do not search for or kill a same-named process to free its port/lock.
     // Let systemd and the daemon's own bind/lock validation report conflicts.
     let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);

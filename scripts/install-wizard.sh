@@ -215,6 +215,7 @@ print_plan() {
         fedora|debian|ubuntu) echo "  - packages from ${DISTRO_ID}, with sudo" ;;
         *) echo "  - packages: not known for '$DISTRO_ID', the installer will stop" ;;
       esac
+      echo "  - a udev rule for a cable without USB debugging, with sudo"
       if [[ "$BACKEND" == evdi ]]; then
         echo "  - the EVDI display driver, a kernel module; it can need a restart and a Secure Boot key"
       fi
@@ -290,7 +291,7 @@ install_system_deps() {
         build-essential pkg-config libssl-dev libdbus-1-dev \
         libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
         gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-        gstreamer1.0-pipewire pkexec
+        gstreamer1.0-pipewire pipewire-bin pkexec
       if [[ "$BACKEND" == "evdi" ]]; then
         run_cmd "${apt_cmd[@]}" install -y --no-install-recommends \
           dkms "linux-headers-$(uname -r)" evdi-dkms "$evdi_library"
@@ -302,6 +303,17 @@ install_system_deps() {
       return 1
       ;;
   esac
+}
+
+# Without USB debugging the app is reached over the cable itself, which needs a
+# udev rule. It works without this for everything else.
+allow_cable_without_debugging() {
+  [[ "$SKIP_SYSTEM_DEPS" -eq 0 && "$DEVICE_ONLY" -eq 0 ]] || return 0
+  local rule=/etc/udev/rules.d/70-wbeam-cable.rules
+  if ! with_sudo install -D -m 0644 "$ROOT_DIR/config/70-wbeam-cable.rules" "$rule" ||
+    ! with_sudo udevadm control --reload-rules; then
+    warn "A cable without USB debugging will not work until $rule is there."
+  fi
 }
 
 build_host() {
@@ -656,6 +668,7 @@ main() {
   confirm_plan
 
   install_system_deps
+  allow_cable_without_debugging
   build_host
   install_service
   install_menu_entry

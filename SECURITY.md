@@ -11,7 +11,8 @@ Please report a vulnerability privately: on GitHub open the **Security** tab of 
   other apps on the device are refused.
 - Each picture has its own key. The panel gives it to the WayBeam app when it starts the picture, and the service
   sends no picture and accepts no touch or key press without it.
-- Touch, keys and the clipboard are off until you allow them for a device.
+- Sound, the clipboard and files from the device are off until you switch them on for a device. Touch and keys are on
+  while a picture runs; you can switch them off for each device.
 - Nothing is sent to anybody. The check for new versions is off until you switch it on; it then asks GitHub for the
   list of releases.
 

@@ -7,6 +7,7 @@ import android.util.Log;
 import android.view.Surface;
 
 import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.AuxSink;
 import com.wbeam.api.StatusListener;
 
 import java.io.IOException;
@@ -62,6 +63,8 @@ final class FramedVideoDecodeLoop {
     private final String tag;
     private final Surface surface;
     private final StatusListener statusListener;
+    /** Takes what comes next to the picture. */
+    private final AuxSink aux;
     private final RuntimeState runtimeState;
     private final Video video;
     private final long frameUs;
@@ -85,6 +88,7 @@ final class FramedVideoDecodeLoop {
             String tag,
             Surface surface,
             StatusListener statusListener,
+            AuxSink aux,
             RuntimeState runtimeState,
             Video video,
             NoPresentWatchdog watchdog,
@@ -94,6 +98,7 @@ final class FramedVideoDecodeLoop {
         this.tag = tag;
         this.surface = surface;
         this.statusListener = statusListener;
+        this.aux = aux;
         this.runtimeState = runtimeState;
         this.video = video;
         this.frameUs = 1_000_000L / video.fps;
@@ -208,7 +213,7 @@ final class FramedVideoDecodeLoop {
             WbtpPayloadBuffer.validatePayloadLength(payloadLen, PAYLOAD_HARD_CAP);
             if (frameHeader.aux) {
                 // No picture: it has no number and counts as nothing.
-                WbtpProtocol.readAux(input, payloadLen, statusListener);
+                WbtpProtocol.readAux(input, payloadLen, aux);
                 continue;
             }
             maxPayloadSeen = Math.max(maxPayloadSeen, payloadLen);

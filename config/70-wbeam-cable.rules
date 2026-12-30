@@ -1,0 +1,4 @@
+# Managed by WayBeam: the user at this computer may use an Android device that
+# is on a cable without USB debugging (Android Open Accessory). Devices that
+# offer their files (MTP, PTP) are already allowed by systemd and libmtp.
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", TAG+="uaccess"

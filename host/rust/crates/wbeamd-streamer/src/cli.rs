@@ -32,11 +32,17 @@ pub enum WaylandSourceType {
     about = "Host screencast (Wayland Portal/EVDI) -> WBTP framed sender"
 )]
 pub struct Args {
+    /// Print whether KDE lets this program add a display (kde=yes or kde=no).
+    #[arg(long)]
+    pub probe_kde: bool,
     /// The video is served on this port of 127.0.0.1.
     #[arg(long, default_value_t = 5000)]
     pub port: u16,
     #[arg(long)]
     pub size: Option<String>,
+    /// What the desktop calls the device, as in its sound settings.
+    #[arg(long)]
+    pub device_name: Option<String>,
     /// Pixels per inch of the picture on the device's screen.
     #[arg(long, value_parser = clap::value_parser!(u32).range(30..=2_000))]
     pub dpi: Option<u32>,
@@ -66,6 +72,10 @@ pub struct Args {
     pub restore_token_file: Option<String>,
     #[arg(long, default_value_t = 2)]
     pub portal_persist_mode: u32,
+    /// The screen to mirror on GNOME, such as DP-1; without it the main one.
+    #[arg(long)]
+    pub monitor: Option<String>,
+
     #[arg(long, value_enum, default_value_t = WaylandSourceType::Monitor)]
     pub wayland_source_type: WaylandSourceType,
 }

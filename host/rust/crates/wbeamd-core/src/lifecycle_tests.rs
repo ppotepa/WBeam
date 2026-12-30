@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use super::host_probe::{
     DefaultHostBackendResolver, DesktopFlavor, HostFacts, HostOs, HostProbe, KnownHost, SessionKind,
 };
+use super::infra::cable;
 use super::*;
 
 const STARTED: &str = r#"echo 'WBEAM_EVENT:{"event":"streaming_started"}'"#;
@@ -1291,4 +1292,26 @@ async fn a_start_asks_the_device_under_the_name_it_has_now() {
     session.wait(1, STATE_STREAMING).await;
     assert_eq!(session.launched_sizes(), ["1440x900"]);
     session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_without_debugging_is_known_from_its_app_and_missed_like_any() {
+    let serial = "usb:TESTPAD-cable";
+    let screen = adb::DeviceScreen { size: "1600x2560".to_string(), dpi: Some(320) };
+    cable::set(serial, Some(cable::CableDevice { screen, h264: None, h265: None }));
+    let session = Session::build("cable", Some(serial), &format!("{STARTED}\n{STREAMS}"));
+    session.start_virtual(ConfigPatch::default()).await;
+    session.wait(1, STATE_STREAMING).await;
+    assert_eq!(session.launched_sizes(), ["2560x1600"]);
+    let asked = std::fs::read_to_string(test_dir().join("reverses")).unwrap_or_default();
+    assert!(!asked.contains(serial), "{asked}");
+
+    let far = Instant::now() + Duration::from_secs(1000);
+    session.check_at(far, 0).await;
+    session.check_at(far, 20).await;
+    assert!(!session.core.is_closed());
+    cable::set(serial, None);
+    session.check_at(far, 23).await;
+    session.check_at(far, 39).await;
+    assert!(session.core.is_closed());
 }

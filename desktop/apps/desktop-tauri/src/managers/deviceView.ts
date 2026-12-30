@@ -3,10 +3,12 @@ import type { DeviceBasic, SessionUse, StreamStats } from "../types";
 import type { SupportedCaptureBackend } from "./backendPolicy";
 import { plainError } from "./uiText";
 
-export type DeviceActionKind = "connect" | "disconnect" | "install";
+export type DeviceActionKind = "connect" | "disconnect" | "install" | "usb";
 
 export type DeviceStage =
   | "waiting-service"
+  | "cable-connect"
+  | "cable-wait"
   | "needs-app"
   | "needs-update"
   | "no-capture"
@@ -61,7 +63,10 @@ function view(stage: DeviceStage, tone: DeviceView["tone"], title: Key, detail =
   return { stage, tone, title: t(title), detail };
 }
 
-function liveView(stats: StreamStats | null | undefined, use: SessionUse | null | undefined): DeviceView {
+function liveView(
+  stats: StreamStats | null | undefined, use: SessionUse | null | undefined,
+  backend: SupportedCaptureBackend | null | undefined,
+): DeviceView {
   if (!stats || (stats.uptimeSec < FIRST_PICTURE_GRACE_SEC && !stats.clientReporting)) {
     return view("live", "ok", "state.connected", t("state.firstPicture"));
   }
@@ -70,7 +75,10 @@ function liveView(stats: StreamStats | null | undefined, use: SessionUse | null 
     return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
   }
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
-  return { stage: "live", tone: "ok", title: liveTitle(use), detail: formatStreamStats(stats) };
+  // Only GNOME's own added display takes the device's new shape when it turns.
+  const turns = use === "extend" && backend === "gnome" ? t("state.turns") : "";
+  const detail = [formatStreamStats(stats), turns].filter(Boolean).join(". ");
+  return { stage: "live", tone: "ok", title: liveTitle(use), detail };
 }
 
 export function formatStreamStats(stats: StreamStats): string {
@@ -87,6 +95,19 @@ export function formatStreamStats(stats: StreamStats): string {
   return parts.join(", ");
 }
 
+// Without USB debugging the cable is switched over first. Then the card is like any other.
+function cableView(state: DeviceBasic["usbState"]): DeviceView | null {
+  if (state === "available") {
+    return view("cable-connect", "neutral", "state.cableAvailable", t("state.cableAvailableDetail"));
+  }
+  if (state === "asking") return view("cable-wait", "busy", "state.cableAsking", t("state.cableAskingDetail"));
+  if (state === "no-app") return view("cable-wait", "warn", "state.cableNoApp", t("state.cableNoAppDetail"));
+  if (state === "no-permission") {
+    return view("cable-wait", "warn", "state.cableNoPermission", t("state.cableNoPermissionDetail"));
+  }
+  return null;
+}
+
 // One place decides what a device card says. The card renders exactly one
 // main action for each stage.
 export function describeDevice(input: DeviceViewInput): DeviceView {
@@ -97,12 +118,13 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
     return view("working", "busy", "state.starting", detail);
   }
   if (pending === "disconnect") return view("working", "busy", "state.stopping");
+  if (pending === "usb") return view("working", "busy", "state.switching", t("state.cableAskingDetail"));
 
   if (!input.serviceActive) return view("waiting-service", "neutral", "state.waitService", t("state.waitServiceDetail"));
 
   switch (device.streamState) {
     case "STREAMING":
-      return liveView(input.stats, input.use);
+      return liveView(input.stats, input.use, input.startingBackend);
     case "STARTING":
     case "CONNECTING":
       if (input.slowStart && input.startingBackend !== "wayland_portal") {
@@ -118,11 +140,13 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
       break;
   }
 
-  if (!device.apkInstalled) return view("needs-app", "warn", "state.needsApp", t("state.needsAppDetail"));
+  const cable = cableView(device.usbState);
+  if (cable) return cable;
+  // Both starts put the app in order first, so neither is a fault.
+  if (!device.apkInstalled) return view("needs-app", "neutral", "state.needsApp", t("state.needsAppDetail"));
   if (!input.daemonVersion) return view("waiting-service", "neutral", "state.serviceSilent", t("state.serviceSilentDetail"));
   if (!device.apkMatchesDaemon) {
-    return view("needs-update", "warn", "state.needsUpdate",
-      t("state.versions", { device: device.apkVersion || t("state.unknownVersion"), computer: input.daemonVersion }));
+    return view("needs-update", "neutral", "state.needsUpdate", t("state.needsUpdateDetail"));
   }
   if (!input.backend) return view("no-capture", "warn", "state.noCapture", t("state.noCaptureDetail"));
   const failure = plainError(input.stats?.lastError ?? "");
@@ -149,6 +173,7 @@ export function connectBlockReason(input: ConnectBlockInput): string {
   if (busyActions.some((entry) => entry.startsWith(`${device.serial}:`))) return t("block.busy");
   if (!input.serviceActive) return t("block.serviceOff");
   if (!input.daemonVersion) return t("block.serviceSilent");
+  if (device.usbState && device.usbState !== "ready") return t("block.cableNotReady");
   if (!device.apkInstalled) return t("block.noApp");
   if (!device.apkMatchesDaemon) return t("block.oldApp");
   if (isSessionActive(device.streamState)) return t("block.inUse");
@@ -161,7 +186,8 @@ export function connectBlockReason(input: ConnectBlockInput): string {
 }
 
 export function isWirelessSerial(serial: string): boolean {
-  return /:\d+$/.test(serial) || serial.includes("._adb-tls-connect.");
+  // "usb:..." names a cable without USB debugging, also when it ends in digits.
+  return !serial.startsWith("usb:") && (/:\d+$/.test(serial) || serial.includes("._adb-tls-connect."));
 }
 
 export function unreadyDeviceHint(state: string): string {

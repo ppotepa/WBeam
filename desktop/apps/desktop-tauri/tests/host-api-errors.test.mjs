@@ -90,8 +90,8 @@ test("connecting a device waits 45 seconds before giving up", async (t) => {
   await givesUpAt(t, (api) => api.connectDevice(device(), "virtual_monitor"), 45_000, DEVICE_TIMEOUT);
 });
 
-test("a background service action waits 12 seconds before giving up", async (t) => {
-  await givesUpAt(t, (api) => api.serviceAction("service_start"), 12_000, SERVICE_TIMEOUT);
+test("a background service action waits 30 seconds before giving up", async (t) => {
+  await givesUpAt(t, (api) => api.serviceAction("service_start"), 30_000, SERVICE_TIMEOUT);
 });
 
 test("a curl timeout from the background service is not blamed on the device", async (t) => {

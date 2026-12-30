@@ -1,11 +1,11 @@
 import { Match, Show, Switch, createUniqueId } from "solid-js";
 import AlertTriangle from "lucide-solid/icons/alert-triangle";
 import Check from "lucide-solid/icons/check";
-import Download from "lucide-solid/icons/download";
 import Loader2 from "lucide-solid/icons/loader-2";
+import Paperclip from "lucide-solid/icons/paperclip";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
 import Square from "lucide-solid/icons/square";
-import type { DeviceBasic, SessionUse } from "../types";
+import type { DeviceBasic, SessionUse, Transfer } from "../types";
 import { isWirelessSerial, type DeviceView } from "../managers/deviceView";
 import { landscapeSize } from "../managers/sessionOptions";
 import { t } from "../i18n";
@@ -28,35 +28,62 @@ export function DeviceCard(props: {
   readonly error: string;
   readonly canExtend: boolean;
   readonly canMirror: boolean;
+  // Whether the desktop asks which screen to mirror.
+  readonly mirrorAsks: boolean;
   readonly startHint: string;
   readonly customOptions: boolean;
-  readonly onInstall: () => void;
+  // Set when the app on the device is somebody else's: one click replaces it.
+  readonly onReplace?: () => void;
   readonly onStart: (use: SessionUse) => void;
   readonly onStop: () => void;
+  // For a cable without USB debugging: switch it over, and get the app.
+  readonly onConnect: () => void;
+  readonly onReleases: () => void;
   readonly onOptions: () => void;
+  readonly transfer?: Transfer;
+  // Files are dragged over this card.
+  readonly dropping: boolean;
+  readonly onSendFile: () => void;
+  readonly onCancelSend: () => void;
+  readonly onDismissSend: () => void;
 }) {
   const titleId = createUniqueId();
   const stage = () => props.view.stage;
+  const cable = () => Boolean(props.device.usbState);
+  const link = () => {
+    if (cable()) return t("card.cableFact");
+    return isWirelessSerial(props.device.serial) ? "Wi-Fi" : "USB";
+  };
   const facts = () => [
-    isWirelessSerial(props.device.serial) ? "Wi-Fi" : "USB",
+    link(),
     `${props.device.platform} ${props.device.osVersion}`.trim(),
-    (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", " × "),
+    // Without USB debugging the size is only known once the app answers.
+    props.device.maxResolution === "unknown" ? ""
+      : (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", "\u00a0×\u00a0"),
   ].filter(Boolean).join(", ");
-  const canStart = () => stage() === "ready" || stage() === "failed";
+  // A start installs or updates the app first.
+  const canStart = () => ["ready", "failed", "needs-app", "needs-update"].includes(stage());
+  // Then replacing is the only thing that gets further.
+  const replaces = () => props.onReplace !== undefined && canStart();
   const canStop = () => stage() === "live" || stage() === "no-picture" || stage() === "starting";
 
   return (
-    <li class="device" aria-labelledby={titleId}>
+    <li class="device" classList={{ dropping: props.dropping }} data-serial={props.device.serial} aria-labelledby={titleId}>
+      <Show when={props.dropping}>
+        <p class="drop-here">{t("files.drop", { name: props.device.model })}</p>
+      </Show>
       <div class="device-head">
         <span class="device-icon"><DeviceTypeIcon type={props.device.deviceClass} /></span>
         <div class="device-name">
           <h2 id={titleId} title={props.device.serial}>{props.device.model}</h2>
           <p>
             {facts()}
-            <span class="battery" title={t(props.device.batteryCharging ? "card.charging" : "card.battery")}>
-              <BatteryIcon level={props.device.batteryLevel} charging={props.device.batteryCharging} />
-              {props.device.batteryPercent}
-            </span>
+            <Show when={!cable()}>
+              <span class="battery" title={t(props.device.batteryCharging ? "card.charging" : "card.battery")}>
+                <BatteryIcon level={props.device.batteryLevel} charging={props.device.batteryCharging} />
+                {props.device.batteryPercent}
+              </span>
+            </Show>
           </p>
         </div>
         <button
@@ -73,7 +100,7 @@ export function DeviceCard(props: {
         <StateIcon tone={props.view.tone} />
         <div>
           <strong role="status">{props.view.title}</strong>
-          <Show when={props.view.detail}><p>{props.view.detail}</p></Show>
+          <Show when={!replaces() && props.view.detail}><p>{props.view.detail}</p></Show>
         </div>
       </div>
 
@@ -81,14 +108,21 @@ export function DeviceCard(props: {
         <p class="notice bad" role="alert">{props.error}</p>
       </Show>
 
-      <Show when={stage() === "needs-app" || stage() === "needs-update"}>
-        <button class="btn primary wide" onClick={() => props.onInstall()}>
-          <Download size={17} />
-          {t(stage() === "needs-app" ? "card.installApp" : "card.updateApp")}
-        </button>
+      <Show when={replaces()}>
+        <button class="btn primary wide" onClick={() => props.onReplace?.()}>{t("card.replaceApp")}</button>
+        <p class="hint">{t("card.replaceHint")}</p>
       </Show>
 
-      <Show when={canStart()}>
+      <Show when={stage() === "cable-connect"}>
+        <button class="btn primary wide" onClick={() => props.onConnect()} aria-label={t("card.connectNamed", { name: props.device.model })}>
+          {t("card.connect")}
+        </button>
+      </Show>
+      <Show when={stage() === "cable-connect" || props.device.usbState === "no-app"}>
+        <button class="btn quiet" type="button" onClick={() => props.onReleases()}>{t("guide.releases")}</button>
+      </Show>
+
+      <Show when={canStart() && !replaces()}>
         <div class="uses">
           <button
             class="use primary" disabled={!props.canExtend} onClick={() => props.onStart("extend")}
@@ -104,7 +138,7 @@ export function DeviceCard(props: {
           >
             <DisplayPictogram use="mirror" />
             <strong>{t("card.mirror")}</strong>
-            <span>{t(props.canMirror ? "card.mirrorPick" : "card.mirrorNeeds")}</span>
+            <span>{t(!props.canMirror ? "card.mirrorNeeds" : props.mirrorAsks ? "card.mirrorPick" : "card.mirrorSame")}</span>
           </button>
         </div>
         <Show when={props.startHint}><p class="hint">{props.startHint}</p></Show>
@@ -115,6 +149,46 @@ export function DeviceCard(props: {
           <Square size={15} />
           {t(stage() === "starting" ? "card.cancel" : "card.stop")}
         </button>
+      </Show>
+
+      <Show when={props.transfer?.running ? props.transfer : undefined}>
+        {(transfer) => (
+          <div class="transfer">
+            <p>
+              {t("files.sending", { name: transfer().name })}
+              <Show when={transfer().total > 1}>{` (${transfer().done + 1}/${transfer().total})`}</Show>
+            </p>
+            {/* Without a value the bar only shows that something moves. */}
+            <Show
+              when={transfer().percent !== null}
+              fallback={<progress aria-label={t("files.sending", { name: transfer().name })} />}
+            >
+              <progress max="100" value={transfer().percent ?? 0} aria-label={t("files.sending", { name: transfer().name })} />
+            </Show>
+            <button class="btn" type="button" onClick={() => props.onCancelSend()}>{t("card.cancel")}</button>
+          </div>
+        )}
+      </Show>
+      <Show when={!props.transfer?.running && props.transfer}>
+        {(transfer) => (
+          <>
+            <Show when={transfer().arrived.length > 0}>
+              <p class="notice ok" role="status">{t("files.arrived", { names: transfer().arrived.join(", ") })}</p>
+            </Show>
+            <Show when={transfer().error}><p class="notice bad" role="alert">{transfer().error}</p></Show>
+          </>
+        )}
+      </Show>
+      <Show when={!props.transfer?.running && !cable()}>
+        <div class="row">
+          <button class="btn quiet" type="button" onClick={() => props.onSendFile()} title={t("files.orDrop")}>
+            <Paperclip size={16} />
+            {t("files.send")}
+          </button>
+          <Show when={props.transfer}>
+            <button class="btn quiet" type="button" onClick={() => props.onDismissSend()}>{t("files.dismiss")}</button>
+          </Show>
+        </div>
       </Show>
     </li>
   );

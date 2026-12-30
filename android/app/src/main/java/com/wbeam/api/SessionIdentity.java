@@ -22,9 +22,6 @@ public final class SessionIdentity {
     public static final String EXTRA_KEY = "wbeam_key";
 
     static final int MAX_SERIAL_LENGTH = 128;
-    /** Device port the host always maps to this session's stream port with adb reverse. */
-    static final int DEVICE_STREAM_PORT = 5000;
-
     private static final int MIN_PORT = 1;
     private static final int MAX_PORT = 65_535;
     /** Besides letters and digits; an mDNS serial looks like "adb-AB12-x (2)._adb-tls-connect._tcp". */
@@ -85,6 +82,7 @@ public final class SessionIdentity {
         return serial;
     }
 
+    /** Also the port on this device: adb and the cable use the same number on both sides. */
     public int getStreamPort() {
         return streamPort;
     }
@@ -104,20 +102,11 @@ public final class SessionIdentity {
         return path + (path.contains("?") ? "&" : "?") + query;
     }
 
-    /**
-     * Port the video socket connects to. The port built into an APK may have no
-     * adb reverse mapping for the session named at launch, but device port 5000
-     * always has one. Without adb reverse the host listens on the stream port itself.
-     */
-    public int streamSocketPort(boolean loopbackHost) {
-        return fromLaunch && loopbackHost ? DEVICE_STREAM_PORT : streamPort;
-    }
-
     public boolean sameSession(SessionIdentity other) {
         return other != null && serial.equals(other.serial) && streamPort == other.streamPort;
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         try {
             return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
         } catch (UnsupportedEncodingException e) {

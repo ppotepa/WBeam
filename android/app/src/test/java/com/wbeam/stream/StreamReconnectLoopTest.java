@@ -24,6 +24,7 @@ public class StreamReconnectLoopTest {
     private volatile long delayMs = 1L;
     private int connections;
     private int gaveUp;
+    private int atOnce;
     private ServerSocket computer;
 
     private final StreamReconnectLoop.RuntimeState state = new StreamReconnectLoop.RuntimeState() {
@@ -58,6 +59,10 @@ public class StreamReconnectLoopTest {
 
         @Override public void onUnsupportedCodec() {
             gaveUp++;
+        }
+
+        @Override public boolean reconnectAtOnce(Exception end) {
+            return atOnce-- > 0;
         }
     };
 
@@ -121,6 +126,20 @@ public class StreamReconnectLoopTest {
         computer = new ServerSocket(port, 10, InetAddress.getByName("127.0.0.1"));
         thread.join();
         assertEquals(1, connections);
+    }
+
+    @Test(timeout = 10_000) public void aNewPictureSizeIsConnectedAtOnceAndWithoutAWord() {
+        delayMs = 60_000L;
+        atOnce = 1;
+        loop(input -> {
+            if (connections < 2) {
+                throw new IOException("stream closed");
+            }
+            running = false;
+        }).run();
+        assertEquals(2, connections);
+        // Only the first connection was announced, so the old picture stays on the screen.
+        assertEquals(2, statuses.size());
     }
 
     @Test(timeout = 10_000) public void stoppingDoesNotWaitForTheNextAttempt() throws Exception {

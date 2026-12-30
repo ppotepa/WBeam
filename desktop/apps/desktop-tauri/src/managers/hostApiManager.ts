@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { say, t, type Key } from "../i18n";
 import type {
   ConnectSessionConfig,
@@ -8,8 +9,9 @@ import type {
   ServiceStatus,
   StreamStats,
   VirtualDepsInstallStatus,
-  VirtualDoctor, PairingQr, WirelessService,
+  VirtualDoctor, NewRelease, PairingQr, Transfer, WirelessService,
 } from "../types";
+import type { FileDrag } from "./fileTransfer";
 
 type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
 
@@ -77,6 +79,8 @@ function rethrowOwnTimeout(err: unknown): never {
   throw err;
 }
 
+export type ServiceAction = "service_install" | "service_uninstall" | "service_start" | "service_stop" | "service_update";
+
 export class HostApiManager {
   async getHostName(): Promise<string> {
     return withTimeout(invoke<string>("host_name"), 1500, "host_name");
@@ -107,9 +111,10 @@ export class HostApiManager {
     }
   }
 
-  async serviceAction(action: "service_install" | "service_uninstall" | "service_start" | "service_stop"): Promise<ServiceStatus> {
+  async serviceAction(action: ServiceAction): Promise<ServiceStatus> {
     try {
-      return await withTimeout(invoke<ServiceStatus>(action), 12000, action); // NOSONAR - S6551: dynamic action names are intentional
+      // Longer than the native side takes at most, so that its own answer arrives.
+      return await withTimeout(invoke<ServiceStatus>(action), action === "service_update" ? 80000 : 30000, action);
     } catch (err) {
       throw new Error(normalizeApiError(err, "service"));
     }
@@ -135,6 +140,9 @@ export class HostApiManager {
           deviceId: device.deviceId,
           touch: connectConfig?.touch === true,
           mainScreen: connectConfig?.mainScreen === true,
+          monitor: connectConfig?.monitor,
+          audio: connectConfig?.audio === true,
+          clipboard: connectConfig?.clipboard === true,
         }),
         45000,
         "device_connect",
@@ -242,11 +250,18 @@ export class HostApiManager {
 
   // Copying the package over Wi-Fi can take a while; the native side has its
   // own, slightly shorter limit and reports the real reason.
-  async installApp(device: DeviceBasic): Promise<string> {
+  // `replace` removes the app on the device first.
+  async installApp(device: DeviceBasic, replace = false): Promise<string> {
     try {
-      return await withTimeout(invoke<string>("device_install_app", { serial: device.serial }), 190_000, "device_install_app");
+      return await withTimeout(
+        invoke<string>("device_install_app", { serial: device.serial, replace }), 190_000, "device_install_app",
+      );
     } catch (err) {
-      rethrowOwnTimeout(err);
+      if (formatUnknownError(err) !== "@install-signature") rethrowOwnTimeout(err);
+      // Only removing the app helps, so the card offers that.
+      const foreign = new Error(say("@install-signature"));
+      foreign.name = "ForeignApp";
+      throw foreign;
     }
   }
 
@@ -291,9 +306,12 @@ export class HostApiManager {
   }
 
   // The answer can wait for GitHub; without one there is nothing to say.
-  async newerRelease(): Promise<string> {
-    return await withTimeout(invoke<string | null>("newer_release"), 15_000, "newer_release")
-      .catch(() => null) ?? "";
+  async newerRelease(): Promise<NewRelease | null> {
+    return withTimeout(invoke<NewRelease | null>("newer_release"), 15_000, "newer_release").catch(() => null);
+  }
+
+  async openReleasePage(): Promise<void> {
+    await invoke("open_release_page").catch((err: unknown) => console.warn(err));
   }
 
   async writeProblemReport(details: string, hide: string[]): Promise<string> {
@@ -308,6 +326,42 @@ export class HostApiManager {
   async preparePorts(device: DeviceBasic): Promise<void> {
     await invoke("device_prepare_ports", { serial: device.serial, streamPort: device.streamPort })
       .catch((err: unknown) => console.warn(err));
+  }
+
+  async sendFiles(serial: string, paths: string[]): Promise<void> {
+    try {
+      await withTimeout(invoke("send_files", { serial, paths }), 5000, "send_files");
+    } catch (err) {
+      throw new Error(say(formatUnknownError(err)));
+    }
+  }
+
+  async filesStatus(serial: string): Promise<Transfer> {
+    const transfer = await withTimeout(invoke<Transfer>("files_status", { serial }), 2500, "files_status");
+    return { ...transfer, error: transfer.error ? say(transfer.error) : "" };
+  }
+
+  async cancelFiles(serial: string): Promise<void> {
+    await withTimeout(invoke("cancel_files", { serial }), 2500, "cancel_files");
+  }
+
+  // Stays until the user has chosen, so it has no time limit.
+  async pickFiles(): Promise<string[]> {
+    return invoke<string[]>("pick_files");
+  }
+
+  // Files dragged over the window. GTK gives the place in the page's own pixels.
+  async onFileDrop(handle: (drag: FileDrag) => void): Promise<() => void> {
+    return getCurrentWebview().onDragDropEvent(({ payload }) => handle(payload));
+  }
+
+  // Switches a device without USB debugging over, so that its app answers.
+  async connectUsb(serial: string): Promise<void> {
+    try {
+      await withTimeout(invoke("usb_connect", { serial }), 15_000, "usb_connect");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
   }
 
   async connectWireless(address: string): Promise<string> {

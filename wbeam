@@ -412,6 +412,7 @@ uninstall() {
   $dry_run systemctl --user daemon-reload || true
   $dry_run rm -rf "$STATE_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}/wbeam"
   for file in /etc/udev/rules.d/70-wbeam-touch.rules /etc/modules-load.d/wbeam-touch.conf \
+    /etc/udev/rules.d/70-wbeam-cable.rules \
     /etc/udev/rules.d/70-wbeam-evdi.rules /etc/modules-load.d/wbeam-evdi.conf /etc/modprobe.d/wbeam-evdi.conf; do
     [[ ! -e "$file" ]] || $dry_run sudo rm -f "$file"
   done

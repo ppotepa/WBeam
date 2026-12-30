@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { device } from "./fixtures.mjs";
+import { device, probe } from "./fixtures.mjs";
 import { loadModule } from "./load-module.mjs";
 
 const { createStreamWatch } = await loadModule("../src/managers/streamWatch.ts");
@@ -78,8 +78,25 @@ test("a device with the app gets its ports once each time it appears", () => {
   assert.equal(ports([live], no), 0);
 });
 
-test("only a device that extends starts by itself, and only if asked to", () => {
-  assert.equal(startsByItself({ autoStart: true, lastUse: "extend" }), true);
-  assert.equal(startsByItself({ autoStart: true, lastUse: "mirror" }), false);
-  assert.equal(startsByItself({ autoStart: false, lastUse: "extend" }), false);
+test("a device starts by itself only if asked to, and mirrors only where the desktop does not ask", () => {
+  const portal = probe("wayland_portal", ["wayland_portal"]);
+  assert.equal(startsByItself({ autoStart: true, lastUse: "extend" }, portal), true);
+  assert.equal(startsByItself({ autoStart: true, lastUse: "mirror" }, portal), false);
+  assert.equal(startsByItself({ autoStart: false, lastUse: "extend" }, portal), false);
+});
+
+test("a device without USB debugging that starts by itself is switched over once, then started", () => {
+  const { look } = watcher();
+  const cable = (usbState) => ({ ...idle, serial: "usb:TESTPAD1", usbState });
+  const ready = (device) => device.usbState === "ready";
+  const first = look([cable("available")], yes, ready);
+  assert.equal(first.connect.length, 1);
+  assert.equal(first.start, undefined);
+  assert.deepEqual(first.prepare, []);
+  // Not asked again while it stays, for example after a refused question.
+  assert.equal(look([cable("available")], yes, ready).connect.length, 0);
+  assert.equal(look([cable("ready")], yes, ready).start?.serial, "usb:TESTPAD1");
+  look([], yes, ready);
+  assert.equal(look([cable("available")], yes, ready).connect.length, 1);
+  assert.equal(watcher().look([cable("available")], () => false, ready).connect.length, 0);
 });
