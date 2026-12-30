@@ -1,5 +1,6 @@
 mod capture;
 mod cli;
+mod clipboard;
 mod encode;
 mod gnome;
 mod input;
@@ -34,7 +35,7 @@ use encode::pick_encoder;
 use gnome::SharedPlacement;
 use input::{Picture, TouchInput, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame};
-use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CODEC_HEVC, HELLO_TOUCH};
+use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
@@ -245,7 +246,11 @@ async fn run() -> Result<()> {
         sound::start(cfg.display_id, name, session.audio, control.link())
     });
     let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
-    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit | sound_bit;
+    let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)
+        && clipboard::start(&control.link());
+    let clipboard_bit = if shares_clipboard { HELLO_CLIPBOARD } else { 0 };
+    let codec_flags =
+        codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit | sound_bit | clipboard_bit;
 
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
