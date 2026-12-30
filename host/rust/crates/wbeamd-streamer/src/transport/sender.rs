@@ -1478,7 +1478,7 @@ mod tests {
         let mut client = connect();
         let mut hello = [0u8; 24];
         client.read_exact(&mut hello).unwrap();
-        // More silent ones than a flood of a few would need to push it out.
+        // Silent ones that come between its HELLO and its proof do not push it out.
         let _others: Vec<TcpStream> = (0..16)
             .map(|_| {
                 let mut other = connect();
