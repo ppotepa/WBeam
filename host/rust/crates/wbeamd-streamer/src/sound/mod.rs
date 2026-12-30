@@ -7,8 +7,9 @@ mod default;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -166,6 +167,17 @@ impl Drop for Program {
     }
 }
 
+/// True where the user's programs play into PulseAudio itself, not into
+/// PipeWire: a sink of ours would stay silent there.
+fn pulseaudio_plays(proc: &Path) -> bool {
+    // Safety: getuid cannot fail.
+    let user = unsafe { libc::getuid() };
+    std::fs::read_dir(proc).into_iter().flatten().flatten().any(|process| {
+        std::fs::read_to_string(process.path().join("comm")).is_ok_and(|n| n.trim() == "pulseaudio")
+            && process.metadata().is_ok_and(|about| about.uid() == user)
+    })
+}
+
 /// The sink in the desktop's sound settings, there while its program runs.
 fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
     // The name goes inside quotes.
@@ -223,7 +235,7 @@ struct Keeper {
 
 fn keep_default(
     settings: &dyn Settings,
-    memory: &std::path::Path,
+    memory: &Path,
     node: &str,
     connected: &dyn Fn() -> bool,
     stop: &mpsc::Receiver<()>,
@@ -353,6 +365,13 @@ pub(crate) fn start(
 ) -> Option<Sound> {
     let node = format!("{PREFIX}{id}");
     let lock = runtime_dir().and_then(|dir| default::lock(&dir, &node));
+    if pulseaudio_plays(Path::new("/proc")) {
+        eprintln!(
+            "[wbeam] no sound for the device: PulseAudio plays the sound of this computer. \
+             Switch to PipeWire (pipewire-pulse) to hear it on the device."
+        );
+        return None;
+    }
     let started = offer(&node, device_name)
         .and_then(|sink| Ok((sink, Recording::start(&node, Arc::clone(&link))?)));
     match started {
@@ -427,6 +446,17 @@ mod tests {
             let steps = times.windows(2).skip(1);
             assert!(steps.into_iter().all(|pair| pair[1] - pair[0] == 20), "{times:?}");
         }
+    }
+
+    #[test]
+    fn a_computer_that_plays_through_pulseaudio_offers_no_sound() {
+        let proc = std::env::temp_dir().join(format!("wbeam-proc-{}", std::process::id()));
+        std::fs::create_dir_all(proc.join("7")).unwrap();
+        for (name, plays) in [("pipewire-pulse\n", false), ("pulseaudio\n", true)] {
+            std::fs::write(proc.join("7/comm"), name).unwrap();
+            assert_eq!(pulseaudio_plays(&proc), plays, "{name}");
+        }
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]
