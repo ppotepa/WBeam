@@ -2,7 +2,7 @@
 //! switching them, and the tunnel that stands in for `adb reverse`.
 
 mod manager;
-mod tunnel;
+pub mod tunnel;
 mod usb;
 
 pub use manager::{Hello, Limit, Listed, Session, State, Usb};
