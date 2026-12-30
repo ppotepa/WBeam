@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use wbeamd_api::{validate_config_with_presets, ActiveConfig, ConfigPatch};
+use wbeamd_api::{
+    validate_config_with_presets, ActiveConfig, ConfigPatch, ADAPTIVE_PROFILE, DEFAULT_PROFILE,
+};
 
 fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfig>) -> ActiveConfig {
-    for key in ["default", "baseline"] {
+    for key in [ADAPTIVE_PROFILE, DEFAULT_PROFILE] {
         if let Some(cfg) = presets.get(key) {
             return cfg.clone();
         }

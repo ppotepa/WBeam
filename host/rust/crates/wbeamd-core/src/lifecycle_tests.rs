@@ -43,7 +43,8 @@ fn test_dir() -> &'static PathBuf {
              [ -e \"$dir/adb-hangs\" ] && exec sleep 30\n\
              [ -e \"$dir/adb-fails\" ] && exit 1\n\
              echo 'List of devices attached'\n\
-             cat \"$dir\"/devices/* 2>/dev/null;;\n\
+             cat \"$dir\"/devices/* 2>/dev/null\n\
+             true;; # a device unplugged while this lists is no failure\n\
              *' reverse '*) echo \"$*\" >> \"$dir/reverses\"\n\
              case \"$2\" in *-hangs) exec sleep 120;; esac;;\n\
              *'adb-'*'wm size'*)\n\
@@ -433,7 +434,7 @@ async fn a_stop_cancels_a_pending_automatic_restart() {
     let launches = session.lines("launches").len();
     session
         .core
-        .restart_run(run_id, None, StartReason::AutoReconnect, ticket)
+        .restart_run(run_id, StartReason::AutoReconnect, ticket)
         .await;
     assert_eq!(session.lines("launches").len(), launches);
     assert_eq!(session.core.status().await.base.state, STATE_IDLE);
@@ -667,6 +668,131 @@ async fn a_running_stream_has_no_error() {
             .unwrap();
         assert_eq!(response.base.last_error, "");
     }
+    session.core.stop().await.unwrap();
+}
+
+/// A streamer that keeps what it is told on its stdin.
+fn listening_stub() -> String {
+    format!("{STARTED}\nwhile read line; do echo \"$line\" >> heard; done\n{STREAMS}")
+}
+
+/// An "Automatic" start of a 1920x1200 picture at 60 fps.
+fn automatic() -> ConfigPatch {
+    ConfigPatch {
+        profile: Some("adaptive".to_string()),
+        size: Some("1920x1200".to_string()),
+        ..Default::default()
+    }
+}
+
+impl Session {
+    /// As if the stream ran for a while: the rate moves only then.
+    async fn settle(&self) {
+        self.core.inner.lock().await.stream_started_at = Some(Instant::now() - Duration::from_secs(10));
+    }
+
+    async fn report_queued(&self, frames: u32) {
+        let report = ClientMetricsRequest {
+            recv_fps: 60.0,
+            present_fps: 60.0,
+            transport_queue_depth: frames,
+            ..Default::default()
+        };
+        self.core.ingest_client_metrics(report).await.unwrap();
+    }
+
+    async fn says(&self, event: &str) {
+        let run_id = self.core.inner.lock().await.run_id;
+        let line = format!("WBEAM_EVENT:{event}");
+        self.core.on_stream_output(run_id, &line).await;
+    }
+
+    async fn heard(&self, lines: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.lines("heard").len() < lines {
+            assert!(Instant::now() < deadline, "{:?}", self.lines("heard"));
+            sleep(Duration::from_millis(5)).await;
+        }
+        self.lines("heard")
+    }
+}
+
+#[tokio::test]
+async fn automatic_follows_what_gets_through_without_a_restart() {
+    let session = Session::new("live-rate", "TESTPAD-rate", &listening_stub());
+    session.start(automatic()).await;
+    session.wait(1, STATE_STREAMING).await;
+    assert!(session.lines("launches")[0].contains("--bitrate-kbps 27648 "));
+    session.settle().await;
+
+    session.report_queued(3).await;
+    session.report_queued(3).await;
+    assert_eq!(session.heard(1).await, ["bitrate 19353"]);
+    let metrics = session.core.metrics().await;
+    assert_eq!(metrics.base.active_config.bitrate_kbps, 19_353);
+    assert_eq!(
+        (metrics.metrics.adaptive_level, metrics.metrics.adaptive_action.as_str()),
+        (3, "degrade")
+    );
+
+    // The latency that the streamer measures is shown, and counts too.
+    session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
+    session.core.inner.lock().await.rate = Some(RateControl::new(27_648, 19_353, false));
+    session.report_queued(0).await;
+    session.report_queued(0).await;
+    assert_eq!(session.heard(2).await[1], "bitrate 13547");
+    let kpi = session.core.metrics().await.metrics.kpi;
+    assert_eq!(
+        (kpi.e2e_latency_available, kpi.e2e_latency_ms_p50, kpi.e2e_latency_ms_p95),
+        (true, 40.5, 380.0)
+    );
+
+    // A smaller picture needs less, in the same proportion.
+    session.says(r#"{"event":"size","width":960,"height":600}"#).await;
+    assert_eq!(session.heard(3).await[2], "bitrate 5879");
+    let status = session.core.status().await.base;
+    assert_eq!(status.effective_runtime_config.unwrap().size, "960x600");
+
+    // Asking for the same again is not a reason to start over.
+    session.start(automatic()).await;
+    assert_eq!(session.lines("launches").len(), 1);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_chosen_data_rate_never_changes() {
+    let session = Session::new("fixed-rate", "TESTPAD-fixed", &listening_stub());
+    let chosen = ConfigPatch {
+        bitrate_kbps: Some(9_000),
+        ..Default::default()
+    };
+    session.start(chosen).await;
+    session.wait(1, STATE_STREAMING).await;
+    session.settle().await;
+    for _ in 0..5 {
+        session.report_queued(5).await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    assert!(session.lines("heard").is_empty());
+    let metrics = session.core.metrics().await;
+    assert_eq!(metrics.base.active_config.bitrate_kbps, 9_000);
+    assert_eq!(metrics.metrics.adaptive_action, "fixed");
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_on_wifi_starts_with_less() {
+    let _adb = ADB_ANSWERS.read().await;
+    let [name, _] = wireless_names("TESTPADslow");
+    let session = Session::new("wifi-rate", &name, &streaming_stub());
+    let patch = ConfigPatch {
+        size: Some("2560x1600".to_string()),
+        ..automatic()
+    };
+    session.start(patch).await;
+    session.wait(1, STATE_STREAMING).await;
+    let launch = &session.lines("launches")[0];
+    assert!(launch.contains("--bitrate-kbps 30000 "), "{launch}");
     session.core.stop().await.unwrap();
 }
 

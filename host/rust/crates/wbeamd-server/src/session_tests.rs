@@ -49,6 +49,8 @@ fn stub_dir() -> &'static PathBuf {
             ("kscreen-doctor", "#!/bin/sh\nexit 1\n"),
             // Nor ask its desktop what it can do.
             ("busctl", "#!/bin/sh\nexit 1\n"),
+            // Files from a device go here, not to the user's downloads.
+            ("xdg-user-dir", "#!/bin/sh\necho \"$(dirname \"$0\")/downloads\"\n"),
         ] {
             let path = dir.join(name);
             std::fs::write(&path, body).unwrap();
@@ -803,4 +805,69 @@ fn every_start_of_the_daemon_has_a_token_of_its_own_in_a_private_file() {
         lines.push(line);
     }
     assert_ne!(lines[0], lines[1]);
+}
+
+#[tokio::test]
+async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let state = new_state();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let key = "00112233445566778899aabbccddeeff";
+    let session_file = |port: u16, clipboard: u8| {
+        std::fs::write(
+            stub_dir().join(format!("wbeam-session-{port}")),
+            format!("key={key}\nclipboard={clipboard}\n"),
+        )
+        .unwrap();
+    };
+    session_file(7601, 1);
+    session_file(7611, 0);
+
+    // The request for `length` bytes, of which `body` are sent before the end.
+    let send = |port: u16, key: &'static str, length: u64, body: &'static str| async move {
+        let request = format!(
+            "POST /v1/files?serial=dev-files&stream_port={port}&name=..%2Fnote.txt HTTP/1.1\r\n\
+             Host: {address}\r\nAuthorization: Bearer {key}\r\n\
+             Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        // Ending the sending side is how a body breaks off. Only then: the
+        // server drops a connection that closes before its answer.
+        let declared_more = length > body.len() as u64 && !body.is_empty();
+        if declared_more {
+            stream.shutdown().await.unwrap();
+        }
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response).await;
+        response
+    };
+    let key: &'static str = "00112233445566778899aabbccddeeff";
+    let downloads = stub_dir().join("downloads");
+
+    let answer = send(7601, key, 5, "hello").await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.ends_with(r#"{"name":"note.txt"}"#), "{answer}");
+    assert_eq!(std::fs::read_to_string(downloads.join("note.txt")).unwrap(), "hello");
+
+    assert!(send(7611, key, 5, "hello").await.starts_with("HTTP/1.1 403"));
+    let other = "ffeeddccbbaa99887766554433221100";
+    assert!(send(7601, other, 5, "hello").await.starts_with("HTTP/1.1 401"));
+    assert!(send(7601, key, 3_000_000_000, "").await.starts_with("HTTP/1.1 413"));
+    // Broken off in the middle.
+    send(7601, key, 100, "only the start").await;
+    let names = || -> Vec<String> {
+        std::fs::read_dir(&downloads)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while names() != ["note.txt"] {
+        assert!(Instant::now() < deadline, "{:?}", names());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

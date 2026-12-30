@@ -13,6 +13,7 @@ use axum::{
 
 use wbeamd_core::infra::process::build_revision;
 
+use crate::server::files::post_file;
 use crate::*;
 
 pub(crate) fn build_router(app_state: AppState) -> Router {
@@ -41,6 +42,7 @@ pub(crate) fn build_router(app_state: AppState) -> Router {
         .route("/v1/stop", post(post_stop))
         .route("/v1/apply", post(post_apply))
         .route("/v1/client-metrics", post(post_client_metrics))
+        .route("/v1/files", post(post_file))
         .layer(middleware::from_fn_with_state(app_state.clone(), require_key))
         // Added last, so asked first: a web page learns nothing about keys.
         .layer(middleware::from_fn(refuse_web_pages))
@@ -76,12 +78,25 @@ impl ApiAccess {
         Ok(Self { token, runtime_dir })
     }
 
-    /// The key that the panel gave to the session on `stream_port`.
-    fn session_key(&self, stream_port: u16) -> Option<String> {
+    /// What the panel wrote for the session on `stream_port` under `name`.
+    fn session_value(&self, stream_port: u16, name: &str) -> Option<String> {
         let file = self.runtime_dir.join(format!("wbeam-session-{stream_port}"));
         let lines = std::fs::read_to_string(file).ok()?;
-        let key = lines.lines().find_map(|line| line.strip_prefix("key="))?;
-        (key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string())
+        lines.lines().find_map(|line| {
+            line.split_once('=')
+                .filter(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    fn session_key(&self, stream_port: u16) -> Option<String> {
+        self.session_value(stream_port, "key")
+            .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// Whether the user lets this session's device send files.
+    pub(crate) fn allows_files(&self, stream_port: u16) -> bool {
+        self.session_value(stream_port, "clipboard").as_deref() == Some("1")
     }
 }
 
@@ -108,7 +123,7 @@ async fn require_key(State(state): State<AppState>, request: Request, next: Next
     }
     let of_a_device = matches!(
         (request.method().as_str(), path),
-        ("GET", "/status") | ("POST", "/client-metrics") | ("POST", "/stop")
+        ("GET", "/status") | ("POST", "/client-metrics") | ("POST", "/stop") | ("POST", "/files")
     );
     if let Some(key) = sent.filter(|_| of_a_device) {
         if is_own_session(&state, request.uri(), &key).await {

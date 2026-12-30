@@ -71,6 +71,23 @@ pub async fn ensure_usb_reverse(
     }
 }
 
+/// Whether adb reaches the device over Wi-Fi.
+pub async fn over_wifi(target_serial: Option<&str>) -> bool {
+    let Some(serial) = adb_target_serials(target_serial).await.into_iter().next() else {
+        return false;
+    };
+    is_wifi_name(&current_name(&serial).await)
+}
+
+/// adb names a device that it reaches over the network `address:port`, or
+/// after its mDNS announcement.
+fn is_wifi_name(name: &str) -> bool {
+    name.contains("._adb")
+        || name
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+}
+
 /// Run a command whose output does not matter, for at most `ADB_TIMEOUT`.
 async fn run_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     command
