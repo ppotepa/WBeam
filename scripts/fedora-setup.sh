@@ -488,7 +488,8 @@ ensure_displaylink_libevdi_ldconfig() {
   if [[ ! -e /usr/libexec/displaylink/libevdi.so ]]; then
     return 0
   fi
-  if ldconfig -p 2>/dev/null | grep -q 'libevdi\.so'; then
+  # Not grep -q: it stops reading, and pipefail then takes ldconfig's end for a no.
+  if ldconfig -p 2>/dev/null | grep 'libevdi\.so' >/dev/null; then
     return 0
   fi
 
