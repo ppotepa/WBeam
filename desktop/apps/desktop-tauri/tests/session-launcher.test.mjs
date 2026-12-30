@@ -112,7 +112,7 @@ test("extending works by itself where screen sharing can only mirror", async () 
   assert.equal((await launcher.start("tablet", "extend", defaults)).ok, true);
   assert.equal(world.requests[0].config.captureBackend, "evdi");
   world.requests.length = 0;
-  assert.equal((await launcher.startAll(() => defaults)).started, 1);
+  assert.equal((await launcher.startAll(() => defaults)).started.length, 1);
   assert.equal(world.requests[0].config.captureBackend, "evdi");
   const mirrorOnly = await setup({ probe: probe(undefined, ["wayland_portal"], { portalCanExtend: false }) });
   assert.equal((await mirrorOnly.launcher.start("tablet", "extend", defaults)).ok, false);
@@ -123,7 +123,7 @@ test("a way of capturing that the panel does not know is never used", async () =
   const { world, launcher } = await setup({ probe: probe("other", ["other"]) });
   assert.equal((await launcher.start("tablet", "extend", defaults)).ok, false);
   assert.equal((await launcher.start("tablet", "mirror", defaults)).ok, false);
-  assert.equal((await launcher.startAll(() => defaults)).started, 0);
+  assert.equal((await launcher.startAll(() => defaults)).started.length, 0);
   assert.deepEqual(world.requests, []);
 });
 
@@ -137,7 +137,8 @@ test("starting all looks again before each device and counts the results", async
     },
   });
   const result = await launcher.startAll(() => defaults);
-  assert.deepEqual(result, { started: 3, skipped: 1, failed: 1, reason: "" });
+  // Only what did start is remembered as used that way.
+  assert.deepEqual(result, { started: ["a", "d", "old"], skipped: 1, failed: 1, reason: "" });
   assert.deepEqual(world.requests.map((r) => r.serial), ["a", "b", "d", "old"]);
   assert.deepEqual(world.installs.map((i) => i.serial), ["old"]);
   assert.ok(world.requests.every((r) => r.config.captureBackend === "evdi" && r.config.runtimeProfile === "adaptive"));
@@ -146,7 +147,7 @@ test("starting all looks again before each device and counts the results", async
 test("starting all stops when the driver disappears or its check fails", async () => {
   const two = { devices: [device({ serial: "a" }), device({ serial: "b" })] };
   const lost = await setup({ ...two, onConnect: async () => { lost.world.probe = probe("wayland_portal", ["wayland_portal"]); } });
-  assert.deepEqual(await lost.launcher.startAll(() => defaults), { started: 1, skipped: 1, failed: 0, reason: "" });
+  assert.deepEqual(await lost.launcher.startAll(() => defaults), { started: ["a"], skipped: 1, failed: 0, reason: "" });
   const broken = await setup({ ...two, doctor: async () => ({ ok: false, message: "missing library" }) });
   assert.match((await broken.launcher.startAll(() => defaults)).reason, /missing library/);
   assert.deepEqual(broken.world.requests, []);
@@ -186,7 +187,7 @@ test("starting all gives each device its own size and format", async () => {
     a: { ...defaults, sizeId: "device_current", codec: "h265" },
     b: { ...defaults, sizeId: "1280x720" },
   };
-  assert.equal((await launcher.startAll((serial) => chosen[serial])).started, 2);
+  assert.equal((await launcher.startAll((serial) => chosen[serial])).started.length, 2);
   assert.deepEqual(world.requests.map((r) => [r.serial, r.config]), [
     ["a", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h265", size: "2560x1600", touch: true }],
     ["b", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h264", size: "1280x720", touch: true }],
