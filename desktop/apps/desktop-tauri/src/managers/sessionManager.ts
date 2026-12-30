@@ -1,5 +1,5 @@
 import { createMemo, createSignal } from "solid-js";
-import { language, t } from "../i18n";
+import { t } from "../i18n";
 import { HostApiManager } from "./hostApiManager";
 import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
@@ -23,7 +23,7 @@ type DisplayMode = "virtual_monitor" | "duplicate";
 
 export type DeviceActionResult =
   | { ok: true; serial: string; action: DeviceActionName; state: "accepted" }
-  | { ok: false; serial: string; action: DeviceActionName; state: "failed"; error: string };
+  | { ok: false; serial: string; action: DeviceActionName; state: "failed"; error: string; foreignApp?: boolean };
 
 // What was last asked for on a device; the daemon does not report it back.
 export type StartedSession = { displayMode: DisplayMode; backend?: CaptureBackend };
@@ -55,7 +55,6 @@ export function createSessionManager(api: HostApiManager) {
   const [devicesRefreshError, setDevicesRefreshError] = createSignal("");
   const [deviceSnapshotStale, setDeviceSnapshotStale] = createSignal(false);
   const [deviceActionErrors, setDeviceActionErrors] = createSignal<Record<string, string>>({});
-  const [updatedAt, setUpdatedAt] = createSignal<string>("-");
   const [deviceActionBusy, setDeviceActionBusy] = createSignal<string[]>([]);
   const [hostProbe, setHostProbe] = createSignal<HostProbeBrief>(EMPTY_PROBE);
   const [refreshInFlight, setRefreshInFlight] = createSignal(false);
@@ -262,15 +261,12 @@ export function createSessionManager(api: HostApiManager) {
 
   const refreshCoordinator = createRefreshCoordinator(
     async ({ forceDevices }) => {
-      const [serviceChanged, probeChanged] = await Promise.all([loadServiceStatus(), loadHostProbe()]);
+      await Promise.all([loadServiceStatus(), loadHostProbe()]);
       // Keep ADB devices visible when the host service is stopped. Periodic
       // reads retain adaptive backoff; queued user/visibility reads can force.
-      const devicesChanged = await loadDevices(loading(), forceDevices);
+      await loadDevices(loading(), forceDevices);
       noteSlowStarts();
       await loadStreamStats();
-      if (serviceChanged || probeChanged || devicesChanged) {
-        setUpdatedAt(new Date().toLocaleTimeString(language()));
-      }
     },
     (busy, interactive) => {
       setRefreshInFlight(busy);
@@ -350,14 +346,27 @@ export function createSessionManager(api: HostApiManager) {
       await work();
       // Until the new state is here, the card would offer the button that was just used.
       await Promise.all([loadServiceStatus(), loadHostProbe(), loadDevices(false, true)]);
-      setUpdatedAt(new Date().toLocaleTimeString(language()));
       return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
       const message = actionErrorMessage(err);
       setDeviceActionError(serial, message, action);
-      return { ok: false, serial, action, state: "failed", error: message };
+      const foreignApp = err instanceof Error && err.name === "ForeignApp";
+      return { ok: false, serial, action, state: "failed", error: message, ...(foreignApp ? { foreignApp } : {}) };
     } finally {
       setDeviceActionBusy((prev) => prev.filter((entry) => entry !== key));
+    }
+  }
+
+  // The card says which step the device is at; it stays busy throughout.
+  async function installFirst(device: DeviceBasic, replace: boolean): Promise<void> {
+    const swap = (from: DeviceActionName, to: DeviceActionName) => setDeviceActionBusy(
+      (prev) => prev.map((entry) => entry === `${device.serial}:${from}` ? `${device.serial}:${to}` : entry),
+    );
+    swap("connect", "install");
+    try {
+      await api.installApp(device, replace);
+    } finally {
+      swap("install", "connect");
     }
   }
 
@@ -368,8 +377,10 @@ export function createSessionManager(api: HostApiManager) {
     displayMode: DisplayMode,
     connectConfig?: ConnectSessionConfig | (() => ConnectSessionConfig),
     prepare?: () => Promise<void>,
+    install?: "install" | "replace",
   ): Promise<DeviceActionResult> {
     return runDeviceAction(device, "connect", async () => {
+      if (install) await installFirst(device, install === "replace");
       await prepare?.();
       const config = typeof connectConfig === "function" ? connectConfig() : connectConfig;
       const started: StartedSession = { displayMode, backend: config?.captureBackend };
@@ -386,12 +397,6 @@ export function createSessionManager(api: HostApiManager) {
     });
   }
 
-  async function installApp(device: DeviceBasic): Promise<DeviceActionResult> {
-    const result = await runDeviceAction(device, "install", () => api.installApp(device));
-    await refreshSnapshot({ silent: true, forceDevices: true });
-    return result;
-  }
-
   return {
     devices,
     hostVersion,
@@ -404,7 +409,6 @@ export function createSessionManager(api: HostApiManager) {
     refreshError,
     deviceSnapshotStale,
     deviceActionErrors,
-    updatedAt,
     deviceActionBusy,
     hostProbe,
     refreshInFlight,
@@ -414,7 +418,6 @@ export function createSessionManager(api: HostApiManager) {
     upgradeService,
     connectDevice,
     disconnectDevice,
-    installApp,
     unreadyDevices,
     streamStats,
     startedSession,

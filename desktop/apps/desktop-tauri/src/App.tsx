@@ -15,22 +15,24 @@ import { WirelessDialog } from "./components/WirelessDialog";
 import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
 import {
-  driverWanted, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+  driverWanted, mirrorBackend, mirrorsSilently, resolveExtendBackend,
 } from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
+import { createFileTransfers } from "./managers/fileTransfer";
 import { HostApiManager } from "./managers/hostApiManager";
 import { createPollingLoop } from "./managers/pollingLoop";
-import { createSessionLauncher } from "./managers/sessionLauncher";
+import { createSessionLauncher, type StartHow } from "./managers/sessionLauncher";
 import { loadFlag, saveFlag } from "./managers/panelSettings";
 import { createSessionManager } from "./managers/sessionManager";
+import { createServiceUpkeep } from "./managers/serviceUpkeep";
 import {
   anyStartsByItself, isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint,
   startsByItself, type SessionOptions,
 } from "./managers/sessionOptions";
 import { createStreamWatch } from "./managers/streamWatch";
 import { forgetDevice, loadKnownDevices, rememberDevices, type KnownDevice } from "./managers/wifiMemory";
-import type { DeviceBasic, SessionUse } from "./types";
+import type { DeviceBasic, NewRelease, SessionUse } from "./types";
 
 const POLL_MS = 1200;
 
@@ -50,9 +52,11 @@ export default function App() {
   const [startAllNote, setStartAllNote] = createSignal("");
   const [background, setBackground] = createSignal(loadFlag("background"));
   const watch = createStreamWatch();
+  const files = createFileTransfers(api);
+  const upkeep = createServiceUpkeep(() => session.upgradeService());
   const [known, setKnown] = createSignal(loadKnownDevices());
   const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
-  const [newRelease, setNewRelease] = createSignal("");
+  const [newRelease, setNewRelease] = createSignal<NewRelease | null>(null);
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -65,11 +69,12 @@ export default function App() {
   const optionsOf = (serial: string) => options()[optionsKey(serial)] ?? loadSessionOptions(optionsKey(serial));
   const streamsActive = () => session.devices().some((device) => isSessionActive(device.streamState));
   const canExtend = () => resolveExtendBackend("auto", session.hostProbe()) !== null;
-  const canMirror = () => resolveSupportedBackend("wayland_portal", session.hostProbe()) !== null;
+  const canMirror = () => mirrorBackend(session.hostProbe()) !== null;
   const upgradeAvailable = () => session.service().active
     && session.daemonVersion().length > 0
     && session.hostVersion().length > 0
     && session.daemonVersion() !== session.hostVersion();
+  const mismatch = () => upgradeAvailable() ? `${session.daemonVersion()}|${session.hostVersion()}` : "";
   const eligible = () => launcher.eligible();
   const manyBlocked = () => eligible().length > 1
     && decideAutoConnectBackend(session.hostProbe(), eligible().length).backend === null;
@@ -120,12 +125,18 @@ export default function App() {
     if (optionsOf(serial).lastUse !== lastUse) keepOptions(optionsKey(serial), { ...optionsOf(serial), lastUse });
   }
 
-  async function start(serial: string, use: SessionUse): Promise<void> {
+  async function start(serial: string, use: SessionUse, how?: StartHow): Promise<void> {
     const device = findDevice(serial);
     if (device) watch.started(device.deviceId);
-    const result = await launcher.start(serial, use, optionsOf(serial));
+    const result = await launcher.start(serial, use, optionsOf(serial), how);
     if (result.ok) rememberUse(serial, use);
     else await api.notify(t("notify.failed", { name: device?.model ?? serial }), result.error ?? "");
+  }
+
+  // Offered when the app on the device is somebody else's; it goes on to what was wanted.
+  function replaceStart(serial: string): (() => void) | undefined {
+    const use = launcher.replaceable(serial);
+    return use && (() => void start(serial, use, { replace: true }));
   }
 
   function stop(device: DeviceBasic): void {
@@ -173,16 +184,25 @@ export default function App() {
   }
 
   createEffect(() => {
+    const ready = !session.loading() && !session.deviceSnapshotStale() && !session.serviceBusy()
+      && session.deviceActionBusy().length === 0;
+    void upkeep.look(mismatch(), streamsActive(), ready);
+  });
+
+  createEffect(() => {
     const devices = session.devices();
     if (session.deviceSnapshotStale() || session.deviceActionBusy().length > 0) return;
+    // A start would keep the old service from being restarted.
+    if (upkeep.busy() || (mismatch() && !upkeep.asks(mismatch(), streamsActive()))) return;
     const seen = watch.look(
       devices,
-      (device) => startsByItself(optionsOf(device.serial)),
-      (device) => session.hostProbe().reachable && launcher.canStart(device, "extend", optionsOf(device.serial)),
+      (device) => startsByItself(optionsOf(device.serial), session.hostProbe()),
+      (device) => session.hostProbe().reachable
+        && launcher.canStartByItself(device, optionsOf(device.serial).lastUse, optionsOf(device.serial)),
     );
     for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
     for (const device of seen.prepare) void api.preparePorts(device);
-    if (seen.start) void start(seen.start.serial, "extend");
+    if (seen.start) void start(seen.start.serial, optionsOf(seen.start.serial).lastUse, { automatic: true });
   });
 
   createEffect(() => setKnown(rememberDevices(session.devices())));
@@ -203,7 +223,7 @@ export default function App() {
   // native side asks GitHub only once a day.
   createEffect(() => {
     settingsOpen();
-    if (!releaseCheck()) setNewRelease("");
+    if (!releaseCheck()) setNewRelease(null);
     else void api.newerRelease().then(setNewRelease);
   });
 
@@ -239,7 +259,7 @@ export default function App() {
     const poller = createPollingLoop({
       delayMs: POLL_MS,
       // A hidden window keeps looking when something waits for it.
-      shouldPoll: () => (!document.hidden || background() || anyStartsByItself())
+      shouldPoll: () => (!document.hidden || background() || anyStartsByItself(session.hostProbe()))
         && session.deviceActionBusy().length === 0
         && !session.refreshInFlight(),
       work: () => session.refreshSnapshot({ silent: true, forceDevices: false }),
@@ -259,6 +279,13 @@ export default function App() {
       document.removeEventListener("visibilitychange", refreshVisible);
       evdi.dispose();
     });
+
+    const cardAt = (at: { x: number; y: number }) =>
+      document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>("[data-serial]")?.dataset.serial;
+    // Under an open dialog a drop has no place to go.
+    const stopDrops = api.onFileDrop((drag) => void files.drag(drag, cardAt, document.querySelector("dialog[open]") ? [] : serials()))
+      .catch((err: unknown) => console.warn(err));
+    onCleanup(() => void stopDrops.then((stop) => stop?.()));
 
     void api.setBackground(background()).catch((err) => console.warn(err));
     void (async () => {
@@ -326,7 +353,10 @@ export default function App() {
             </section>
           </Show>
 
-          <Show when={upgradeAvailable()}>
+          <Show when={upkeep.busy()}>
+            <p class="loading" role="status"><Loader2 size={18} class="spinning" /> {t("app.upgrading")}</p>
+          </Show>
+          <Show when={upkeep.asks(mismatch(), streamsActive())}>
             <section class="setup" aria-labelledby="upgrade-title">
               <h2 id="upgrade-title">{t("app.upgradeTitle")}</h2>
               <p>{t("app.upgradeText", { service: session.daemonVersion(), panel: session.hostVersion() })}</p>
@@ -386,12 +416,18 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
+                          mirrorAsks={!mirrorsSilently(session.hostProbe())}
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
-                          onInstall={() => void session.installApp(device())}
+                          onReplace={replaceStart(serial)}
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}
                           onOptions={() => setOptionsFor(serial)}
+                          transfer={files.transfers()[serial]}
+                          dropping={files.dropOn() === serial}
+                          onSendFile={() => void files.pick(serial)}
+                          onCancelSend={() => files.cancel(serial)}
+                          onDismissSend={() => files.dismiss(serial)}
                         />
                       );
                     }}
@@ -444,7 +480,7 @@ export default function App() {
           streamsActive={streamsActive()}
           driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== null}
           onReport={writeReport}
-          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases }}
+          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases, open: () => void api.openReleasePage() }}
           background={{
             on: background(),
             keepRunning,
@@ -454,7 +490,6 @@ export default function App() {
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}
           serviceVersion={session.daemonVersion()}
-          updatedAt={session.updatedAt()}
           error={session.error()}
           onClose={() => setSettingsOpen(false)}
           serviceControls={(

@@ -2,12 +2,14 @@
 //! most once a day, from GitHub's public list, and nothing about the user goes
 //! with the question.
 
+use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 const LATEST: &str = "https://api.github.com/repos/ppotepa/WBeam/releases/latest";
+const PAGE: &str = "https://github.com/ppotepa/WBeam/releases/latest";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The first three numbers of "v1.2.3" or "1.2.3.abc". Anything else is none.
@@ -48,16 +50,43 @@ fn newer(tag: &str, installed: &str) -> Option<String> {
     (numbers(tag)? > numbers(installed)?).then(|| tag.trim().trim_start_matches('v').to_string())
 }
 
-/// The version of a release that is newer than this program, if there is one.
+/// Whether apt or dnf has WayBeam's package source, and so brings new versions.
+fn has_package_source(etc: &Path) -> bool {
+    ["apt/sources.list.d", "yum.repos.d"].iter().any(|dir| {
+        fs::read_dir(etc.join(dir)).is_ok_and(|entries| {
+            entries.flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("waybeam"))
+        })
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NewRelease {
+    version: String,
+    /// The system's own updates bring it.
+    from_packages: bool,
+}
+
+/// The release that is newer than this program, if there is one.
 #[tauri::command]
-pub(crate) async fn newer_release() -> Option<String> {
+pub(crate) async fn newer_release() -> Option<NewRelease> {
     tauri::async_runtime::spawn_blocking(|| {
         let cache = crate::state_dir()?.join("latest-release");
-        newer(&latest_tag(&cache, SystemTime::now(), ask_github), &crate::adb::host_expected_apk_version())
+        let version = newer(&latest_tag(&cache, SystemTime::now(), ask_github), &crate::adb::host_expected_apk_version())?;
+        Some(NewRelease { version, from_packages: has_package_source(Path::new("/etc")) })
     })
     .await
     .ok()
     .flatten()
+}
+
+/// Shows the release in the user's browser.
+#[tauri::command]
+pub(crate) fn open_release_page() {
+    if let Ok(mut opener) = Command::new("xdg-open").arg(PAGE).spawn() {
+        // Waited for elsewhere, so that it leaves no dead process behind.
+        std::thread::spawn(move || opener.wait());
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +100,22 @@ mod tests {
         for (tag, installed) in [("v0.1.3", "0.1.3.ab12"), ("v0.1.2", "0.1.3"), ("", "0.1.3"), ("nightly", "0.1.3"), ("v9.0.0", "unknown")] {
             assert_eq!(newer(tag, installed), None, "{tag} {installed}");
         }
+    }
+
+    #[test]
+    fn a_package_source_of_apt_or_dnf_is_recognised() {
+        let etc = std::env::temp_dir().join(format!("wbeam-source-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&etc);
+        fs::create_dir_all(etc.join("apt/sources.list.d")).unwrap();
+        fs::write(etc.join("apt/sources.list.d/other.sources"), "").unwrap();
+        assert!(!has_package_source(&etc));
+        fs::write(etc.join("apt/sources.list.d/waybeam-stable.sources"), "").unwrap();
+        assert!(has_package_source(&etc));
+        fs::remove_file(etc.join("apt/sources.list.d/waybeam-stable.sources")).unwrap();
+        fs::create_dir_all(etc.join("yum.repos.d")).unwrap();
+        fs::write(etc.join("yum.repos.d/waybeam-beta.repo"), "").unwrap();
+        assert!(has_package_source(&etc));
+        fs::remove_dir_all(&etc).unwrap();
     }
 
     #[test]

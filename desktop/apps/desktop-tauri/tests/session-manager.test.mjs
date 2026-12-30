@@ -247,20 +247,25 @@ test("a failed check before connecting reports the reason and sends nothing", as
   assert.deepEqual(session.deviceActionBusy(), []);
 });
 
-test("installing the app refreshes the device and keeps a failure visible", async () => {
-  let installed = false;
+test("a start installs the app first, says so, and stops at a failed installation", async () => {
+  const steps = [];
   let fail = true;
-  const session = createSessionManager(api({
-    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, apkInstalled: installed }], error: null }),
-    installApp: async () => { if (fail) throw new Error("blocked by the device"); installed = true; },
+  let session;
+  session = createSessionManager(api({
+    installApp: async () => {
+      steps.push(["install", ...session.deviceActionBusy()]);
+      if (fail) throw new Error("blocked by the device");
+    },
+    connectDevice: async () => { steps.push(["start", ...session.deviceActionBusy()]); },
   }));
   await session.refreshSnapshot({ forceDevices: true });
-  assert.equal((await session.installApp(device)).ok, false);
+  const go = () => session.connectDevice(device, "virtual_monitor", undefined, undefined, "install");
+  assert.equal((await go()).ok, false);
   assert.equal(session.deviceActionErrors()[device.serial], "blocked by the device");
+  assert.deepEqual(session.deviceActionBusy(), []);
   fail = false;
-  assert.equal((await session.installApp(device)).ok, true);
-  assert.equal(session.deviceActionErrors()[device.serial], undefined);
-  assert.equal(session.devices()[0].apkInstalled, true);
+  assert.equal((await go()).ok, true);
+  assert.deepEqual(steps, [["install", "usb-1:install"], ["install", "usb-1:install"], ["start", "usb-1:connect"]]);
 });
 
 test("live numbers are read only for running streams and never raise an error", async () => {
@@ -389,17 +394,6 @@ test("a failed disconnect stays on the card while the device is still streaming"
   assert.equal((await session.disconnectDevice(device)).ok, false);
   await session.refreshSnapshot({ silent: true, forceDevices: true });
   assert.equal(session.deviceActionErrors()[device.serial], "device_disconnect timeout after 8000ms");
-});
-
-test("a failed install stays on the card while the device is streaming", async () => {
-  const session = createSessionManager(api({
-    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: "STREAMING" }], error: null }),
-    installApp: async () => { throw new Error("install failed"); },
-  }));
-  await session.refreshSnapshot({ forceDevices: true });
-  await session.installApp(device);
-  await session.refreshSnapshot({ silent: true, forceDevices: true });
-  assert.equal(session.deviceActionErrors()[device.serial], "install failed");
 });
 
 test("a device that is back under another serial keeps what was started on it", async () => {

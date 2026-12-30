@@ -70,7 +70,11 @@ export type HostProbeBrief = {
   portalCanExtend?: boolean | null;
   // "setup": needs a permission first. Missing: not known.
   touch?: "ready" | "setup" | "unsupported";
+  // The screens of this computer, where the desktop can mirror one by itself.
+  monitors?: Monitor[];
 };
+
+export type Monitor = { connector: string; name: string; width: number; height: number; primary: boolean };
 
 export type VirtualDoctor = {
   ok: boolean;
@@ -92,7 +96,7 @@ export type VirtualDepsInstallStatus = {
 
 export type ConnectEncoderMode = "h264" | "h265";
 
-export type CaptureBackend = "auto" | "gnome" | "wayland_portal" | "evdi";
+export type CaptureBackend = "auto" | "gnome" | "kde" | "wayland_portal" | "evdi";
 
 export type QualityMode = "adaptive" | "manual";
 
@@ -109,6 +113,10 @@ export type ConnectSessionConfig = {
   manualBitrateKbps?: number;
   touch?: boolean;
   mainScreen?: boolean;
+  // The screen to mirror; missing is the main one.
+  monitor?: string;
+  audio?: boolean;
+  clipboard?: boolean;
 };
 
 // What adb finds on the local network.
@@ -116,3 +124,16 @@ export type WirelessService = { name: string; kind: "connect" | "pairing" | "leg
 
 // A pairing code to show: the device's answer carries the same name.
 export type PairingQr = { name: string; password: string; size: number; path: string };
+
+// Files on their way to one device, as the native side reports them.
+export type Transfer = {
+  running: boolean;
+  name: string;
+  percent: number | null;
+  done: number;
+  total: number;
+  arrived: string[];
+  error: string;
+};
+
+export type NewRelease = { version: string; fromPackages: boolean };

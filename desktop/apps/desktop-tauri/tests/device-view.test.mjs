@@ -21,10 +21,10 @@ test("each situation leads to its own next step", () => {
   assert.equal(view({}, { streamState: "ERROR" }).stage, "failed");
 });
 
-test("an outdated app names both versions", () => {
+test("an outdated app is updated by a start, which is no fault", () => {
   const result = view({ daemonVersion: "0.2" }, { apkMatchesDaemon: false, apkVersion: "0.1" });
   assert.equal(result.stage, "needs-update");
-  assert.match(result.detail, /0\.1.*0\.2/);
+  assert.equal(result.tone, "neutral");
 });
 
 test("a missing app can be installed before the service answers", () => {
@@ -66,7 +66,7 @@ test("a stream without frames is not called working", () => {
 
 test("a start without a picture says what to check", () => {
   const starting = { streamState: "STARTING" };
-  assert.equal(view({}, starting).title, "Starting");
+  assert.equal(view({}, starting).title, "Starting…");
   assert.equal(view({}, starting).detail, "Waiting for the first picture. Wake and unlock the device if its screen is off.");
   const slow = view({ slowStart: true, startingBackend: "evdi" }, starting);
   assert.equal(slow.stage, "starting");
@@ -125,4 +125,14 @@ test("Wi-Fi connections and unready devices are explained", () => {
   assert.match(unreadyDeviceHint("unauthorized"), /tap Allow/);
   assert.match(unreadyDeviceHint("no permissions (user in plugdev group)"), /udev/);
   assert.match(unreadyDeviceHint("recovery"), /recovery/);
+});
+
+test("a running picture shows its size now, and says that GNOME's added display turns with the device", () => {
+  const turned = stats({ size: "1600x2560" });
+  const live = { streamState: "STREAMING" };
+  const added = view({ stats: turned, use: "extend", startingBackend: "gnome" }, live).detail;
+  assert.match(added, /^1600 × 2560, .*turns with the device$/);
+  for (const over of [{ use: "mirror", startingBackend: "gnome" }, { use: "extend", startingBackend: "evdi" }]) {
+    assert.doesNotMatch(view({ stats: turned, ...over }, live).detail, /turns/);
+  }
 });

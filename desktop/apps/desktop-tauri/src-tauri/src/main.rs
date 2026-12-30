@@ -7,6 +7,7 @@ mod branding;
 #[path = "../../../../../host/rust/crates/wbeamd-core/src/domain/device_name.rs"]
 mod device_name;
 mod device_setup;
+mod files;
 mod process_timeout;
 mod release;
 mod report;
@@ -59,6 +60,21 @@ struct HostProbeBrief {
     portal_can_extend: Option<bool>,
     /// "ready", "setup" or "unsupported", see `touch::state`.
     touch: &'static str,
+    monitors: Vec<Monitor>,
+}
+
+/// A screen that the desktop can mirror by itself.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct Monitor {
+    connector: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    primary: bool,
 }
 
 static DEVICE_ACTIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -541,6 +557,7 @@ fn append_start_query_params(
     url: &mut String,
     display_mode: Option<&str>,
     capture_backend: Option<&str>,
+    monitor: Option<&str>,
 ) {
     if let Some(mode_param) = display_mode.and_then(normalize_display_mode_param) {
         url.push_str("&display_mode=");
@@ -552,6 +569,10 @@ fn append_start_query_params(
             url.push_str("&capture_backend=");
             url.push_str(&b);
         }
+    }
+    if let Some(monitor) = monitor.map(str::trim).filter(|monitor| !monitor.is_empty()) {
+        url.push_str("&monitor=");
+        url.push_str(&encode_query_component(monitor));
     }
 }
 
@@ -611,6 +632,7 @@ fn daemon_post_action(
     display_mode: Option<&str>,
     start_patch: Option<&StartConfigPatch>,
     capture_backend: Option<&str>,
+    monitor: Option<&str>,
 ) -> Result<String, String> {
     let control_port = wbeam_control_port();
     let serial_param = encode_query_component(serial);
@@ -618,7 +640,7 @@ fn daemon_post_action(
         "http://127.0.0.1:{control_port}/v1/{action}?serial={serial_param}&stream_port={stream_port}"
     );
     if action == "start" {
-        append_start_query_params(&mut url, display_mode, capture_backend);
+        append_start_query_params(&mut url, display_mode, capture_backend, monitor);
     }
     let body_json = if action == "start" {
         build_start_body_json(start_patch)?
@@ -708,6 +730,7 @@ async fn host_probe_brief() -> HostProbeBrief {
                 evdi_available: false,
                 portal_can_extend: None,
                 touch: "unsupported",
+                monitors: Vec::new(),
             }
         }
     }
@@ -734,6 +757,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
+            monitors: Vec::new(),
         };
     };
 
@@ -750,6 +774,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
+            monitors: Vec::new(),
         };
     }
 
@@ -763,7 +788,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             items
                 .iter()
                 .filter_map(|v| v.as_str())
-                .filter(|backend| matches!(*backend, "gnome" | "evdi" | "wayland_portal"))
+                .filter(|backend| matches!(*backend, "gnome" | "kde" | "evdi" | "wayland_portal"))
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
@@ -795,6 +820,11 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         available_backends,
         evdi_available: json.get("evdi_available").and_then(|v| v.as_bool()).unwrap_or(false),
         portal_can_extend: json.get("portal_can_extend").and_then(|v| v.as_bool()),
+        monitors: json
+            .get("monitors")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().filter_map(|item| Monitor::deserialize(item).ok()).collect())
+            .unwrap_or_default(),
     };
     ui_service_log(
         "host_probe_brief",
@@ -818,8 +848,9 @@ fn resolve_supported_capture_backend(
     let available = |backend: &str| probe.available_backends.iter().any(|v| v == backend);
     let requested = requested.unwrap_or("auto").trim().to_ascii_lowercase();
     match requested.as_str() {
-        // GNOME's own display adds one. It can't show a screen that exists.
-        "gnome" | "" | "auto" if extends && available("gnome") => Ok("gnome"),
+        // GNOME adds a display and mirrors a screen by itself.
+        "gnome" | "" | "auto" if available("gnome") => Ok("gnome"),
+        "kde" | "" | "auto" if extends && available("kde") => Ok("kde"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -840,11 +871,11 @@ fn resolve_supported_capture_backend(
     }
 }
 
-/// Whether a start takes input from the device. GNOME's own display gets it
-/// through GNOME; the other ways need the permission for virtual devices, and
+/// Whether a start takes input from the device. The desktop's own display gets it
+/// through the desktop; the other ways need the permission for virtual devices, and
 /// a display that the desktop knows: the added one or the mirrored one.
 fn input_possible(backend: &str, extends: bool, permission: &str) -> bool {
-    backend == "gnome" || (permission == "ready" && (backend == "evdi" || !extends))
+    matches!(backend, "gnome" | "kde") || (permission == "ready" && (backend == "evdi" || !extends))
 }
 
 #[cfg(test)]
@@ -853,6 +884,7 @@ mod capture_backend_policy_tests {
 
     fn probe(default: &str, available: &[&str]) -> HostProbeBrief {
         HostProbeBrief {
+            monitors: Vec::new(),
             reachable: true,
             os: "linux".into(),
             session: "wayland".into(),
@@ -888,18 +920,31 @@ mod capture_backend_policy_tests {
     }
 
     #[test]
-    fn gnome_adds_displays_itself_and_mirrors_through_the_portal() {
+    fn gnome_adds_and_mirrors_screens_itself() {
         let host = probe("wayland_portal", &["gnome", "wayland_portal", "evdi"]);
         for requested in [None, Some("auto"), Some("gnome")] {
-            assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "gnome");
+            for extends in [true, false] {
+                assert_eq!(resolve_supported_capture_backend(requested, extends, &host).unwrap(), "gnome");
+            }
         }
-        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
-        assert!(resolve_supported_capture_backend(Some("gnome"), false, &host).is_err());
+        let mut url = String::new();
+        super::append_start_query_params(&mut url, Some("duplicate"), Some("gnome"), Some("DP-1&x=1"));
+        assert!(url.ends_with("&capture_backend=gnome&monitor=DP-1%26x%3D1"), "{url}");
         assert_eq!(resolve_supported_capture_backend(Some("evdi"), true, &host).unwrap(), "evdi");
     }
 
     #[test]
-    fn touch_needs_no_permission_on_gnomes_own_display() {
+    fn kde_adds_displays_itself_before_the_portal_and_the_driver() {
+        let host = probe("wayland_portal", &["kde", "wayland_portal", "evdi"]);
+        for requested in [None, Some("auto"), Some("kde")] {
+            assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "kde");
+        }
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+    }
+
+    #[test]
+    fn touch_needs_no_permission_on_the_desktops_own_display() {
+        assert!(input_possible("kde", true, "unsupported"));
         assert!(input_possible("gnome", true, "setup"));
         assert!(!input_possible("evdi", true, "setup"));
         assert!(input_possible("evdi", true, "ready"));
@@ -979,6 +1024,7 @@ fn daemon_start_connect(
     normalized_mode: &str,
     start_patch: &StartConfigPatch,
     connect_capture_backend: Option<&str>,
+    monitor: Option<&str>,
 ) -> Result<String, String> {
     daemon_post_action(
         "start",
@@ -987,6 +1033,7 @@ fn daemon_start_connect(
         Some(normalized_mode),
         Some(start_patch),
         connect_capture_backend,
+        monitor,
     )
     .map_err(|err| {
         ui_service_log(
@@ -1020,6 +1067,9 @@ async fn device_connect(
     device_id: Option<String>,
     touch: Option<bool>,
     main_screen: Option<bool>,
+    monitor: Option<String>,
+    audio: Option<bool>,
+    clipboard: Option<bool>,
 ) -> Result<String, String> {
     let guard = DeviceActionGuard::acquire(&serial)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1027,7 +1077,8 @@ async fn device_connect(
         device_connect_blocking(
             serial, stream_port, display_mode, connect_encoder, connect_size,
             connect_runtime_profile, connect_capture_backend,
-            connect_manual_fps, connect_manual_bitrate_kbps, device_id, touch, main_screen,
+            connect_manual_fps, connect_manual_bitrate_kbps, device_id, touch, main_screen, monitor,
+            audio, clipboard,
         )
     })
     .await
@@ -1048,6 +1099,9 @@ fn device_connect_blocking(
     device_id: Option<String>,
     touch: Option<bool>,
     main_screen: Option<bool>,
+    monitor: Option<String>,
+    audio: Option<bool>,
+    clipboard: Option<bool>,
 ) -> Result<String, String> {
     service_ready_for_device_actions()?;
     let mut effective_stream_port =
@@ -1105,7 +1159,13 @@ fn device_connect_blocking(
                 false
             }
         };
-    let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+    let allowed = touch::Allowed {
+        touch: wants_touch,
+        main_screen,
+        clipboard: clipboard == Some(true),
+        audio: audio == Some(true),
+    };
+    let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), allowed)?;
     adb_prepare_connect(&serial, effective_stream_port, &key)?;
     connect_log(
         &serial,
@@ -1119,11 +1179,12 @@ fn device_connect_blocking(
         &normalized_mode,
         &start_patch,
         Some(supported_backend),
+        monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
     )?;
     if let Some(port) = moved_port(&resp, effective_stream_port) {
         // Another device's stream got the port first. Set the app up for the one in use.
         connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
-        let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+        let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), allowed)?;
         adb_prepare_connect(&serial, port, &key)?;
         effective_stream_port = port;
     }
@@ -1165,7 +1226,7 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
             serial, stream_port, effective_stream_port
         ),
     );
-    let mut res = daemon_post_action("stop", &serial, effective_stream_port, None, None, None);
+    let mut res = daemon_post_action("stop", &serial, effective_stream_port, None, None, None, None);
     if res.is_err() {
         // Fallback: stream port may have drifted from stale UI mapping.
         let control_port = wbeam_control_port();
@@ -1321,7 +1382,11 @@ fn main() {
                 background::show(app);
             }
         }))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if service::unit_file_path().exists() {
+                service::ensure_streamer_entry();
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(branding::APP_NAME);
             }
@@ -1358,8 +1423,13 @@ fn main() {
             background::start_at_login,
             background::set_start_at_login,
             background::notify_if_hidden,
+            files::send_files,
+            files::files_status,
+            files::cancel_files,
+            files::pick_files,
             report::write_problem_report,
             release::newer_release,
+            release::open_release_page,
             adb_pair_device,
             adb_connect_device,
             adb_disconnect_device,

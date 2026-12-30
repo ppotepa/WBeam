@@ -49,7 +49,7 @@ fn autostart_file() -> Option<PathBuf> {
 
 // Desktop Entry rules for a quoted argument: these need a backslash, and the
 // file format doubles every backslash.
-fn quoted(path: &Path) -> String {
+pub(crate) fn quoted(path: &Path) -> String {
     let mut out = String::from("\"");
     for c in path.to_string_lossy().chars() {
         match c {

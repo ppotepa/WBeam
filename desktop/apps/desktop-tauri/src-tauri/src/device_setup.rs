@@ -55,34 +55,49 @@ fn explain_install_failure(output: &str) -> String {
 }
 
 #[tauri::command]
-pub(crate) async fn device_install_app(serial: String) -> Result<String, String> {
+pub(crate) async fn device_install_app(serial: String, replace: Option<bool>) -> Result<String, String> {
     let guard = DeviceActionGuard::acquire(&serial)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        install_app_blocking(&serial)
+        install_app_blocking(&serial, replace == Some(true))
     })
     .await
     .map_err(|e| format!("Installation worker failed: {e}"))?
 }
 
-fn install_app_blocking(serial: &str) -> Result<String, String> {
-    let root = crate::repo_root();
-    let package = find_app_package(&root).ok_or_else(|| "@no-package".to_string())?;
-    crate::ui_service_log("device_install_app", "begin", &format!("serial={serial}"));
+/// Puts the package on the device. `replace` removes an app first that somebody
+/// else signed, and that adb would not update.
+fn install_package(adb: &Path, serial: &str, package: &Path, replace: bool) -> Result<(), String> {
+    if replace {
+        // A failure shows in the installation, which then says why.
+        let _ = command_output_timeout(
+            Command::new(adb).args(["-s", serial, "uninstall", "com.wbeam"]),
+            INSTALL_TIMEOUT,
+            "adb uninstall",
+        )?;
+    }
     let output = command_output_timeout(
-        Command::new("adb").args(["-s", serial, "install", "-r"]).arg(&package),
+        Command::new(adb).args(["-s", serial, "install", "-r"]).arg(package),
         INSTALL_TIMEOUT,
         "adb install",
-    );
-    // The device may have changed even if adb reported an error.
-    forget_device_snapshot(serial);
-    let output = output?;
+    )?;
     let text = combined_output(&output);
     // Old adb versions exit with 0 and print "Failure [...]".
     if !output.status.success() || text.contains("Failure [") {
         crate::ui_service_log("device_install_app", "error", text.trim());
         return Err(explain_install_failure(&text));
     }
+    Ok(())
+}
+
+fn install_app_blocking(serial: &str, replace: bool) -> Result<String, String> {
+    let root = crate::repo_root();
+    let package = find_app_package(&root).ok_or_else(|| "@no-package".to_string())?;
+    crate::ui_service_log("device_install_app", "begin", &format!("serial={serial}"));
+    let installed = install_package(Path::new("adb"), serial, &package, replace);
+    // The device may have changed even if adb reported an error.
+    forget_device_snapshot(serial);
+    installed?;
     crate::ui_service_log("device_install_app", "ok", &format!("serial={serial}"));
 
     let installed = adb_apk_version(serial);
@@ -353,6 +368,29 @@ pub(crate) async fn adb_disconnect_device(serial: String) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_signature_is_replaced_only_when_asked_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wbeam-install-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // An adb that installs only after the other app is gone.
+        let adb = dir.join("adb");
+        let log = dir.join("log");
+        std::fs::write(&adb, format!(
+            "#!/bin/sh\necho \"$3\" >> '{log}'\nif [ \"$3\" = install ] && ! grep -q uninstall '{log}'; then\n  echo 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]'; exit 1\nfi\n",
+            log = log.display(),
+        )).unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let package = dir.join("app.apk");
+        assert_eq!(install_package(&adb, "TESTPAD1", &package, false).unwrap_err(), "@install-signature");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "install\n");
+        install_package(&adb, "TESTPAD1", &package, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "install\nuninstall\ninstall\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn addresses_are_plain_host_and_port() {

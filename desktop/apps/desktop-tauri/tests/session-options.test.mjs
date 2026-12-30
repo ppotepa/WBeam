@@ -5,7 +5,7 @@ import { loadModule } from "./load-module.mjs";
 
 const {
   DEFAULT_SESSION_OPTIONS: defaults, buildSessionConfig, isDefaultOptions, landscapeSize, loadSessionOptions,
-  resolveUseBackend, saveSessionOptions, sizeForPreset, startHint, touchProblem,
+  resolveUseBackend, saveSessionOptions, sizeForPreset, startHint, startsByItself, touchProblem,
 } = await loadModule("../src/managers/sessionOptions.ts");
 
 function memory(initial) {
@@ -118,7 +118,7 @@ test("GNOME's own display adds the screen, with touch and as main screen, withou
   const gnome = probe("wayland_portal", ["gnome", "wayland_portal", "evdi"], { portalCanExtend: true, touch: "setup" });
   assert.equal(resolveUseBackend("extend", defaults, gnome), "gnome");
   assert.equal(resolveUseBackend("extend", way("evdi"), gnome), "evdi");
-  assert.equal(resolveUseBackend("mirror", defaults, gnome), "wayland_portal");
+  assert.equal(resolveUseBackend("mirror", defaults, gnome), "gnome");
   const config = buildSessionConfig("extend", { ...defaults, mainScreen: true }, device(), "gnome");
   assert.equal(config.touch, true);
   assert.equal(config.mainScreen, true);
@@ -175,4 +175,39 @@ test("damaged or outdated saved options fall back field by field", () => {
   const blocked = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
   assert.deepEqual(loadSessionOptions("tablet", blocked), { ...defaults });
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
+});
+
+test("KDE's own display takes touches without driver or permission, and never claims the main screen", () => {
+  const kde = probe("wayland_portal", ["kde", "wayland_portal", "evdi"], { desktop: "kde", touch: "unsupported" });
+  const wanted = { ...defaults, mainScreen: true };
+  assert.equal(resolveUseBackend("extend", wanted, kde), "kde");
+  assert.equal(touchProblem(device(), kde, "kde"), "");
+  const config = buildSessionConfig("extend", wanted, device(), "kde");
+  assert.equal(config.touch, true);
+  assert.equal(config.mainScreen, undefined);
+});
+
+test("GNOME mirrors the chosen screen at once, with touch and without permission or driver", () => {
+  const gnome = probe("wayland_portal", ["gnome", "wayland_portal"], { touch: "setup" });
+  const wanted = { ...defaults, lastUse: "mirror", autoStart: true, monitor: "HDMI-1" };
+  assert.equal(resolveUseBackend("mirror", wanted, gnome), "gnome");
+  assert.ok(startsByItself(wanted, gnome));
+  const screens = [{ connector: "HDMI-1", name: "TV", width: 1920, height: 1080, primary: false }];
+  const config = buildSessionConfig("mirror", wanted, device(), "gnome", screens);
+  assert.equal(config.monitor, "HDMI-1");
+  assert.equal(config.touch, true);
+  // A screen that was unplugged gives way to the main one.
+  assert.equal(buildSessionConfig("mirror", wanted, device(), "gnome", []).monitor, undefined);
+
+  // Elsewhere the desktop asks which screen, so only extending starts by itself.
+  const portal = probe("wayland_portal", ["wayland_portal"]);
+  assert.equal(resolveUseBackend("mirror", wanted, portal), "wayland_portal");
+  assert.ok(!startsByItself(wanted, portal));
+});
+
+test("sound and the shared clipboard go with a start only when the user turned them on", () => {
+  const plain = buildSessionConfig("extend", defaults, device(), "evdi");
+  assert.ok(!plain.audio && !plain.clipboard);
+  const both = buildSessionConfig("mirror", { ...defaults, audio: true, clipboard: true }, device(), "wayland_portal");
+  assert.ok(both.audio && both.clipboard);
 });
