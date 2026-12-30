@@ -357,14 +357,24 @@ fn evdi_lock_path(idx: i32) -> String {
 /// Try to acquire an exclusive, non-blocking flock.  Returns the open File on
 /// success (caller must keep it alive for the duration of capture).
 fn try_evdi_lock(idx: i32) -> Option<std::fs::File> {
-    use std::fs::OpenOptions;
-    let path = evdi_lock_path(idx);
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .ok()?;
+    try_lock(Path::new(&evdi_lock_path(idx)))
+}
+
+/// The file belongs to whoever streamed first, and everybody has to be able to
+/// lock it. Reading is enough for that, and fs.protected_regular forbids
+/// O_CREAT on another user's file in /tmp.
+fn try_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    let open = || std::fs::File::open(path);
+    let file = open().or_else(|_| {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            // Whatever the umask of its creator.
+            Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(0o644)).map(|()| file),
+            // Another streamer was quicker.
+            Err(_) => open(),
+        }
+    })
+    .ok()?;
     let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
     let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
@@ -1084,6 +1094,25 @@ mod tests {
         0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d,
     ];
+
+    #[test]
+    fn another_users_lock_file_still_counts() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("wbeam-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Like a file of another user: there, and not to be written.
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let held = try_lock(&path).expect("locked");
+        assert!(try_lock(&path).is_none(), "taken");
+        drop(held);
+        std::fs::remove_file(&path).unwrap();
+
+        // A new one can be read by everybody.
+        drop(try_lock(&path).expect("created"));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn only_devices_of_the_driver_are_taken() {
