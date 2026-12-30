@@ -11,6 +11,7 @@ export function createStreamWatch() {
   // Stopped by the user and maybe still on their way down.
   const stopping = new Set<string>();
   // Have the ports set up, so that the app opened by itself finds the computer.
+  // By serial: adb sets ports up for a connection, not for a device.
   const prepared = new Set<string>();
   // Devices without USB debugging that were switched over by themselves.
   const asked = new Set<string>();
@@ -51,13 +52,13 @@ export function createStreamWatch() {
     // One at a time: the next look takes the next one.
     const start = devices.find((device) => !held.has(device.deviceId) && !active(device) && wanted(device) && ready(device));
     if (start) held.add(start.deviceId);
-    for (const id of prepared) if (!byId.has(id)) prepared.delete(id);
+    for (const serial of prepared) if (!devices.some((device) => device.serial === serial)) prepared.delete(serial);
     // A start sets the ports up itself.
     // Over a cable without USB debugging there are no ports to set up.
     const prepare = devices.filter((device) => !device.usbState && device.apkInstalled
-      && device !== start && !prepared.has(device.deviceId));
-    for (const device of prepare) prepared.add(device.deviceId);
-    if (start) prepared.add(start.deviceId);
+      && device !== start && !prepared.has(device.serial));
+    for (const device of prepare) prepared.add(device.serial);
+    if (start) prepared.add(start.serial);
     // Without USB debugging the cable is switched over first; the start follows
     // when the app answers.
     for (const id of asked) if (!byId.has(id)) asked.delete(id);
