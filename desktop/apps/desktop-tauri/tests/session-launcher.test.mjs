@@ -36,6 +36,18 @@ async function setup(over = {}) {
   return { world, session, launcher: createSessionLauncher(api, session) };
 }
 
+test("a device on the cable and over Wi-Fi gets one picture, not two", async () => {
+  const wifi = (over) => device({ serial: "192.0.2.20:41234", deviceId: "TESTPAD1/00112233", ...over });
+  const cable = (over) => device({ serial: "usb:TESTPAD1", deviceId: "usb:TESTPAD1", usbState: "ready", ...over });
+  const { world, session, launcher } = await setup({ devices: [wifi(), cable()] });
+  assert.deepEqual(launcher.eligible().map((found) => found.serial), ["usb:TESTPAD1"]);
+  assert.equal(launcher.canStartByItself(wifi(), "extend", defaults), true);
+  world.devices = [wifi(), cable({ streamState: "STREAMING" })];
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.deepEqual(launcher.eligible(), []);
+  assert.equal(launcher.canStartByItself(wifi(), "extend", defaults), false);
+});
+
 test("extending uses the driver and asks for a new display", async () => {
   const { world, launcher } = await setup();
   const result = await launcher.start("tablet", "extend", defaults);

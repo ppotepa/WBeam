@@ -151,7 +151,7 @@ h3 { font-size: 15px; font-weight: 650; }
 .changed-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .device-state { display: flex; gap: 10px; align-items: flex-start; }
 .device-state svg { margin-top: 2px; }
-.device-state p { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.device-state p { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; white-space: pre-line; }
 .dot { flex: none; width: 10px; height: 10px; margin: 6px 4px 0; border-radius: 50%; border: 2px solid var(--control); }
 .tone-ok svg { color: var(--ok); }
 .tone-warn svg { color: var(--warn); }

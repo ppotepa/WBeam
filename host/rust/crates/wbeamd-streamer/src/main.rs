@@ -73,7 +73,6 @@ struct Cast {
     placement: SharedPlacement,
     mirror: bool,
     kde: bool,
-    /// The display, once GNOME shows it.
     /// Where a pen with pressure belongs.
     pen: Option<PenScreen>,
 }
@@ -85,7 +84,7 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
     if let PreparedCapture::Wlroots(screen) = capture {
         let (remote, ended) = (screen.remote.clone(), Arc::clone(&screen.ended));
         let placement = Arc::clone(&screen.placement);
-        return Some(Cast { remote, ended, placement, mirror: false, kde: true, shown: None });
+        return Some(Cast { remote, ended, placement, mirror: false, kde: true, pen: None });
     }
     let PreparedCapture::Wayland(PipeWireStream { source, .. }) = capture else {
         return None;

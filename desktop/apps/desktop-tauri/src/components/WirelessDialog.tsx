@@ -187,7 +187,8 @@ export function WirelessDialog(props: {
             >
               {(shown) => (
                 <>
-                  <p class="hint">{t("wifi.qrHint")}</p>
+                  {/* The button that was pressed is gone; this says what to do now. */}
+                  <p class="hint" tabindex="-1" ref={(hint) => queueMicrotask(() => hint.focus())}>{t("wifi.qrHint")}</p>
                   {/* Four white squares around it, or a camera does not find it. */}
                   <svg class="qr" role="img" aria-label={t("wifi.qrLabel")} viewBox={`-4 -4 ${shown().size + 8} ${shown().size + 8}`}>
                     <rect x="-4" y="-4" width="100%" height="100%" fill="#fff" />

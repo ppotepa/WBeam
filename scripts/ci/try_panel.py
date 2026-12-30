@@ -22,6 +22,7 @@ background = []
 CABLE = "TESTPAD1\tdevice\n"
 EXTEND = "Extend desktop to Test Slate"
 STOP = "Stop Test Slate"
+MIRROR = "Mirror a screen on Test Slate"
 
 
 def step(text):
@@ -93,13 +94,20 @@ def starts():
         return []
 
 
-def displays():
+def layout():
+    """The connected screens and which of them is the main one."""
     if not gnome:
-        out = subprocess.run(["kscreen-doctor", "-o"], capture_output=True, text=True).stdout
-        return out.count("Output:")
+        out = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout
+        outputs = [output for output in json.loads(out)["outputs"] if output["enabled"]]
+        return [output["name"] for output in outputs], min(outputs, key=lambda output: output["priority"])["name"]
     state = ui.call("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
                     "org.gnome.Mutter.DisplayConfig.GetCurrentState")
-    return len(state[1])
+    main = next(logical[5][0][0] for logical in state[2] if logical[4])
+    return [monitor[0][0] for monitor in state[1]], main
+
+
+def displays():
+    return len(layout()[0])
 
 
 def service(path, *more):
@@ -187,8 +195,19 @@ start_panel()
 ui.until(lambda: ui.find("Install and turn on"), 30, "the set-up button")
 step(f"speed, start: the window can be used after {time.monotonic() - began:.1f} s")
 ui.wait_text(f"Android devices as displays for {computer}")
+own_screen = layout()[1]
 shot("01-first-start")
 ui.press("Install and turn on")
+if not gnome:
+    # KDE lets the streamer add a display only once a desktop file names it.
+    ui.wait_text("KDE is not ready yet", 30)
+    shot("02-kde-not-ready")
+    entry = Path.home() / ".local/share/applications/waybeam-streamer.desktop"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(re.sub(r"(?m)^Exec=.*", f"Exec={installed}/bin/wbeamd-streamer",
+                            (here / "../../config/waybeam-streamer.desktop").read_text()))
+    ui.until(lambda: "KDE is not ready yet" not in ui.words(), 60, "KDE to allow the streamer")
+    step("ok: KDE says what is missing, and notices when it no longer is")
 ui.until(lambda: ui.find(EXTEND), 30, "the offer to extend")
 assert service("health")["build_revision"] == "0.1.3-test"
 assert (runtime / "systemctl/enabled").exists(), "the service would not start with the session"
@@ -212,6 +231,35 @@ ui.until(lambda: displays() == 1, what="the display to go")
 ui.until(lambda: ui.find(EXTEND), what="the offer to extend again")
 assert len(starts()) == 1
 step("ok: Stop ends it")
+
+# Mirroring shows the screen there is, without a question from the desktop.
+seen_before = len(starts())
+ui.press(MIRROR)
+ui.until(lambda: len(starts()) > seen_before, what="the app to be opened for the mirror")
+client, seen, _ = picture_from(starts()[-1], 12)
+ui.until(lambda: ui.find(STOP), 30, "Stop")
+client.wait(timeout=40)
+picture = json.loads(seen.read_text())
+assert picture["frames"] >= 1 and displays() == 1, picture
+ui.press(STOP)
+ui.until(lambda: ui.find(MIRROR), 30, "the offer to mirror again")
+step(f"ok: Mirror gives a {picture['size'][0]}x{picture['size'][1]} picture of the screen, without a question")
+
+# The new display as the main screen, and the old one back after Stop.
+ui.press("Options for Test Slate")
+ui.press("Make it the main screen")
+ui.press("Save")
+client, seen, _ = picture_from(extend(), 15)
+ui.until(lambda: displays() == 2 and layout()[1] != own_screen, 30, "the new display to become the main screen")
+ui.until(lambda: ui.find(STOP), 30, "Stop")
+client.wait(timeout=40)
+ui.press(STOP)
+ui.until(lambda: layout() == ([own_screen], own_screen), 30, "the old main screen")
+step("ok: the added display becomes the main screen, and the old one is back after Stop")
+ui.press("Options for Test Slate (changed)")
+ui.press("Make it the main screen")
+ui.press("Save")
+ui.until(lambda: ui.find("Options for Test Slate"), what="the options as before")
 
 # Closing the window, once the user wants it to stay.
 ui.press("Settings")

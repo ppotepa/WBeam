@@ -185,11 +185,6 @@ test("KDE's own display takes touches without driver or permission, and can be t
   const config = buildSessionConfig("extend", wanted, device(), "kde");
   assert.equal(config.touch, true);
   assert.equal(config.mainScreen, true);
-  // It mirrors the chosen screen itself, also with touch.
-  const monitors = [{ connector: "HDMI-1", name: "HDMI-1", width: 1920, height: 1080, primary: false }];
-  assert.equal(resolveUseBackend("mirror", wanted, kde), "kde");
-  const mirror = buildSessionConfig("mirror", { ...wanted, monitor: "HDMI-1" }, device(), "kde", monitors);
-  assert.equal(mirror.monitor, "HDMI-1");
 });
 
 test("Sway adds its own display with touch, and mirroring goes through screen sharing", () => {
@@ -199,6 +194,15 @@ test("Sway adds its own display with touch, and mirroring goes through screen sh
   assert.equal(touchProblem(device(), sway, "wlroots"), "");
   assert.equal(buildSessionConfig("extend", wanted, device(), "wlroots").touch, true);
   assert.equal(resolveUseBackend("mirror", wanted, sway), "wayland_portal");
+});
+
+test("KDE mirrors the chosen screen at once, and so can start by itself", () => {
+  const kde = probe("wayland_portal", ["kde", "wayland_portal"], { desktop: "kde", touch: "unsupported" });
+  const wanted = { ...defaults, lastUse: "mirror", autoStart: true, monitor: "HDMI-A-1" };
+  assert.equal(resolveUseBackend("mirror", wanted, kde), "kde");
+  assert.ok(startsByItself(wanted, kde));
+  const screens = [{ connector: "HDMI-A-1", name: "TV", width: 1920, height: 1080, primary: false }];
+  assert.equal(buildSessionConfig("mirror", wanted, device(), "kde", screens).monitor, "HDMI-A-1");
 });
 
 test("GNOME mirrors the chosen screen at once, with touch and without permission or driver", () => {
