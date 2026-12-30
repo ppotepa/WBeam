@@ -26,6 +26,21 @@ pub use selector::{Encoder, Kind};
 
 /// The element that encodes `requested` (`h264` or `h265`) at this size: the
 /// first that encodes test pictures, hardware before software.
+/// Whether `encoder` really encodes pictures of this size.
+pub fn try_encoder(
+    encoder: &Encoder,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    nv_preset: &str,
+) -> Result<(), String> {
+    let picture = probe::Picture { width, height, fps };
+    probe::try_out(encoder, &picture, |enc| {
+        configure_encoder(enc, encoder, bitrate_kbps, fps, nv_preset, false, 0);
+    })
+}
+
 pub fn pick_encoder(
     requested: &str,
     width: u32,
@@ -39,11 +54,8 @@ pub fn pick_encoder(
             .iter()
             .map(|factory| factory.name().to_string())
             .collect();
-    let picture = probe::Picture { width, height, fps };
     let (chosen, refused) = selector::choose(selector::candidates(requested, &installed)?, |encoder| {
-        probe::try_out(encoder, &picture, |enc| {
-            configure_encoder(enc, encoder, bitrate_kbps, fps, nv_preset, false, 0);
-        })
+        try_encoder(encoder, width, height, fps, bitrate_kbps, nv_preset)
     });
     for (factory, why) in &refused {
         println!("[wbeam] encoder {factory} refused at {width}x{height}: {why}");

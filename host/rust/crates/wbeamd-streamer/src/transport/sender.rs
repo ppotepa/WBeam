@@ -40,6 +40,7 @@ const STALLED_CLIENT_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct CachedKeyframe {
+    size: (u32, u32),
     pts_us: u64,
     buffer: Arc<gst::Buffer>,
 }
@@ -48,6 +49,7 @@ struct EncodedFrame {
     pts_us: u64,
     /// Unknown for a frame that was not seen going in.
     captured: Option<Instant>,
+    size: (u32, u32),
     is_key: bool,
     buffer: Arc<gst::Buffer>,
 }
@@ -146,8 +148,6 @@ struct SenderRuntime {
     frame_budget_ms: u64,
     pull_timeout_ms: u64,
     disconnect_on_timeout: bool,
-    width: u32,
-    height: u32,
     /// Where lines for the daemon go.
     announce: fn(&str),
 }
@@ -173,8 +173,6 @@ impl SenderRuntime {
             frame_budget_ms,
             pull_timeout_ms,
             disconnect_on_timeout: cfg.disconnect_on_timeout,
-            width: cfg.width,
-            height: cfg.height,
             announce: |line| println!("{line}"),
         }
     }
@@ -387,8 +385,22 @@ fn producer_frame(
     sample: gst::Sample,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
     link: &Link,
+    announce: fn(&str),
 ) -> Option<EncodedFrame> {
     let buf = sample.buffer()?;
+    let new_size = sample.caps().and_then(|caps| {
+        let caps = caps.structure(0)?;
+        let width = caps.get::<i32>("width").ok()?;
+        Some((width as u32, caps.get::<i32>("height").ok()? as u32))
+    });
+    if new_size.is_some_and(|size| link.resize(size)) {
+        *lock(last_keyframe) = None;
+        let (width, height) = link.size();
+        announce(&format!(
+            "WBEAM_EVENT:{{\"event\":\"size\",\"width\":{width},\"height\":{height}}}"
+        ));
+    }
+    let size = link.size();
     // Encoders may shift the timestamps, but not the time in the pipeline.
     let running_time = sample
         .segment()
@@ -406,6 +418,7 @@ fn producer_frame(
     if is_key {
         if let Ok(mut guard) = last_keyframe.lock() {
             *guard = Some(CachedKeyframe {
+                size,
                 pts_us,
                 buffer: Arc::clone(&buffer),
             });
@@ -414,6 +427,7 @@ fn producer_frame(
     Some(EncodedFrame {
         pts_us,
         captured,
+        size,
         is_key,
         buffer,
     })
@@ -490,7 +504,7 @@ fn spawn_producer(
             let Some(sample) = appsink.try_pull_sample(runtime.pull_timeout()) else {
                 continue;
             };
-            let Some(frame) = producer_frame(sample, &last_keyframe, &link) else {
+            let Some(frame) = producer_frame(sample, &last_keyframe, &link, runtime.announce) else {
                 continue;
             };
             let queued = enqueue_frame(&tx, frame, queue_mode, &stop, &queue_stats);
@@ -609,10 +623,11 @@ fn send_cached_keyframe(
     conn: &mut TcpStream,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
     seq: &mut u32,
+    size: (u32, u32),
 ) -> io::Result<()> {
     // Copied out of the lock: a slow client must not block the producer.
     let cached = last_keyframe.lock().ok().and_then(|guard| guard.clone());
-    let Some(kf) = cached else {
+    let Some(kf) = cached.filter(|kf| kf.size == size) else {
         return Ok(());
     };
     let Ok(map) = kf.buffer.map_readable() else {
@@ -786,8 +801,8 @@ fn run_client_session(
 }
 
 impl SenderRuntime {
-    fn hello(&self, session_id: u64, flags: u8) -> [u8; 24] {
-        build_hello(session_id, self.codec_flags | flags, self.width, self.height, self.fps)
+    fn hello(&self, session_id: u64, flags: u8, size: (u32, u32)) -> [u8; 24] {
+        build_hello(session_id, self.codec_flags | flags, size.0, size.1, self.fps)
     }
 }
 
@@ -807,11 +822,12 @@ fn stream_to_client(
         mut conn,
         session_id,
         greeted,
+        size,
         latency,
         ..
     } = client;
     if !greeted {
-        if let Err(e) = conn.write_all(&runtime.hello(session_id, 0)) {
+        if let Err(e) = conn.write_all(&runtime.hello(session_id, 0, size)) {
             return format!("HELLO handshake failed: {e}");
         }
     }
@@ -825,7 +841,7 @@ fn stream_to_client(
     // depend on frames this client never got, so have the next one start afresh
     // and send nothing before it: full pictures can be seconds apart.
     let mut seq = 0u32;
-    if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq) {
+    if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq, size) {
         return err.to_string();
     }
     // Drops from before this client do not concern it.
@@ -836,6 +852,10 @@ fn stream_to_client(
     let mut awaits_keyframe = true;
 
     while !stop.load(Ordering::Acquire) {
+        // The client learns the size from HELLO, so it has to come again.
+        if link.size() != size {
+            return "the picture has a new size".into();
+        }
         if let Some(line) = lock(&latency).report(Instant::now()) {
             (runtime.announce)(&line);
         }
@@ -857,6 +877,10 @@ fn stream_to_client(
             }
             continue;
         };
+        // Left in the queue from before a new size.
+        if frame.size != size {
+            continue;
+        }
         awaits_keyframe &= !frame.is_key;
         if awaits_keyframe {
             // Ask again if the request got lost.
@@ -909,14 +933,18 @@ fn run_accept_loop(
     while !stop.load(Ordering::Acquire) {
         match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
             ConnectionOutcome::Connected(conn, address) => match key() {
-                Some(key) => door.admit(conn, address, &key, |session_id| {
-                    runtime.hello(session_id, HELLO_AUTH).to_vec()
-                }),
+                Some(key) => {
+                    let size = link.size();
+                    door.admit(conn, address, &key, size, |session_id| {
+                        runtime.hello(session_id, HELLO_AUTH, size).to_vec()
+                    })
+                }
                 None => {
                     if !std::mem::replace(&mut warned, true) {
                         println!("[wbeam-framed] WARN: the panel gave no key, so any program that reaches this port gets the picture");
                     }
-                    let client = Client::new(conn, address, rand::thread_rng().gen());
+                    let session_id = rand::thread_rng().gen();
+                    let client = Client::new(conn, address, session_id, link.size());
                     serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link);
                 }
             },
@@ -1087,6 +1115,7 @@ mod tests {
         EncodedFrame {
             pts_us: 0,
             captured: None,
+            size: (0, 0),
             is_key,
             buffer: Arc::new(gst::Buffer::from_slice(vec![fill; len])),
         }
@@ -1123,8 +1152,6 @@ mod tests {
             frame_budget_ms: 17,
             pull_timeout_ms: 20,
             disconnect_on_timeout: false,
-            width: 1280,
-            height: 800,
             announce: note,
         }
     }
@@ -1173,7 +1200,7 @@ mod tests {
         request_keyframe: &dyn Fn() -> bool,
     ) {
         run_client_session(
-            Client::new(host, "127.0.0.1:1".parse().unwrap(), 1),
+            Client::new(host, "127.0.0.1:1".parse().unwrap(), 1, (0, 0)),
             runtime,
             request_keyframe,
             rx,
@@ -1412,6 +1439,7 @@ mod tests {
         let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
         let cached = frame(true, 7, 5_000);
         let last_keyframe = Arc::new(Mutex::new(Some(CachedKeyframe {
+            size: (0, 0),
             pts_us: 0,
             buffer: cached.buffer,
         })));
@@ -1438,7 +1466,7 @@ mod tests {
             };
             let started_at = Instant::now();
             run_client_session(
-                Client::new(host, "127.0.0.1:1".parse().unwrap(), 1),
+                Client::new(host, "127.0.0.1:1".parse().unwrap(), 1, (0, 0)),
                 test_runtime(),
                 &request,
                 &rx,
@@ -1488,6 +1516,7 @@ mod tests {
         let served = Arc::clone(&link);
         let sender = thread::spawn(move || {
             let last_keyframe = Arc::new(Mutex::new(Some(CachedKeyframe {
+                size: (0, 0),
                 pts_us: 0,
                 buffer: frame(true, 7, 500).buffer,
             })));
@@ -1551,6 +1580,58 @@ mod tests {
         drop(client);
         let lines = sender.join().unwrap();
         assert_eq!(lines, ["client_connected", "client_disconnected"], "only the one with the key counts");
+    }
+
+    #[test]
+    fn after_a_new_size_the_client_connects_again_and_learns_it() {
+        use std::io::Read;
+        init_gst();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = || {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut hello = [0u8; 24];
+            client.read_exact(&mut hello).unwrap();
+            let side = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]);
+            (client, (side(16), side(18)))
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        let link = Arc::new(Link::new(640, 400));
+        let served = Arc::clone(&link);
+        let last_keyframe = Arc::new(Mutex::new(None));
+        let cached = Arc::clone(&last_keyframe);
+        let sender = thread::spawn(move || {
+            let (runtime, stats) = (test_runtime(), QueueStats::new());
+            let frames = Arc::new(AtomicU64::new(0));
+            run_accept_loop(
+                &listener, runtime, &|| true, 1_000, &rx, &cached, &stopped, &frames, &stats,
+                None, &|| None, &served,
+            );
+        });
+
+        let (mut first, size) = connect();
+        assert_eq!(size, (640, 400));
+        // The first picture of the new size comes from the encoder.
+        let caps = gst::Caps::builder("video/x-h264")
+            .field("width", 800)
+            .field("height", 500)
+            .build();
+        let picture = gst::Buffer::from_slice(vec![9u8; 100]);
+        let sample = gst::Sample::builder().buffer(&picture).caps(&caps).build();
+        producer_frame(sample, &last_keyframe, &link, note).unwrap();
+        assert_eq!(announced(), ["size"]);
+        assert_eq!(first.read(&mut [0u8; 64]).unwrap(), 0, "the old client stayed");
+
+        let (mut second, size) = connect();
+        assert_eq!(size, (800, 500));
+        assert_eq!(read_frame(&mut second).2, vec![9u8; 100]);
+        stop.store(true, Ordering::Release);
+        drop(second);
+        sender.join().unwrap();
     }
 
     #[test]
@@ -1628,12 +1709,14 @@ mod tests {
         let frame = EncodedFrame {
             pts_us: 1,
             captured: None,
+            size: (0, 0),
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![1u8, 2, 3])),
         };
         let another = EncodedFrame {
             pts_us: 2,
             captured: None,
+            size: (0, 0),
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![4u8, 5, 6])),
         };
@@ -1667,12 +1750,14 @@ mod tests {
         let first = EncodedFrame {
             pts_us: 1,
             captured: None,
+            size: (0, 0),
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![1u8])),
         };
         let second = EncodedFrame {
             pts_us: 2,
             captured: None,
+            size: (0, 0),
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![2u8])),
         };

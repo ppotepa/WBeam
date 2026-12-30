@@ -1,18 +1,33 @@
 //! What the daemon can change while the stream runs, as lines on stdin.
 
 use std::io::BufRead;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-use crate::encode::Rate;
+use gstreamer as gst;
+use gstreamer::prelude::*;
+
+use crate::encode::{try_encoder, Encoder, Rate};
 use crate::transport::Link;
 
 const MIN_KBPS: u32 = 1_000;
 const MAX_KBPS: u32 = 300_000;
+/// Width and height that a new picture size may have.
+const SIDES: std::ops::RangeInclusive<u32> = 64..=8192;
+
+/// Where the size of the picture is set, and what has to cope with it.
+pub(super) struct Scaled {
+    /// The capsfilter in front of the encoder.
+    pub caps: gst::Element,
+    pub encoder: Encoder,
+    pub fps: u32,
+    pub nv_preset: String,
+}
 
 pub(crate) struct Control {
     rate: Mutex<Rate>,
     link: Arc<Link>,
+    scaled: Scaled,
 }
 
 /// The new limit of a `bitrate <kbit/s>` line. None for every other line.
@@ -23,8 +38,60 @@ fn bitrate_of(line: &str) -> Option<u32> {
 }
 
 impl Control {
-    pub(super) fn new(rate: Rate, link: Arc<Link>) -> Arc<Self> {
-        Arc::new(Self { rate: Mutex::new(rate), link })
+    pub(super) fn new(rate: Rate, link: Arc<Link>, scaled: Scaled) -> Arc<Self> {
+        Arc::new(Self { rate: Mutex::new(rate), link, scaled })
+    }
+
+    fn rate(&self) -> std::sync::MutexGuard<'_, Rate> {
+        self.rate.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Where to send the width and height that the picture shall have from now
+    /// on. The encoder starts anew with them, and the client, which is told the
+    /// size only in HELLO, is made to connect again.
+    #[allow(dead_code)] // For the view messages of the app.
+    pub(crate) fn sizes(self: &Arc<Self>) -> mpsc::Sender<(u32, u32)> {
+        let (sender, wanted) = mpsc::channel::<(u32, u32)>();
+        let control = Arc::clone(self);
+        thread::spawn(move || {
+            while let Ok(mut size) = wanted.recv() {
+                // Only the last of several counts.
+                while let Ok(newer) = wanted.try_recv() {
+                    size = newer;
+                }
+                control.resize(size.0, size.1);
+            }
+        });
+        sender
+    }
+
+    fn resize(&self, width: u32, height: u32) {
+        // The encoders take only even sides.
+        let (width, height) = (width & !1, height & !1);
+        let Scaled { caps, encoder, fps, nv_preset } = &self.scaled;
+        let mut wanted = caps.property::<gst::Caps>("caps");
+        let now = wanted
+            .structure(0)
+            .map(|now| (now.get::<i32>("width"), now.get::<i32>("height")));
+        if matches!(now, Some((Ok(w), Ok(h))) if (w, h) == (width as i32, height as i32)) {
+            return;
+        }
+        let kbps = self.rate().kbps();
+        let refusal = if SIDES.contains(&width) && SIDES.contains(&height) {
+            try_encoder(encoder, width, height, *fps, kbps, nv_preset).err()
+        } else {
+            Some("no picture can have this size".to_string())
+        };
+        if let Some(why) = refusal {
+            eprintln!("[wbeam] The picture keeps its size, because it cannot be encoded at {width}x{height}: {why}");
+            return;
+        }
+        if let Some(wanted) = wanted.make_mut().structure_mut(0) {
+            wanted.set("width", width as i32);
+            wanted.set("height", height as i32);
+        }
+        caps.set_property("caps", wanted);
+        println!("[wbeam] picture size now {width}x{height}");
     }
 
     /// What the sender needs to know of the pipeline.
@@ -39,10 +106,7 @@ impl Control {
                 return;
             };
             if let Some(kbps) = bitrate_of(&line) {
-                self.rate
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .set(kbps);
+                self.rate().set(kbps);
             }
         }
     }
@@ -56,9 +120,7 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::{configure_encoder, Encoder, Kind};
-    use gstreamer as gst;
-    use gstreamer::prelude::*;
+    use crate::encode::{configure_encoder, Kind};
     use gstreamer_app as gst_app;
 
     #[test]
@@ -97,7 +159,13 @@ mod tests {
             let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
             let encoder = Encoder { kind, hevc: kind == Kind::X265, factory: factory.into() };
             let rate = configure_encoder(&enc, &encoder, 1_000, 60, "p4", false, 0);
-            let control = Control::new(rate, Default::default());
+            let scaled = Scaled {
+                caps: make("capsfilter"),
+                encoder,
+                fps: 60,
+                nv_preset: "p4".into(),
+            };
+            let control = Control::new(rate, Default::default(), scaled);
             let pipeline = gst::Pipeline::new();
             pipeline.add_many([&src, &enc, &sink]).unwrap();
             gst::Element::link_many([&src, &enc, &sink]).unwrap();

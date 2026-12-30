@@ -22,7 +22,7 @@ use crate::cli::ResolvedConfig;
 use crate::encode::{configure_encoder, threads, Encoder, Rate};
 use crate::transport::Link;
 
-use super::control::Control;
+use super::control::{Control, Scaled};
 use super::profile::BufferProfile;
 use caps::{raw_caps, sink_caps, source_hint_caps};
 use runtime::PipelineRuntime;
@@ -371,10 +371,16 @@ pub fn make_pipeline(
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
 
-    let link = Arc::new(Link::default());
+    let link = Arc::new(Link::new(cfg.width, cfg.height));
     attach_capture_probe(&elements.q1, Arc::clone(&link));
     let fps_counter = attach_fps_probe(&elements.sink);
-    Ok((pipeline, appsink, fps_counter, Control::new(rate, link)))
+    let scaled = Scaled {
+        caps: elements.caps1.clone(),
+        encoder: encoder.clone(),
+        fps: cfg.fps,
+        nv_preset: cfg.nv_preset.clone(),
+    };
+    Ok((pipeline, appsink, fps_counter, Control::new(rate, link, scaled)))
 }
 
 #[cfg(test)]
@@ -501,6 +507,53 @@ mod tests {
             .and_then(|segment| segment.to_running_time(frame.buffer().unwrap().pts()))
             .unwrap();
         assert!(control.link().captures.of(running_time.nseconds()).is_some());
+    }
+
+    /// The size and whether it is a full picture, of the next encoded frame.
+    fn next_picture(sink: &gst_app::AppSink) -> (i32, i32, bool) {
+        let sample = sink.try_pull_sample(gst::ClockTime::from_seconds(5)).expect("no frame");
+        let caps = sample.caps().unwrap().structure(0).unwrap();
+        let is_key = !sample.buffer().unwrap().flags().contains(gst::BufferFlags::DELTA_UNIT);
+        (caps.get("width").unwrap(), caps.get("height").unwrap(), is_key)
+    }
+
+    #[test]
+    fn a_new_size_reaches_every_running_encoder() {
+        init_gst();
+        let cfg = ResolvedConfig {
+            encoder: "h264".to_string(),
+            width: 640,
+            height: 400,
+            ..test_config()
+        };
+        for kind in [Kind::X264, Kind::X265, Kind::OpenH264] {
+            let encoder = software(kind);
+            if gst::ElementFactory::find(&encoder.factory).is_none() {
+                eprintln!("skipped: {} is not installed", encoder.factory);
+                continue;
+            }
+            let capture = PreparedCapture::BenchmarkGame;
+            let (pipeline, sink, _, control) =
+                make_pipeline(&capture, &cfg, &encoder, true).unwrap();
+            pipeline.set_state(gst::State::Playing).unwrap();
+            assert_eq!(next_picture(&sink), (640, 400, true));
+
+            let sizes = control.sizes();
+            // No encoder here can do the first; the odd sides of the second are
+            // made even.
+            for wanted in [(20_000, 400), (801, 501)] {
+                sizes.send(wanted).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            let first_new = (0..300)
+                .map(|_| next_picture(&sink))
+                .find(|picture| picture.0 != 640)
+                .expect("the size stayed");
+            let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
+            pipeline.set_state(gst::State::Null).unwrap();
+            // A decoder can start with the first picture of the new size.
+            assert_eq!(first_new, (800, 500, true), "{}: {error:?}", encoder.factory);
+        }
     }
 
     /// One white BGRx frame without a pixel aspect ratio, as EVDI delivers it,

@@ -29,11 +29,18 @@ pub(super) struct Client {
     pub decoder: Option<Decoder>,
     /// Whether it has the HELLO already, sent before it proved the key.
     pub greeted: bool,
+    /// The picture size that its HELLO names.
+    pub size: (u32, u32),
     pub latency: SharedLatency,
 }
 
 impl Client {
-    pub(super) fn new(conn: TcpStream, address: SocketAddr, session_id: u64) -> Self {
+    pub(super) fn new(
+        conn: TcpStream,
+        address: SocketAddr,
+        session_id: u64,
+        size: (u32, u32),
+    ) -> Self {
         let latency = SharedLatency::new(Latency::new(Instant::now()).into());
         Self {
             conn,
@@ -41,6 +48,7 @@ impl Client {
             session_id,
             decoder: None,
             greeted: false,
+            size,
             latency,
         }
     }
@@ -70,6 +78,7 @@ impl Door {
         conn: TcpStream,
         address: SocketAddr,
         key: &str,
+        size: (u32, u32),
         hello: impl Fn(u64) -> Vec<u8>,
     ) {
         self.forget_done();
@@ -84,7 +93,7 @@ impl Door {
             return;
         };
         self.waiting.push_back((watched, Arc::clone(&held)));
-        let mut client = Client::new(conn, address, session_id);
+        let mut client = Client::new(conn, address, session_id, size);
         let mut decoder = Decoder::new(key, session_id);
         let latency = Arc::clone(&client.latency);
         decoder.on_shown(move |seq| lock(&latency).shown(seq, Instant::now()));
