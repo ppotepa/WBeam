@@ -68,10 +68,10 @@ DESCRIPTION="WayBeam shows an extra display of a Linux Wayland desktop on an And
  tablet or phone, over USB or Wi-Fi, and passes on touch, pen and keyboard."
 
 # Library packages are found in the programs; these are only loaded at run time.
-DEB_DEPENDS="adb, curl, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire"
+DEB_DEPENDS="adb, curl, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire, pipewire-bin"
 DEB_RECOMMENDS="pkexec, libmtp-runtime"
 DEB_SUGGESTS="libevdi1 | libevdi0, evdi-dkms"
-RPM_REQUIRES=(android-tools curl gstreamer1-plugins-base gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 pipewire-gstreamer)
+RPM_REQUIRES=(android-tools curl gstreamer1-plugins-base gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 pipewire-gstreamer pipewire-utils)
 
 build_deb() {
   local arch libraries

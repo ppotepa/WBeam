@@ -1,5 +1,6 @@
 //! What the pipeline and the sender tell each other while the stream runs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::aux_queue::AuxQueue;
@@ -11,6 +12,8 @@ pub(crate) struct Link {
     pub(crate) aux: AuxQueue,
     /// Width and height of the newest encoded picture, which HELLO names.
     size: Mutex<(u32, u32)>,
+    /// A client is being served.
+    connected: AtomicBool,
 }
 
 impl Link {
@@ -19,6 +22,14 @@ impl Link {
             size: Mutex::new((width, height)),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn connected(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_connected(&self, connected: bool) {
+        self.connected.store(connected, Ordering::Relaxed);
     }
 
     pub(super) fn size(&self) -> (u32, u32) {

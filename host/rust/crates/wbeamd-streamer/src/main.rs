@@ -5,6 +5,7 @@ mod gnome;
 mod input;
 mod packetize;
 mod pipeline;
+mod sound;
 mod transport;
 
 use std::cell::RefCell;
@@ -33,7 +34,7 @@ use encode::pick_encoder;
 use gnome::SharedPlacement;
 use input::{Picture, TouchInput, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame};
-use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
+use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
@@ -249,7 +250,15 @@ async fn run() -> Result<()> {
     // Without the right to control there is still a reader for the app's size.
     let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
     let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
-    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
+    // Without a key any program could listen in, so sound needs one.
+    sound::repair();
+    let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
+    let sound = shared.as_ref().and_then(|session| {
+        let name = args.device_name.as_deref();
+        sound::start(cfg.display_id, name, session.audio, control.link())
+    });
+    let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
+    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit | sound_bit;
 
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
@@ -305,6 +314,15 @@ async fn run() -> Result<()> {
         let _ = pipeline.set_state(gst::State::Null);
         anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
     }
+    // The daemon stops us with a signal, and the default sound output has to
+    // come back. It waits only a moment before it kills.
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let main_loop = main_loop.clone();
+        glib::unix_signal_add_local(signal, move || {
+            main_loop.quit();
+            glib::ControlFlow::Continue
+        });
+    }
 
     // GNOME's own session needs watching: the size of the app, and whether the
     // user ended the sharing.
@@ -328,6 +346,7 @@ async fn run() -> Result<()> {
         timer.remove();
     }
 
+    drop(sound);
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();
     pipeline.set_state(gst::State::Null)?;

@@ -37,6 +37,9 @@ pub struct Args {
     pub port: u16,
     #[arg(long)]
     pub size: Option<String>,
+    /// What the desktop calls the device, as in its sound settings.
+    #[arg(long)]
+    pub device_name: Option<String>,
     /// Pixels per inch of the picture on the device's screen.
     #[arg(long, value_parser = clap::value_parser!(u32).range(30..=2_000))]
     pub dpi: Option<u32>,
