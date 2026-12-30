@@ -13,6 +13,8 @@
 # ROOT is like try-picture.sh takes it, with the panel as bin/wbeam-desktop-tauri
 # (build it as build_package.sh does, into WBEAM_PANEL_TARGET_DIR).
 # WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME and Sway).
+# WBEAM_TEST_PORT_TAKEN=1 has another account's program on port 5001, and
+# tries what the panel says and whether its advice works.
 # WBEAM_TEST_PICTURES=DIR takes the pictures of docs/images into DIR instead of
 # the trial (GNOME only; see doc_pictures.py for what else that needs).
 set -Eeuo pipefail
@@ -38,6 +40,10 @@ if [[ "$(id -u)" == 0 ]]; then
   install -d -m 700 -o somebody -g somebody "/run/user/$uid"
   shots="${WBEAM_PANEL_SHOTS:-/tmp/panel-shots}"
   install -d -m 777 "$shots"
+  # Stands in for the service of another account that is signed in.
+  if [[ -n "${WBEAM_TEST_PORT_TAKEN:-}" ]]; then
+    python3 -m http.server 5001 --bind 127.0.0.1 > /dev/null 2>&1 &
+  fi
   exec setpriv --reuid somebody --regid somebody --init-groups env HOME=/home/somebody USER=somebody \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
     WBEAM_PANEL_SHOTS="$shots" bash "$0" "$@"

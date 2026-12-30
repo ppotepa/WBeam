@@ -222,6 +222,33 @@ sys.excepthook = failed
 (fake / "installed").write_text("0.1.3-test\n")
 computer = Path("/proc/sys/kernel/hostname").read_text().strip()
 
+if os.environ.get("WBEAM_TEST_PORT_TAKEN"):
+    # The set-up button starts a service that can't have its port.
+    start_panel()
+    ui.wait_text("Another account on this computer uses port 5001", 30)
+    ui.press("Start again")
+    time.sleep(8)
+    ui.wait_text("Another account on this computer uses port 5001")
+    assert "restart it in Settings" not in ui.words(), "a restart would not help"
+    shot("port-taken")
+    step("ok: says that another account has the port, also with the service set to run")
+    # What the panel says to do.
+    config = Path.home() / ".config/wbeam/wbeam.conf"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("WBEAM_CONTROL_PORT=5101\nWBEAM_STREAM_PORT=5100\n")
+    ui.press("Start again")
+    ui.until(lambda: ui.find(EXTEND), 40, "the offer to extend on the other ports")
+    assert "Another account" not in ui.words()
+    launch = extend()
+    assert "--ei wbeam_stream_port 51" in launch, launch
+    client, seen, _ = picture_from(launch, 12)
+    client.wait(timeout=40)
+    assert json.loads(seen.read_text())["frames"] >= 1
+    ui.press(STOP)
+    step("ok: with other ports, as it says, there is a picture")
+    quit_panel()
+    sys.exit(0)
+
 # The first start: nothing is set up, one button does it.
 began = time.monotonic()
 start_panel()

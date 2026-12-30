@@ -103,7 +103,8 @@ export default function App() {
     const backend = started?.backend;
     return describeDevice({
       device,
-      serviceActive: session.service().active,
+      // Without its port it is no use, and a restart in Settings would not help.
+      serviceActive: session.service().active && !session.service().portTaken,
       daemonVersion: session.daemonVersion(),
       // Either way of capturing is enough for the card to offer a start.
       backend: resolveUseBackend("extend", optionsOf(device.serial), session.hostProbe())
@@ -352,7 +353,23 @@ export default function App() {
           when={!session.loading()}
           fallback={<p class="loading" role="status"><Loader2 size={18} class="spinning" /> {t("app.looking")}</p>}
         >
-          <Show when={!session.service().active}>
+          {/* The service restarts for ever then, which systemd calls running. */}
+          <Show when={session.service().portTaken}>
+            {(port) => (
+              <section class="setup" aria-labelledby="port-title">
+                <h2 id="port-title">{t("app.portTitle")}</h2>
+                <p>{t("app.portText", { port: port() })}</p>
+                <p>{t("app.portOther")}</p>
+                <pre class="path">{"WBEAM_CONTROL_PORT=5101\nWBEAM_STREAM_PORT=5100"}</pre>
+                <button class="btn wide" disabled={session.serviceBusy()} onClick={() => void session.upgradeService()}>
+                  <Show when={session.serviceBusy()}><Loader2 size={17} class="spinning" /></Show>
+                  {t("app.portRetry")}
+                </button>
+              </section>
+            )}
+          </Show>
+
+          <Show when={!session.service().active && !session.service().portTaken}>
             <section class="setup" aria-labelledby="service-title">
               <h2 id="service-title">
                 {t(session.service().installed ? "app.switchedOff" : "app.setUp")}

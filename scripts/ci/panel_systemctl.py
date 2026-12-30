@@ -75,10 +75,12 @@ def main():
         calls.write(" ".join(sys.argv[1:]) + "\n")
     verb = args[0]
     if verb == "show":
+        # A service that ended by itself is one that systemd is about to start again.
+        ended = (state / "pid").exists() and not running()
         values = {
             "LoadState": "loaded" if unit.exists() else "not-found",
-            "ActiveState": "active" if running() else "inactive",
-            "SubState": "running" if running() else "dead",
+            "ActiveState": "active" if running() else "activating" if ended else "inactive",
+            "SubState": "running" if running() else "auto-restart" if ended else "dead",
             "UnitFileState": "enabled" if (state / "enabled").exists() else "disabled" if unit.exists() else "",
             "InvocationID": read("invocation"),
         }

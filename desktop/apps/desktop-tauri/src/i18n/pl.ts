@@ -23,6 +23,10 @@ export const pl: Catalogue = {
   "app.captureSetUp": "Przygotuj sterownik",
   "app.kdeTitle": "KDE nie jest jeszcze gotowe",
   "app.kdeText": "KDE Plasma 6 sama dodaje dodatkowy ekran dla {app}. Jeśli {app} był właśnie instalowany, wyloguj się i zaloguj ponownie.",
+  "app.portTitle": "Inne konto zajmuje port programu {app}",
+  "app.portText": "Inne konto na tym komputerze zajmuje port {port}, którego potrzebuje {app}. Poproś tę osobę, żeby się wylogowała albo zatrzymała {app}; wtedy wszystko ruszy samo.",
+  "app.portOther": "Albo wybierz inne porty: wpisz te dwie linie do pliku ~/.config/wbeam/wbeam.conf (utwórz go, jeśli go nie ma) i naciśnij Uruchom ponownie.",
+  "app.portRetry": "Uruchom ponownie",
   "app.sessionTitle": "Z tej sesji pulpitu nie da się korzystać",
   "app.sessionText": "Wyloguj się. Na ekranie logowania wybierz sesję z „Wayland” w nazwie i zaloguj się ponownie.",
   "app.manyBlocked": "Żeby używać kilku urządzeń naraz, zainstaluj w Ustawieniach sterownik ekranu.",
@@ -307,6 +311,7 @@ export const pl: Catalogue = {
   "report.saved": "Zapisano w {path}. Dołącz ten plik, gdy będziesz opisywać problem.",
 
   "service.title": "Usługa w tle",
+  "service.portTaken": "Czeka: inne konto zajmuje port {port}.",
   "service.unavailable": "Nie da się nią tu zarządzać: potrzebuje systemd, którego ten system nie udostępnia.",
   "service.missing": "Nie jest zainstalowana.",
   "service.on": "Włączona. Startuje, gdy się logujesz.",

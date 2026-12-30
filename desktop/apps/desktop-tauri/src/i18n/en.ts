@@ -23,6 +23,10 @@ export const en = {
   "app.captureSetUp": "Set up the driver",
   "app.kdeTitle": "KDE is not ready yet",
   "app.kdeText": "KDE Plasma 6 can add an extra screen for {app} by itself. If you have just installed {app}, log out and sign in again.",
+  "app.portTitle": "Another account is using {app}'s port",
+  "app.portText": "Another account on this computer uses port {port}, which {app} needs. Let the other person sign out or stop {app}; this window then carries on by itself.",
+  "app.portOther": "Or choose other ports: write these two lines into the file ~/.config/wbeam/wbeam.conf (make it if it is not there), then press Start again.",
+  "app.portRetry": "Start again",
   "app.sessionTitle": "This desktop session can't be used",
   "app.sessionText": "Log out. On the login screen, pick the session with “Wayland” in its name, then sign in again.",
   "app.manyBlocked": "To use several devices at once, install the display driver in Settings.",
@@ -302,6 +306,7 @@ export const en = {
   "report.saved": "Saved to {path}. Attach it when you describe the problem.",
 
   "service.title": "Background service",
+  "service.portTaken": "Waiting: another account uses port {port}.",
   "service.unavailable": "Can't be managed here: it needs systemd, which this system does not offer.",
   "service.missing": "Not installed.",
   "service.on": "On. It starts when you log in.",

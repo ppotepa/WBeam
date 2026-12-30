@@ -140,7 +140,7 @@ struct SessionLogs {
 const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 
 static SESSION_LOGS: OnceLock<SessionLogs> = OnceLock::new();
-static WBEAM_CONFIG_CACHE: OnceLock<HashMap<String, String>> = OnceLock::new();
+static WBEAM_CONFIG_CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 pub(crate) fn wbeam_user_config_path() -> Option<PathBuf> {
     Some(wbeam_user_config_dir()?.join("wbeam.conf"))
@@ -202,12 +202,20 @@ fn default_config_path() -> PathBuf {
     repo_root().join("config/wbeam.conf")
 }
 
-fn wbeam_config_cache() -> &'static HashMap<String, String> {
+fn cached_config_value(key: &str) -> Option<String> {
+    let mut cache = WBEAM_CONFIG_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // The user's file is only read. A copy of the defaults in it would hide newer ones.
-    WBEAM_CONFIG_CACHE.get_or_init(|| {
+    let map = cache.get_or_insert_with(|| {
         let files: Vec<PathBuf> = wbeam_user_config_path().into_iter().chain([default_config_path()]).collect();
         read_config(&files)
-    })
+    });
+    map.get(key).cloned()
+}
+
+/// The service starts with what the user's file says now, so the panel reads it
+/// anew then and asks the service where it is.
+pub(crate) fn forget_config() {
+    *WBEAM_CONFIG_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// A setting that belongs to this version of the program, not to the user.
@@ -222,8 +230,7 @@ pub(crate) fn wbeam_config_value(key: &str) -> Option<String> {
             return Some(trimmed.to_string());
         }
     }
-    wbeam_config_cache()
-        .get(key)
+    cached_config_value(key)
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
@@ -370,6 +377,12 @@ fn curl_for(runtime_dir: Option<&Path>, port: u16) -> Command {
         command.arg("-H").arg(argument);
     }
     command
+}
+
+/// The service's port, while another account on this computer listens there.
+pub(crate) fn taken_port() -> Option<u16> {
+    let port = wbeam_control_port();
+    touch::runtime_dir().filter(|dir| held_by_another_account(port, dir)).map(|_| port)
 }
 
 /// Whether someone else listens where a request to 127.0.0.1:`port` arrives.
