@@ -65,6 +65,11 @@ impl Gestures {
         Self { state: State::Up { tap: None }, shape }
     }
 
+    /// The size of the picture that the positions are on.
+    pub(super) fn resize(&mut self, size: (u32, u32)) {
+        self.shape = Self::new(size).shape;
+    }
+
     pub(super) fn is_up(&self) -> bool {
         matches!(self.state, State::Up { .. })
     }

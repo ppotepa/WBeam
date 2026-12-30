@@ -392,6 +392,11 @@ impl Layout {
             .map(|spec| Monitor::exactly(spec))
     }
 
+    fn at_connector(&self, connector: &str) -> Option<Monitor> {
+        let mut specs = self.screens.iter().flat_map(|screen| &screen.monitors);
+        specs.find(|spec| spec.0 == connector).map(Monitor::exactly)
+    }
+
     /// The main screen, or another real one if that is a display of a device.
     fn main_monitor(&self) -> Option<Monitor> {
         let real = |screen: &&Screen| {
@@ -468,8 +473,15 @@ pub(crate) async fn connectors() -> Result<Vec<String>> {
     Ok(current_layout().await?.plugged_in.into_iter().map(|spec| spec.0).collect())
 }
 
-pub(crate) async fn main_monitor() -> Result<Monitor> {
-    current_layout().await?.main_monitor().context("GNOME shows no screen that could be mirrored")
+/// The screen at this connector, or else the main one.
+pub(crate) async fn mirrored_monitor(connector: Option<&str>) -> Result<Monitor> {
+    let layout = current_layout().await?;
+    match connector {
+        Some(connector) => layout.at_connector(connector).with_context(|| {
+            format!("There is no screen {connector}. Choose one that GNOME's settings show.")
+        }),
+        None => layout.main_monitor().context("GNOME shows no screen that could be mirrored"),
+    }
 }
 
 /// The display that `follow` looks for.

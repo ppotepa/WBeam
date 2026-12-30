@@ -66,6 +66,10 @@ pub struct Args {
     pub restore_token_file: Option<String>,
     #[arg(long, default_value_t = 2)]
     pub portal_persist_mode: u32,
+    /// The screen to mirror on GNOME, such as DP-1; without it the main one.
+    #[arg(long)]
+    pub monitor: Option<String>,
+
     #[arg(long, value_enum, default_value_t = WaylandSourceType::Monitor)]
     pub wayland_source_type: WaylandSourceType,
 }
