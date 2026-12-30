@@ -64,4 +64,24 @@
     <string name="state_stopping">zatrzymuje obraz</string>
     <string name="state_error">błąd</string>
     <string name="state_disconnected">brak połączenia</string>
+
+    <string name="send_label">Wyślij na komputer</string>
+    <string name="send_looking">Szukam komputera</string>
+    <string name="send_sending">Wysyłam %1$s</string>
+    <string name="send_sending_of">Wysyłam %1$s (%2$d z %3$d)</string>
+    <string name="send_done_one">%1$s jest w folderze Pobrane na komputerze.</string>
+    <plurals name="send_done">
+        <item quantity="one">%1$d plik jest w folderze Pobrane na komputerze.</item>
+        <item quantity="few">%1$d pliki są w folderze Pobrane na komputerze.</item>
+        <item quantity="many">%1$d plików jest w folderze Pobrane na komputerze.</item>
+        <item quantity="other">%1$d pliku jest w folderze Pobrane na komputerze.</item>
+    </plurals>
+    <string name="send_nothing">Nie ma pliku do wysłania. Można wysyłać tylko pliki.</string>
+    <string name="send_no_computer">Nie znaleziono komputera. Uruchom obraz z %1$s na komputerze i udostępnij jeszcze raz.</string>
+    <string name="send_no_picture">Obraz nie jest uruchomiony. Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen” i udostępnij jeszcze raz.</string>
+    <string name="send_not_allowed">Komputer nie przyjmuje plików z tego urządzenia. Zezwól na to w %1$s na komputerze i uruchom ponownie.</string>
+    <string name="send_unreadable">Nie da się odczytać %1$s. Udostępnij ten plik z innej aplikacji.</string>
+    <string name="send_failed">Nie udało się wysłać %1$s. Sprawdź połączenie i udostępnij jeszcze raz.</string>
+    <string name="send_cancel">Anuluj</string>
+    <string name="send_close">Zamknij</string>
 </resources>

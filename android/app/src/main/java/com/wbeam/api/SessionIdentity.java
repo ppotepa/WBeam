@@ -117,7 +117,7 @@ public final class SessionIdentity {
         return other != null && serial.equals(other.serial) && streamPort == other.streamPort;
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         try {
             return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
         } catch (UnsupportedEncodingException e) {

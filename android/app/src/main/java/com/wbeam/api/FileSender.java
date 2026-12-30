@@ -1,0 +1,93 @@
+package com.wbeam.api;
+
+import com.wbeam.startup.LocalVideoState;
+
+import org.json.JSONException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Sends files, one after the other, into the download folder of the computer. */
+public final class FileSender {
+    public interface Source {
+        InputStream open() throws IOException;
+    }
+
+    public static final class Item {
+        final String name;
+        /** -1 when nobody knows. */
+        final long length;
+        final Source source;
+
+        public Item(String name, long length, Source source) {
+            this.name = name;
+            this.length = length;
+            this.source = source;
+        }
+    }
+
+    public interface Listener {
+        /** @return false to give up */
+        boolean onProgress(int index, String name, long sent, long length);
+    }
+
+    public enum Problem {
+        NONE,
+        NO_COMPUTER,
+        NO_PICTURE,
+        NOT_ALLOWED,
+        UNREADABLE,
+        FAILED
+    }
+
+    public static final class Result {
+        /** The names the computer gave the files that arrived. */
+        public final List<String> sent = new ArrayList<>();
+        public Problem problem = Problem.NONE;
+        /** The file it happened to. */
+        public String detail = "";
+
+        private Result failed(Problem what, String about) {
+            problem = what;
+            detail = about;
+            return this;
+        }
+    }
+
+    private FileSender() {
+    }
+
+    public static Result send(List<Item> items, Listener listener) {
+        Result result = new Result();
+        try {
+            // Only a computer that shows a picture here is one the user is working with.
+            String state = HostApiClient.getStatus().optString("state").toUpperCase(Locale.US);
+            if (!LocalVideoState.isActive(state)) {
+                return result.failed(Problem.NO_PICTURE, "");
+            }
+        } catch (IOException | JSONException e) {
+            return result.failed(Problem.NO_COMPUTER, "");
+        }
+        for (int i = 0; i < items.size(); i++) {
+            Item item = items.get(i);
+            int index = i;
+            InputStream data;
+            try {
+                data = item.source.open();
+            } catch (IOException | RuntimeException e) {
+                return result.failed(Problem.UNREADABLE, item.name);
+            }
+            try (InputStream open = data) {
+                result.sent.add(HostApiClient.upload(item.name, item.length, open,
+                        sent -> listener.onProgress(index, item.name, sent, item.length)));
+            } catch (IOException | JSONException | RuntimeException e) {
+                boolean refused = String.valueOf(e.getMessage()).startsWith("HTTP 403");
+                return result.failed(refused ? Problem.NOT_ALLOWED : Problem.FAILED, item.name);
+            }
+        }
+        return result;
+    }
+}

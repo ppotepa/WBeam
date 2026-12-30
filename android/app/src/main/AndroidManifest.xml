@@ -22,6 +22,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- "Send to computer" in the share sheet. -->
+        <activity
+            android:name=".share.SendActivity"
+            android:configChanges="uiMode|keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/send_label"
+            android:theme="@style/Theme.MaterialComponents.DayNight.Dialog.Alert">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
     </application>
 
 </manifest>
