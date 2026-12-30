@@ -83,7 +83,8 @@ if $1; then
       /usr/lib/waybeam/*) pid=\${exe%/exe}; kill "\${pid#/proc/}" 2>/dev/null || true ;;
     esac
   done
-  echo "Each user's own files stay: ~/.config/wbeam, ~/.local/state/wbeam, ~/.local/share/com.wbeam.desktop, ~/.cache/com.wbeam.desktop and wbeam-daemon.service in ~/.config/systemd/user."
+  # dnf cuts a longer line.
+  echo "Each user's WayBeam files stay, in ~/.config, ~/.local and ~/.cache."
 fi
 SCRIPT
 }
