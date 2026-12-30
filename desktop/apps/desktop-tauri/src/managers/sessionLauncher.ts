@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { t } from "../i18n";
 import type { DeviceBasic, SessionUse, VirtualDoctor } from "../types";
 import type { HostApiManager } from "./hostApiManager";
@@ -12,16 +13,30 @@ type Api = Pick<HostApiManager, "getEvdiDepsDoctor">;
 
 export type StartAllResult = { started: number; skipped: number; failed: number; reason: string };
 
+// A start by itself never puts the app on a device that lacks it.
+export type StartHow = { automatic?: boolean; replace?: boolean };
+
+const outdated = (device: DeviceBasic) => !device.apkInstalled || !device.apkMatchesDaemon;
+
 // Every start goes through here: the card buttons and "Extend to all devices".
 export function createSessionLauncher(api: Api, session: Session) {
-  function blockReason(device: DeviceBasic, backend: SupportedCaptureBackend | null): string {
-    return connectBlockReason({
-      device,
+  // The devices whose app only a replacement updates, with what was wanted of them.
+  const [foreign, setForeign] = createSignal<Record<string, SessionUse>>({});
+
+  function blockReason(device: DeviceBasic, backend: SupportedCaptureBackend | null, automatic = false): string {
+    // A start installs or updates the app first, so that is no reason to refuse.
+    const installs = outdated(device) && (device.apkInstalled || !automatic);
+    const reason = connectBlockReason({
+      device: installs ? { ...device, apkInstalled: true, apkMatchesDaemon: true } : device,
       backend,
       busyActions: session.deviceActionBusy(),
       serviceActive: session.service().active,
       daemonVersion: session.daemonVersion(),
     });
+    if (reason) return reason;
+    // What it installs has this program's version, which an older service refuses.
+    const serviceOld = session.hostVersion() !== "" && session.hostVersion() !== session.daemonVersion();
+    return installs && serviceOld ? t("block.serviceOld") : "";
   }
 
   // A detected card does not prove that the streamer can load the EVDI
@@ -41,18 +56,30 @@ export function createSessionLauncher(api: Api, session: Session) {
     return { ok: false, serial, action: "connect", state: "failed", error };
   }
 
-  function canStart(device: DeviceBasic, use: SessionUse, options: SessionOptions): boolean {
-    return blockReason(device, resolveUseBackend(use, options, session.hostProbe())) === "";
+  function canStartByItself(device: DeviceBasic, use: SessionUse, options: SessionOptions): boolean {
+    return blockReason(device, resolveUseBackend(use, options, session.hostProbe()), true) === "";
   }
 
-  async function start(serial: string, use: SessionUse, options: SessionOptions): Promise<DeviceActionResult> {
+  function offer(serial: string, use?: SessionUse): void {
+    setForeign((prev) => {
+      const next = { ...prev };
+      if (use) next[serial] = use;
+      else delete next[serial];
+      return next;
+    });
+  }
+
+  async function start(
+    serial: string, use: SessionUse, options: SessionOptions, how: StartHow = {},
+  ): Promise<DeviceActionResult> {
     if (session.deviceSnapshotStale()) return refuse(serial, t("block.listStale"));
     // Always the current entry, never the one the card was drawn with.
     const device = session.devices().find((item) => item.serial === serial);
     if (!device) return refuse(serial, t("block.gone"));
     const backend = resolveUseBackend(use, options, session.hostProbe());
-    const blocked = blockReason(device, backend);
+    const blocked = blockReason(device, backend, how.automatic);
     if (blocked || !backend) return refuse(serial, blocked);
+    offer(serial);
 
     const result = await session.connectDevice(
       device,
@@ -61,7 +88,9 @@ export function createSessionLauncher(api: Api, session: Session) {
       async () => {
         if (backend === "evdi") await requireEvdi();
       },
+      how.replace ? "replace" : outdated(device) ? "install" : undefined,
     );
+    if (!result.ok && result.foreignApp) offer(serial, use);
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     return result;
   }
@@ -99,13 +128,24 @@ export function createSessionLauncher(api: Api, session: Session) {
         continue;
       }
       const config = buildSessionConfig("extend", optionsOf(serial), device, backend);
-      const outcome = await session.connectDevice(device, "virtual_monitor", config);
+      const outcome = await session.connectDevice(
+        device, "virtual_monitor", config, undefined, outdated(device) ? "install" : undefined,
+      );
       if (outcome.ok) result.started += 1;
-      else result.failed += 1;
+      else {
+        result.failed += 1;
+        if (outcome.foreignApp) offer(serial, "extend");
+      }
     }
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     return result;
   }
 
-  return { start, startAll, eligible, canStart };
+    // Once the app is in order, by whatever means, there is nothing left to replace.
+  function replaceable(serial: string): SessionUse | undefined {
+    const device = session.devices().find((item) => item.serial === serial);
+    return device && outdated(device) ? foreign()[serial] : undefined;
+  }
+
+  return { start, startAll, eligible, canStartByItself, replaceable };
 }

@@ -247,11 +247,18 @@ export class HostApiManager {
 
   // Copying the package over Wi-Fi can take a while; the native side has its
   // own, slightly shorter limit and reports the real reason.
-  async installApp(device: DeviceBasic): Promise<string> {
+  // `replace` removes the app on the device first.
+  async installApp(device: DeviceBasic, replace = false): Promise<string> {
     try {
-      return await withTimeout(invoke<string>("device_install_app", { serial: device.serial }), 190_000, "device_install_app");
+      return await withTimeout(
+        invoke<string>("device_install_app", { serial: device.serial, replace }), 190_000, "device_install_app",
+      );
     } catch (err) {
-      rethrowOwnTimeout(err);
+      if (formatUnknownError(err) !== "@install-signature") rethrowOwnTimeout(err);
+      // Only removing the app helps, so the card offers that.
+      const foreign = new Error(say("@install-signature"));
+      foreign.name = "ForeignApp";
+      throw foreign;
     }
   }
 

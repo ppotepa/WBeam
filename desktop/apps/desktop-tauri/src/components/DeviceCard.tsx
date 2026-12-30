@@ -1,7 +1,6 @@
 import { Match, Show, Switch, createUniqueId } from "solid-js";
 import AlertTriangle from "lucide-solid/icons/alert-triangle";
 import Check from "lucide-solid/icons/check";
-import Download from "lucide-solid/icons/download";
 import Loader2 from "lucide-solid/icons/loader-2";
 import Paperclip from "lucide-solid/icons/paperclip";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
@@ -33,7 +32,8 @@ export function DeviceCard(props: {
   readonly mirrorAsks: boolean;
   readonly startHint: string;
   readonly customOptions: boolean;
-  readonly onInstall: () => void;
+  // Set when the app on the device is somebody else's: one click replaces it.
+  readonly onReplace?: () => void;
   readonly onStart: (use: SessionUse) => void;
   readonly onStop: () => void;
   readonly onOptions: () => void;
@@ -51,7 +51,8 @@ export function DeviceCard(props: {
     `${props.device.platform} ${props.device.osVersion}`.trim(),
     (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", " × "),
   ].filter(Boolean).join(", ");
-  const canStart = () => stage() === "ready" || stage() === "failed";
+  // A start installs or updates the app first.
+  const canStart = () => ["ready", "failed", "needs-app", "needs-update"].includes(stage());
   const canStop = () => stage() === "live" || stage() === "no-picture" || stage() === "starting";
 
   return (
@@ -93,11 +94,9 @@ export function DeviceCard(props: {
         <p class="notice bad" role="alert">{props.error}</p>
       </Show>
 
-      <Show when={stage() === "needs-app" || stage() === "needs-update"}>
-        <button class="btn primary wide" onClick={() => props.onInstall()}>
-          <Download size={17} />
-          {t(stage() === "needs-app" ? "card.installApp" : "card.updateApp")}
-        </button>
+      <Show when={props.onReplace && canStart()}>
+        <button class="btn primary wide" onClick={() => props.onReplace?.()}>{t("card.replaceApp")}</button>
+        <p class="hint">{t("card.replaceHint")}</p>
       </Show>
 
       <Show when={canStart()}>

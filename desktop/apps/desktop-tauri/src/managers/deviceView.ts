@@ -124,11 +124,11 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
       break;
   }
 
-  if (!device.apkInstalled) return view("needs-app", "warn", "state.needsApp", t("state.needsAppDetail"));
+  // Both starts put the app in order first, so neither is a fault.
+  if (!device.apkInstalled) return view("needs-app", "neutral", "state.needsApp", t("state.needsAppDetail"));
   if (!input.daemonVersion) return view("waiting-service", "neutral", "state.serviceSilent", t("state.serviceSilentDetail"));
   if (!device.apkMatchesDaemon) {
-    return view("needs-update", "warn", "state.needsUpdate",
-      t("state.versions", { device: device.apkVersion || t("state.unknownVersion"), computer: input.daemonVersion }));
+    return view("needs-update", "neutral", "state.needsUpdate", t("state.needsUpdateDetail"));
   }
   if (!input.backend) return view("no-capture", "warn", "state.noCapture", t("state.noCaptureDetail"));
   const failure = plainError(input.stats?.lastError ?? "");

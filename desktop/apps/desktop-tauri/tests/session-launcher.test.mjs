@@ -12,7 +12,7 @@ const service = { available: true, installed: true, active: true, enabled: true,
 
 // Real session manager and launcher on a fake native layer.
 async function setup(over = {}) {
-  const world = { devices: [device()], probe: probe("evdi", ["evdi"]), service, version: "1", requests: [], doctorCalls: 0, ...over };
+  const world = { devices: [device()], probe: probe("evdi", ["evdi"]), service, version: "1", requests: [], installs: [], doctorCalls: 0, ...over };
   const api = {
     getServiceStatus: async () => world.service,
     getHostProbe: async () => world.probe,
@@ -22,6 +22,10 @@ async function setup(over = {}) {
     },
     getStreamStats: async () => null,
     getEvdiDepsDoctor: async () => { world.doctorCalls += 1; return world.doctor ? world.doctor() : { ok: true, message: "" }; },
+    installApp: async (target, replace) => {
+      world.installs.push({ serial: target.serial, replace, startedBefore: world.requests.length });
+      await world.onInstall?.(replace);
+    },
     connectDevice: async (target, displayMode, config) => {
       world.requests.push({ serial: target.serial, displayMode, config });
       await world.onConnect?.(target);
@@ -79,9 +83,9 @@ test("a second click during the driver check does not start twice", async () => 
 
 test("the current device decides, not the one the card was drawn with", async () => {
   const { world, session, launcher } = await setup();
-  world.devices = [device({ apkMatchesDaemon: false })];
+  world.devices = [device({ apkInstalled: false })];
   await session.refreshSnapshot({ forceDevices: true });
-  assert.match((await launcher.start("tablet", "extend", defaults)).error, /needs an update/);
+  assert.match((await launcher.start("tablet", "extend", defaults, { automatic: true })).error, /not installed/);
   world.devices = [];
   await session.refreshSnapshot({ forceDevices: true });
   assert.match((await launcher.start("tablet", "extend", defaults)).error, /disconnected/);
@@ -121,8 +125,9 @@ test("starting all looks again before each device and counts the results", async
     },
   });
   const result = await launcher.startAll(() => defaults);
-  assert.deepEqual(result, { started: 2, skipped: 1, failed: 1, reason: "" });
-  assert.deepEqual(world.requests.map((r) => r.serial), ["a", "b", "d"]);
+  assert.deepEqual(result, { started: 3, skipped: 1, failed: 1, reason: "" });
+  assert.deepEqual(world.requests.map((r) => r.serial), ["a", "b", "d", "old"]);
+  assert.deepEqual(world.installs.map((i) => i.serial), ["old"]);
   assert.ok(world.requests.every((r) => r.config.captureBackend === "evdi" && r.config.runtimeProfile === "adaptive"));
 });
 
@@ -174,4 +179,39 @@ test("starting all gives each device its own size and format", async () => {
     ["a", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h265", size: "2560x1600", touch: true }],
     ["b", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h264", size: "1280x720", touch: true }],
   ]);
+});
+
+test("a missing or old app is installed and then the picture starts, by itself only if there is one", async () => {
+  const { world, session, launcher } = await setup({ devices: [device({ apkInstalled: false })] });
+  assert.ok(!launcher.canStartByItself(world.devices[0], "extend", defaults));
+  assert.equal((await launcher.start("tablet", "extend", defaults)).ok, true);
+  assert.deepEqual(world.installs, [{ serial: "tablet", replace: false, startedBefore: 0 }]);
+  assert.equal(world.requests.length, 1);
+  world.devices = [device({ apkMatchesDaemon: false })];
+  await session.refreshSnapshot({ forceDevices: true });
+  assert.ok(launcher.canStartByItself(world.devices[0], "extend", defaults));
+});
+
+test("a failed installation starts nothing, and another's app is replaced only after a click", async () => {
+  const foreign = () => { const error = new Error("signed by somebody else"); error.name = "ForeignApp"; throw error; };
+  const { world, launcher } = await setup({
+    devices: [device({ apkMatchesDaemon: false })],
+    onInstall: (replace) => { if (!replace) foreign(); },
+  });
+  assert.equal((await launcher.start("tablet", "mirror", defaults, { automatic: true })).ok, false);
+  assert.equal((await launcher.start("tablet", "extend", defaults)).ok, false);
+  assert.deepEqual(world.requests, []);
+  assert.equal(launcher.replaceable("tablet"), "extend");
+  assert.ok(world.installs.every((install) => !install.replace));
+
+  assert.equal((await launcher.start("tablet", launcher.replaceable("tablet"), defaults, { replace: true })).ok, true);
+  assert.equal(world.installs.at(-1).replace, true);
+  assert.equal(world.requests.length, 1);
+  assert.equal(launcher.replaceable("tablet"), undefined);
+});
+
+test("an app is not installed while the service is older than this program", async () => {
+  const { world, launcher } = await setup({ version: "0", devices: [device({ apkMatchesDaemon: false })] });
+  assert.match((await launcher.start("tablet", "extend", defaults)).error, /Update the service first/);
+  assert.deepEqual(world.installs, []);
 });

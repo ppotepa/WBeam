@@ -22,9 +22,10 @@ import { createEvdiSetup } from "./managers/evdiSetup";
 import { createFileTransfers } from "./managers/fileTransfer";
 import { HostApiManager } from "./managers/hostApiManager";
 import { createPollingLoop } from "./managers/pollingLoop";
-import { createSessionLauncher } from "./managers/sessionLauncher";
+import { createSessionLauncher, type StartHow } from "./managers/sessionLauncher";
 import { loadFlag, saveFlag } from "./managers/panelSettings";
 import { createSessionManager } from "./managers/sessionManager";
+import { createServiceUpkeep } from "./managers/serviceUpkeep";
 import {
   anyStartsByItself, isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint,
   startsByItself, type SessionOptions,
@@ -52,6 +53,7 @@ export default function App() {
   const [background, setBackground] = createSignal(loadFlag("background"));
   const watch = createStreamWatch();
   const files = createFileTransfers(api);
+  const upkeep = createServiceUpkeep(() => session.upgradeService());
   const [known, setKnown] = createSignal(loadKnownDevices());
   const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
   const [newRelease, setNewRelease] = createSignal<NewRelease | null>(null);
@@ -72,6 +74,7 @@ export default function App() {
     && session.daemonVersion().length > 0
     && session.hostVersion().length > 0
     && session.daemonVersion() !== session.hostVersion();
+  const mismatch = () => upgradeAvailable() ? `${session.daemonVersion()}|${session.hostVersion()}` : "";
   const eligible = () => launcher.eligible();
   const manyBlocked = () => eligible().length > 1
     && decideAutoConnectBackend(session.hostProbe(), eligible().length).backend === null;
@@ -122,12 +125,18 @@ export default function App() {
     if (optionsOf(serial).lastUse !== lastUse) keepOptions(optionsKey(serial), { ...optionsOf(serial), lastUse });
   }
 
-  async function start(serial: string, use: SessionUse): Promise<void> {
+  async function start(serial: string, use: SessionUse, how?: StartHow): Promise<void> {
     const device = findDevice(serial);
     if (device) watch.started(device.deviceId);
-    const result = await launcher.start(serial, use, optionsOf(serial));
+    const result = await launcher.start(serial, use, optionsOf(serial), how);
     if (result.ok) rememberUse(serial, use);
     else await api.notify(t("notify.failed", { name: device?.model ?? serial }), result.error ?? "");
+  }
+
+  // Offered when the app on the device is somebody else's; it goes on to what was wanted.
+  function replaceStart(serial: string): (() => void) | undefined {
+    const use = launcher.replaceable(serial);
+    return use && (() => void start(serial, use, { replace: true }));
   }
 
   function stop(device: DeviceBasic): void {
@@ -175,17 +184,25 @@ export default function App() {
   }
 
   createEffect(() => {
+    const ready = !session.loading() && !session.deviceSnapshotStale() && !session.serviceBusy()
+      && session.deviceActionBusy().length === 0;
+    void upkeep.look(mismatch(), streamsActive(), ready);
+  });
+
+  createEffect(() => {
     const devices = session.devices();
     if (session.deviceSnapshotStale() || session.deviceActionBusy().length > 0) return;
+    // A start would keep the old service from being restarted.
+    if (upkeep.busy() || (mismatch() && !upkeep.asks(mismatch(), streamsActive()))) return;
     const seen = watch.look(
       devices,
       (device) => startsByItself(optionsOf(device.serial), session.hostProbe()),
       (device) => session.hostProbe().reachable
-        && launcher.canStart(device, optionsOf(device.serial).lastUse, optionsOf(device.serial)),
+        && launcher.canStartByItself(device, optionsOf(device.serial).lastUse, optionsOf(device.serial)),
     );
     for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
     for (const device of seen.prepare) void api.preparePorts(device);
-    if (seen.start) void start(seen.start.serial, optionsOf(seen.start.serial).lastUse);
+    if (seen.start) void start(seen.start.serial, optionsOf(seen.start.serial).lastUse, { automatic: true });
   });
 
   createEffect(() => setKnown(rememberDevices(session.devices())));
@@ -336,7 +353,10 @@ export default function App() {
             </section>
           </Show>
 
-          <Show when={upgradeAvailable()}>
+          <Show when={upkeep.busy()}>
+            <p class="loading" role="status"><Loader2 size={18} class="spinning" /> {t("app.upgrading")}</p>
+          </Show>
+          <Show when={upkeep.asks(mismatch(), streamsActive())}>
             <section class="setup" aria-labelledby="upgrade-title">
               <h2 id="upgrade-title">{t("app.upgradeTitle")}</h2>
               <p>{t("app.upgradeText", { service: session.daemonVersion(), panel: session.hostVersion() })}</p>
@@ -399,7 +419,7 @@ export default function App() {
                           mirrorAsks={!mirrorsSilently(session.hostProbe())}
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
-                          onInstall={() => void session.installApp(device())}
+                          onReplace={replaceStart(serial)}
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}
                           onOptions={() => setOptionsFor(serial)}
