@@ -6,7 +6,7 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -70,9 +70,12 @@ pub struct HostFacts {
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// The computer as the daemon knows it. The daemon can start before the
-/// desktop, so it looks again until it knows which desktop this is.
+/// desktop, so it looks again until it knows which desktop this is, and when
+/// another one takes its place.
 pub struct KnownHost {
     probe: Mutex<HostProbe>,
+    /// The desktop's socket at the last look.
+    socket: Mutex<Option<SocketId>>,
     /// `None` when the answer is given and never changes.
     looked_at: Mutex<Option<Instant>>,
     looking: AtomicBool,
@@ -81,6 +84,7 @@ pub struct KnownHost {
 impl KnownHost {
     fn new(probe: HostProbe, looked_at: Option<Instant>) -> Self {
         Self {
+            socket: Mutex::new(socket_id(&probe)),
             probe: Mutex::new(probe),
             looked_at: Mutex::new(looked_at),
             looking: AtomicBool::new(false),
@@ -112,13 +116,26 @@ impl KnownHost {
     }
 
     fn is_due(&self, probe: &HostProbe) -> bool {
-        probe.is_incomplete() && lock(&self.looked_at).is_some_and(|at| at.elapsed() >= LOOK_AGAIN_AFTER)
+        lock(&self.looked_at).is_some_and(|at| at.elapsed() >= LOOK_AGAIN_AFTER)
+            && (probe.is_incomplete() || socket_id(probe) != *lock(&self.socket))
     }
 
     fn update(&self, probe: HostProbe) {
+        *lock(&self.socket) = socket_id(&probe);
         *lock(&self.probe) = probe;
         *lock(&self.looked_at) = Some(Instant::now());
     }
+}
+
+/// Each desktop makes its socket anew, also under the same name.
+type SocketId = (u64, i64, i64);
+
+fn socket_id(probe: &HostProbe) -> Option<SocketId> {
+    use std::os::unix::fs::MetadataExt;
+    // The name can also be a whole path.
+    let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default());
+    let socket = fs::metadata(dir.join(probe.wayland_display.as_ref()?)).ok()?;
+    Some((socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -354,6 +371,30 @@ mod known_host_tests {
         let host = KnownHost::fixed(probe(SessionKind::Tty, DesktopFlavor::Unknown));
         host.update(kde.clone());
         assert_eq!(host.get(), kde);
+    }
+
+    #[test]
+    fn another_desktop_in_the_place_of_the_first_is_noticed() {
+        let socket = env::temp_dir().join(format!("wbeam-desktop-{}", std::process::id()));
+        fs::write(&socket, "").unwrap();
+        let mut gnome = probe(SessionKind::Wayland, DesktopFlavor::Gnome);
+        gnome.gnome_display = true;
+        gnome.wayland_display = Some(socket.to_str().unwrap().to_string());
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let host = KnownHost::new(gnome.clone(), Some(long_ago));
+        assert!(!host.is_due(&gnome));
+        // Kept aside, so that the new file can't get the same number.
+        let gone = socket.with_extension("gone");
+        fs::rename(&socket, &gone).unwrap();
+        assert!(host.is_due(&gnome));
+        // The next desktop uses the same name.
+        fs::write(&socket, "").unwrap();
+        assert!(host.is_due(&gnome));
+        host.update(gnome.clone());
+        *lock(&host.looked_at) = Some(long_ago);
+        assert!(!host.is_due(&gnome));
+        fs::remove_file(&socket).unwrap();
+        fs::remove_file(&gone).unwrap();
     }
 }
 
