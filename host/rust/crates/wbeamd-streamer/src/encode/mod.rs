@@ -125,13 +125,22 @@ pub fn configure_encoder(
         println!("[wbeam] ALL-INTRA mode: gop=1, every frame is a full IDR");
     }
 
+    // Before the other probes: a frame that is left out must not reach them.
+    // The others hold their limit and burst on purpose, so that a new page is
+    // sharp at once. The frames after it must not stand still for that.
+    let allowed_ms = match encoder.kind {
+        Kind::OpenH264 => budget::SOON_MS,
+        _ => h264::BURST_MS + budget::SOON_MS,
+    };
+    let left_out = budget::attach(enc, Arc::clone(&limit), allowed_ms);
+
     match (encoder.kind, encoder.hevc) {
         (Kind::Va, _) => hardware::configure_va(enc, bitrate_kbps, gop),
         (Kind::Vulkan, _) => hardware::configure_vulkan(enc, bitrate_kbps, gop),
         (_, false) => h264::configure(enc, encoder.kind, &limit, nv_preset, intra_only, gop, fps),
         (_, true) => h265::configure(enc, encoder.kind, bitrate_kbps, nv_preset, intra_only, gop),
     }
-    Rate::new(enc, encoder, limit)
+    Rate::new(enc, encoder, limit, left_out)
 }
 
 #[cfg(test)]

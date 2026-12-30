@@ -29,8 +29,12 @@ const AFTER_DOWN: Duration = Duration::from_secs(15);
 const USELESS_STEPS: u8 = 2;
 /// Below this, text on the screen can hardly be read.
 const LOWEST_KBPS: u32 = 2_000;
-/// With fewer frames the screen is standing still.
+/// With fewer frames the screen stands still or is typed into, unless the
+/// streamer left some out to keep the rate.
 const MOVING_FPS: f64 = 10.0;
+/// Such a screen shows little about what fits, so only every so many of its
+/// reports count as good.
+const QUIET_BEFORE_GOOD: u8 = 4;
 /// From the capture to the screen of the device.
 const LATE_MS: f64 = 150.0;
 /// So long would the pictures that wait to be sent take at the current rate.
@@ -162,6 +166,9 @@ pub struct RateControl {
     /// The last rate that the connection was seen to carry.
     worked: Option<u32>,
     delays: Delays,
+    /// How many frames the streamer left out in a second, when it last told.
+    left_out: Option<(Instant, u64)>,
+    quiet: u8,
 }
 
 impl RateControl {
@@ -182,6 +189,8 @@ impl RateControl {
             step: None,
             worked: None,
             delays: Delays::default(),
+            left_out: None,
+            quiet: 0,
         }
     }
 
@@ -205,6 +214,12 @@ impl RateControl {
     /// pictures that the device showed, and how many those were.
     pub fn delayed(&mut self, smallest_ms: f64, frames: u64, now: Instant) {
         self.delays.add(smallest_ms, frames, now);
+    }
+
+    /// Take how many frames the streamer left out in a second to keep the rate.
+    /// An older streamer does not tell.
+    pub fn left_out(&mut self, frames: u64, now: Instant) {
+        self.left_out = Some((now, frames));
     }
 
     /// The queue on the way in ms, when the delay shows one that nothing was
@@ -265,10 +280,18 @@ impl RateControl {
                 self.bad = 0;
                 if queue > RISING_MS {
                     self.good = 0;
-                }
-                // A still screen shows nothing about what fits.
-                if queue > RISING_MS || client.recv_fps < MOVING_FPS {
                     return None;
+                }
+                if client.recv_fps < MOVING_FPS {
+                    let told = |(at, _): &(Instant, u64)| now.saturating_duration_since(*at) < Duration::from_secs(3);
+                    // An older streamer: it may be a still screen, so nothing moves.
+                    let (_, left_out) = self.left_out.filter(told)?;
+                    if left_out == 0 {
+                        self.quiet = (self.quiet + 1) % QUIET_BEFORE_GOOD;
+                        if self.quiet != 0 {
+                            return None;
+                        }
+                    }
                 }
                 if self.good > 0 {
                     // Back at the default without a complaint, an earlier bad time

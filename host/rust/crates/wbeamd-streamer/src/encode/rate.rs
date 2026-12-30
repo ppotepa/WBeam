@@ -1,6 +1,6 @@
 //! The data rate limit of an encoder, also while it runs.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gstreamer as gst;
@@ -15,15 +15,27 @@ pub struct Rate {
     encoder: Encoder,
     /// Read by the probes that hand out the bits over time.
     limit_kbps: Arc<AtomicU32>,
+    left_out: Arc<AtomicU64>,
 }
 
 impl Rate {
-    pub(super) fn new(enc: &gst::Element, encoder: &Encoder, limit_kbps: Arc<AtomicU32>) -> Self {
+    pub(super) fn new(
+        enc: &gst::Element,
+        encoder: &Encoder,
+        limit_kbps: Arc<AtomicU32>,
+        left_out: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             enc: enc.clone(),
             encoder: encoder.clone(),
             limit_kbps,
+            left_out,
         }
+    }
+
+    /// Frames left out to keep the limit, counted up until someone takes them.
+    pub fn left_out(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.left_out)
     }
 
     pub fn kbps(&self) -> u32 {

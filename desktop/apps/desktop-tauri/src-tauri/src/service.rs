@@ -353,7 +353,7 @@ fn streamer_entry(program: &Path) -> String {
     let plain = !text.chars().any(|c| c.is_whitespace() || "\"'\\<>~|&;$*?#()`%".contains(c));
     let exec = if plain { text.into_owned() } else { crate::background::quoted(program) };
     format!(
-        "[Desktop Entry]\nType=Application\nName=WayBeam streamer\nExec={exec}\nNoDisplay=true\n\
+        "[Desktop Entry]\nType=Application\nName=WayBeam\nExec={exec}\nNoDisplay=true\n\
          X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input\n"
     )
 }

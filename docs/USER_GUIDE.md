@@ -212,8 +212,10 @@ adb kill-server
 
 ## Uninstall
 
+Close WayBeam first. If **Keep running in the background** is on, turn it off in **Settings** before you close it.
+
 ```bash
-waybeam uninstall              # the service of your account, its files and the permission; --dry-run only shows them
+waybeam uninstall              # the service of your account, its settings and the permission; --dry-run only shows them
 sudo apt remove waybeam        # Debian, Ubuntu
 sudo dnf remove waybeam        # Fedora
 adb uninstall com.wbeam        # the app, with the device connected; or remove it on the device

@@ -78,6 +78,13 @@ test("a start without a picture says what to check", () => {
   assert.match(view({ slowStart: true, startingBackend: "wayland_portal" }, starting).detail, /which screen to share/);
 });
 
+test("a desktop without a screen sharing portal is told what to install", () => {
+  const lastError = "stream start aborted (code=1): Error: A portal frontend implementing "
+    + "`org.freedesktop.portal.ScreenCast` was not found";
+  const failed = view({ stats: stats({ state: "IDLE", lastError }) });
+  assert.match(failed.detail, /Install its xdg-desktop-portal package/);
+});
+
 test("a start that failed is not shown as ready", () => {
   const failed = view({ stats: stats({ state: "IDLE", lastError: "stream start aborted (code=1): Error: Screen sharing was cancelled." }) });
   assert.equal(failed.stage, "failed");

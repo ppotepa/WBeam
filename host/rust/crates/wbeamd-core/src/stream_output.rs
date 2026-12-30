@@ -220,6 +220,12 @@ impl DaemonCore {
             match event["event"].as_str() {
                 Some("latency") => return Self::note_latency(inner, &event),
                 Some("size") => return Self::note_size(inner, run_id, &event),
+                // The rest of this one is read below.
+                Some("transport_stats") => {
+                    if let (Some(rate), Some(frames)) = (inner.rate.as_mut(), event["left_out"].as_u64()) {
+                        rate.left_out(frames, Instant::now());
+                    }
+                }
                 _ => {}
             }
         }
@@ -267,10 +273,10 @@ impl DaemonCore {
         inner.metrics.kpi.e2e_latency_ms_p95 = p95;
         let now = Instant::now();
         inner.latency_at = Some(now);
-        if let (Some(rate), Some(smallest), Some(frames)) =
-            (inner.rate.as_mut(), event["min_ms"].as_f64(), event["frames"].as_u64())
+        if let (Some(rate), Some(way), Some(frames)) =
+            (inner.rate.as_mut(), event["way_ms"].as_f64(), event["frames"].as_u64())
         {
-            rate.delayed(smallest, frames, now);
+            rate.delayed(way, frames, now);
         }
     }
 

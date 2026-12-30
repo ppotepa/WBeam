@@ -68,6 +68,8 @@ sudo curl -fsSLo /etc/yum.repos.d/waybeam-stable.repo https://ppotepa.github.io/
 sudo dnf install waybeam
 ```
 
+Test versions (alpha, beta) have a source of their own: write `beta` in place of `stable`.
+
 ### From the source
 
 On Fedora this is all. On Debian and Ubuntu, [prepare a few tools](docs/DEVELOPMENT.md#tools-on-debian-and-ubuntu) first.

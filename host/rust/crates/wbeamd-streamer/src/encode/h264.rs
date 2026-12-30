@@ -5,14 +5,14 @@ use std::sync::{
 
 use gstreamer as gst;
 
-use super::budget;
 use super::idle_credit;
 use super::props::set;
 use super::{threads, Kind};
 
-/// How much of the bitrate one sudden change may use up at once. A full page of
-/// new text needs about 1.5 s worth at 10 Mbit/s to be sharp in its first frame.
-const X264_BURST_MS: u32 = 1_500;
+/// How much of the bitrate one sudden change may use up at once, here and in the
+/// hardware encoders. A full page of new text needs about 1.5 s worth at
+/// 10 Mbit/s to be sharp in its first frame.
+pub(super) const BURST_MS: u32 = 1_500;
 
 /// x264 constant quality, lower is better: 23 keeps small text crisp, and a
 /// higher bitrate setting buys a visibly better picture.
@@ -58,9 +58,12 @@ pub(super) fn configure(
         set(enc, "multi-thread", threads());
         set(enc, "slice-mode", "n-slices");
         set(enc, "num-slices", threads());
+        // Left unset, openh264 keeps screen content between 26 and 35, and then
+        // sends far more than the limit when much of the picture changes.
+        set(enc, "qp-min", 26u32);
+        set(enc, "qp-max", 51u32);
         set(enc, "gop-size", gop);
         set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
-        budget::attach(enc, Arc::clone(limit_kbps));
         println!(
             "[wbeam] openh264 config: rate-control=bitrate usage-type=screen complexity=low threads={}",
             threads()
@@ -75,8 +78,8 @@ pub(super) fn configure(
     set(enc, "bitrate", bitrate_kbps);
     set(enc, "pass", "qual");
     set(enc, "quantizer", x264_quality(bitrate_kbps));
-    set(enc, "vbv-buf-capacity", X264_BURST_MS);
-    idle_credit::attach(enc, Arc::clone(limit_kbps), X264_BURST_MS, fps);
+    set(enc, "vbv-buf-capacity", BURST_MS);
+    idle_credit::attach(enc, Arc::clone(limit_kbps), BURST_MS, fps);
     set(enc, "speed-preset", "ultrafast");
     set(enc, "tune", "zerolatency");
     set(enc, "threads", threads());
@@ -99,6 +102,7 @@ pub(super) fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode::{configure_encoder, Encoder};
     use gstreamer::prelude::*;
     use gstreamer_app as gst_app;
 
@@ -130,8 +134,8 @@ mod tests {
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
         let factory = if kind == Kind::X264 { "x264enc" } else { "openh264enc" };
         let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
-        let limit = Arc::new(AtomicU32::new(bitrate_kbps));
-        configure(&enc, kind, &limit, "p2", false, 600, 60);
+        let encoder = Encoder { kind, hevc: false, factory: factory.into() };
+        configure_encoder(&enc, &encoder, bitrate_kbps, 60, "p2", false, 600);
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&src, &enc, &sink]).unwrap();
         gst::Element::link_many([&src, &enc, &sink]).unwrap();
@@ -219,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_on_openh264_loses_no_frame_and_keeps_the_limit() {
+    fn a_scroll_on_openh264_loses_hardly_a_frame_and_keeps_the_limit() {
         if !installed("openh264enc") {
             return;
         }
@@ -228,23 +232,49 @@ mod tests {
         let total: usize = frames.iter().map(Vec::len).sum();
         let limit = 4_000_000 / 8 * 3;
         println!("{} frames, {total} bytes in 3 s, limit {limit}", frames.len());
-        assert_eq!(frames.len(), 180);
-        // The first picture is a full one.
+        // The first pictures are large, which some frames pay back.
+        assert!(frames.len() >= 140, "{} of 180 frames", frames.len());
         assert!(total < limit, "{total} bytes for a limit of {limit}");
     }
 
+    /// A grey page with a quarter of it in noise of 8 by 8 dots, in colour.
+    fn busy(seed: u32) -> Vec<u8> {
+        let mut frame = vec![128u8; FRAME];
+        let mut state = seed;
+        let mut random = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        let (half, chroma) = (WIDTH / 2, WIDTH * HEIGHT / 4);
+        for y in (0..HEIGHT / 2).step_by(8) {
+            for x in (0..WIDTH / 2).step_by(8) {
+                let [luma, u, v] = [random(), random(), random()];
+                for row in 0..8 {
+                    frame[(y + row) * WIDTH + x..][..8].fill(luma);
+                }
+                for row in 0..4 {
+                    let at = WIDTH * HEIGHT + (y / 2 + row) * half + x / 2;
+                    frame[at..][..4].fill(u);
+                    frame[at + chroma..][..4].fill(v);
+                }
+            }
+        }
+        frame
+    }
+
     #[test]
-    fn openh264_leaves_out_no_more_than_every_second_frame_when_over_the_limit() {
+    fn openh264_keeps_a_low_limit_by_leaving_out_as_many_frames_as_it_takes() {
         if !installed("openh264enc") {
             return;
         }
-        let still = (0..5).map(|n| (n * 1_000, page(1)));
-        let moving = (0..180).map(|n| (5_000 + n * 1_000 / 60, page(n as u32 + 2)));
-        let frames = frames(Kind::OpenH264, 2_000, still.chain(moving));
-        // Noise in every frame is far over any limit, so this is the worst case.
-        println!("{} of 185 frames", frames.len());
-        // A busy computer takes so long for some that the one left out goes in after all.
-        assert!((92..150).contains(&frames.len()), "{} of 185 frames", frames.len());
+        let moving = (0..180).map(|n| (n * 1_000 / 60, busy(n as u32 + 1)));
+        let frames = frames(Kind::OpenH264, 2_000, moving);
+        let total: usize = frames.iter().map(Vec::len).sum();
+        let limit = 2_000_000 / 8 * 3;
+        println!("{} frames, {total} bytes in 3 s, limit {limit}", frames.len());
+        assert!(total < limit * 13 / 10, "{total} bytes for a limit of {limit}");
+        // Coarse ones, so that there are enough to follow what happens.
+        assert!(frames.len() >= 3 * 15, "only {} frames", frames.len());
     }
 
     #[test]
@@ -260,6 +290,24 @@ mod tests {
         let last = error(&page(1), &last_picture(&stream));
         println!("error {first:.1} in the first frame, {last:.1} after {} frames", stream.len());
         assert!(last < 4.0, "still blurred: {last:.1}");
+    }
+
+    #[test]
+    fn the_picture_keeps_moving_after_a_new_page_on_x264() {
+        if !installed("x264enc") {
+            return;
+        }
+        // A new page is opened after a still moment, and the pointer moves on it.
+        let moving = (0..60).map(|n| {
+            let mut frame = page(2);
+            for row in 300..316 {
+                frame[row * WIDTH + n * 8..][..16].fill(0);
+            }
+            (2_000 + n as u64 * 1_000 / 60, frame)
+        });
+        let sizes = encode(4_000, std::iter::once((0, page(1))).chain(moving));
+        assert!(sizes[1] > 4_000_000 / 8 / 4, "the page is no burst: {} bytes", sizes[1]);
+        assert_eq!(sizes.len(), 61, "frames were left out");
     }
 
     #[test]
@@ -289,7 +337,7 @@ mod tests {
         let moving = (0..180).map(|n| (5_000 + n * 1_000 / 60, page(n as u32 + 2)));
         let total: usize = encode(10_000, still.chain(moving))[5..].iter().sum();
         let limit = 10_000_000 / 8 * 3;
-        let burst = 10_000_000 / 8 * X264_BURST_MS as usize / 1_000;
+        let burst = 10_000_000 / 8 * BURST_MS as usize / 1_000;
         println!("{total} bytes in 3 s, limit {limit} plus a burst of {burst}");
         assert!(total < (limit + burst) * 11 / 10, "{total} bytes for a limit of {limit}");
         assert!(total > limit * 8 / 10, "only {total} bytes of {limit} are used");
