@@ -9,11 +9,10 @@ import static org.junit.Assert.*;
 public class DecoderInputWaitTest {
     private static final int BUFFER = 3;
 
-    /** A decoder whose input buffers stay full until enough of its output was taken. */
+    /** A decoder whose input buffers stay full for a number of tries. */
     private static final class FakeDecoder implements DecoderInputWait.Decoder {
         long nowMs = 10_000L;
-        int drainsNeeded;
-        int drains;
+        int fullTries;
         int tries;
         long firstTimeoutUs;
         int stopAfterTries = Integer.MAX_VALUE;
@@ -22,15 +21,11 @@ public class DecoderInputWaitTest {
             if (tries++ == 0) {
                 firstTimeoutUs = timeoutUs;
             }
-            if (drains >= drainsNeeded) {
+            if (tries > fullTries) {
                 return BUFFER;
             }
             nowMs += Math.max(1L, timeoutUs / 1_000L);
             return -1;
-        }
-
-        @Override public void drainOutput() {
-            drains++;
         }
     }
 
@@ -42,17 +37,16 @@ public class DecoderInputWaitTest {
         assertEquals(BUFFER, wait.await());
         assertEquals(1, decoder.tries);
         assertEquals(1_000L, decoder.firstTimeoutUs);
-        assertEquals(0, decoder.drains);
     }
 
-    @Test public void theOutputIsDrainedUntilTheDecoderTakesTheFrame() throws IOException {
-        decoder.drainsNeeded = 50;
+    @Test public void aFrameWaitsForABufferAndIsNotGivenUp() throws IOException {
+        decoder.fullTries = 50;
         assertEquals(BUFFER, wait.await());
-        assertEquals(50, decoder.drains);
+        assertEquals(51, decoder.tries);
     }
 
     @Test public void aDecoderThatTakesNothingForASecondIsStuck() {
-        decoder.drainsNeeded = Integer.MAX_VALUE;
+        decoder.fullTries = Integer.MAX_VALUE;
         long startMs = decoder.nowMs;
         try {
             wait.await();
@@ -65,7 +59,7 @@ public class DecoderInputWaitTest {
     }
 
     @Test public void stoppingThePlayerEndsTheWaitAtOnce() throws IOException {
-        decoder.drainsNeeded = Integer.MAX_VALUE;
+        decoder.fullTries = Integer.MAX_VALUE;
         decoder.stopAfterTries = 4;
         assertEquals(DecoderInputWait.STOPPED, wait.await());
         assertEquals(4, decoder.tries);

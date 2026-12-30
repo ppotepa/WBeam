@@ -77,15 +77,15 @@ public class SessionIdentityTest {
     }
 
     @Test
-    public void theTouchKeyStaysOutOfQueries() {
+    public void theKeyStaysOutOfQueries() {
         String key = "00112233445566778899aabbccddeeff";
         SessionIdentity identity = SessionIdentity.fromLaunch("A1", 5002, key);
-        assertEquals(key, identity.getTouchKey());
+        assertEquals(key, identity.getKey());
         assertFalse(identity.appendTo("/start").contains(key));
         // A new key for the same device and port is still the same session.
         assertTrue(identity.sameSession(SessionIdentity.fromLaunch("A1", 5002, null)));
         for (String bad : new String[]{null, "", "0011", key + "0", key.replace('f', 'g')}) {
-            assertEquals("", SessionIdentity.fromLaunch("A1", 5002, bad).getTouchKey());
+            assertEquals("", SessionIdentity.fromLaunch("A1", 5002, bad).getKey());
         }
     }
 }

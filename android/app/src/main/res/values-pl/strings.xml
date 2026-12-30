@@ -1,0 +1,66 @@
+<resources>
+    <!-- The panel on the computer is in English, so its buttons keep their names here. -->
+    <string name="screen_looking_title">Szukam komputera</string>
+    <string name="screen_looking_text">To może potrwać kilka sekund.</string>
+    <string name="screen_not_found_title">Nie znaleziono komputera</string>
+    <string name="screen_not_found_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”. Urządzenie połączy się samo. Jeśli nie, sprawdź kabel lub debugowanie bezprzewodowe.</string>
+    <string name="screen_versions_title">Aplikacja i komputer mają różne wersje</string>
+    <string name="screen_versions_text">Zaktualizuj aplikację z programu %1$s na komputerze.</string>
+    <string name="screen_idle_title">Połączono: %2$s</string>
+    <string name="screen_idle_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”.</string>
+    <string name="screen_starting_title">Uruchamiam obraz</string>
+    <string name="screen_starting_text">Jeśli komputer zapyta, co udostępnić, wybierz tam ekran.</string>
+    <string name="screen_reconnecting_title">Łączę ponownie</string>
+    <string name="screen_reconnecting_text">Obraz się zatrzymał i za kilka sekund powinien sam wrócić.</string>
+    <string name="screen_no_picture_title">Nie ma jeszcze obrazu</string>
+    <string name="screen_no_picture_text">Komputer wysyła obraz, ale tu się nie pojawia. Na komputerze w %1$s zatrzymaj i uruchom ponownie.</string>
+    <string name="screen_codec_title">To urządzenie nie odtworzy wideo %2$s</string>
+    <string name="screen_codec_text">Na komputerze w %1$s otwórz „Options”, ustaw „Video format” na %2$s i uruchom ponownie.</string>
+    <string name="screen_size_title">To urządzenie nie wyświetli obrazu %2$s</string>
+    <string name="screen_size_text">Na komputerze w %1$s otwórz „Options”, wybierz mniejszy „Picture size” i uruchom ponownie.</string>
+    <string name="screen_error_title">Komputer zgłosił problem</string>
+    <string name="screen_error_text">%2$s Uruchom ponownie w %1$s na komputerze.</string>
+    <string name="screen_error_unknown_text">Obraz się nie uruchomił albo nagle się zatrzymał. Uruchom ponownie w %1$s na komputerze.</string>
+    <string name="screen_unknown_host">komputer</string>
+    <string name="screen_try_again">Spróbuj ponownie</string>
+    <string name="screen_details_show">Szczegóły</string>
+    <string name="screen_details_hide">Ukryj szczegóły</string>
+    <string name="screen_details">Wersja aplikacji: %1$s\nWersja na komputerze: %2$s\nKomputer: %3$s (%4$s)\nAdres: %5$s\nSesja: %6$s, port %7$d\nStan na komputerze: %8$s\nStan na tym urządzeniu: %9$s</string>
+    <string name="screen_details_error">Ostatni komunikat: %1$s</string>
+
+    <string name="live_picture">Obraz z komputera. Dotknij, aby zobaczyć stan i przycisk „Rozłącz”.</string>
+    <string name="live_picture_touch">Obraz z komputera. Dotyk działa jak na jego własnym ekranie.</string>
+    <string name="live_handle">Stan i przycisk „Rozłącz”</string>
+    <string name="live_touch">Dotykiem sterujesz komputerem. Uchwyt u góry otwiera ten pasek.</string>
+    <string name="live_host">Połączono: %1$s</string>
+    <string name="live_rate">%1$d kl./s, %2$.1f Mb/s</string>
+    <string name="live_still">%1$s (wysyłane są tylko zmiany)</string>
+    <string name="live_disconnect">Rozłącz</string>
+    <string name="live_disconnecting">Rozłączam</string>
+
+    <string name="api_no_answer">Komputer nie odpowiedział. Sprawdź połączenie i spróbuj ponownie.</string>
+    <string name="api_refused">Komputer nie mógł tego zrobić.</string>
+    <string name="api_refused_reason">Komputer nie mógł tego zrobić: %1$s</string>
+    <string name="disconnected">Rozłączono</string>
+
+    <string name="version_label">Wersja %1$s</string>
+    <string name="host_error_timed_out">Komputer nie przysłał obrazu na czas.</string>
+
+    <string name="device_waiting">czeka na komputer</string>
+    <string name="device_connecting">łączy się</string>
+    <string name="device_showing">pokazuje obraz</string>
+    <string name="device_error">połączenie przerwane</string>
+    <string name="device_stopped">zatrzymane</string>
+    <string name="device_unsupported">nie odtworzy tego wideo</string>
+    <string name="device_no_answer">komputer przestał odpowiadać</string>
+    <string name="device_stop_failed">nie udało się zatrzymać</string>
+    <string name="device_state_reason">%1$s (%2$s)</string>
+
+    <string name="state_idle">gotowy</string>
+    <string name="state_starting">uruchamia obraz</string>
+    <string name="state_streaming">wysyła obraz</string>
+    <string name="state_reconnecting">łączy się ponownie</string>
+    <string name="state_stopping">zatrzymuje obraz</string>
+    <string name="state_error">błąd</string>
+    <string name="state_disconnected">brak połączenia</string>
+</resources>

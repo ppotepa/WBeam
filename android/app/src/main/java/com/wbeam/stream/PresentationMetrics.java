@@ -1,6 +1,9 @@
 package com.wbeam.stream;
 
-/** Observed output-release timings on the client, not physical display latency. */
+/**
+ * Observed output-release timings on the client, not physical display latency. Recorded by the
+ * output thread, read by the player thread.
+ */
 final class PresentationMetrics {
     private static final int CAPACITY = 128;
     private final long[] renderNs = new long[CAPACITY];
@@ -12,7 +15,7 @@ final class PresentationMetrics {
     private int intervalIndex;
     private long previousPresentationNs = -1L;
 
-    void record(long renderStartNs, long renderFinishedNs) {
+    synchronized void record(long renderStartNs, long renderFinishedNs) {
         if (renderStartNs < 0L || renderFinishedNs < renderStartNs
                 || renderFinishedNs < previousPresentationNs) {
             return;
@@ -28,16 +31,16 @@ final class PresentationMetrics {
         previousPresentationNs = renderFinishedNs;
     }
 
-    double renderP95Ms() {
+    synchronized double renderP95Ms() {
         return StreamBufferMath.percentileMs(renderNs, renders, 0.95, scratch);
     }
 
-    Double frameTimeP95Ms() {
+    synchronized Double frameTimeP95Ms() {
         return intervals == 0 ? null
                 : StreamBufferMath.percentileMs(frameIntervalNs, intervals, 0.95, scratch);
     }
 
-    void clearWindow() {
+    synchronized void clearWindow() {
         renders = 0;
         intervals = 0;
         renderIndex = 0;

@@ -3,7 +3,7 @@
     <string name="screen_looking_title">Looking for the computer</string>
     <string name="screen_looking_text">This can take a few seconds.</string>
     <string name="screen_not_found_title">Computer not found</string>
-    <string name="screen_not_found_text">Check that the %1$s service is running on the computer and that the cable or wireless debugging is connected.</string>
+    <string name="screen_not_found_text">On the computer, press Extend desktop or Mirror a screen in %1$s. This device then connects by itself. If it does not, check the cable or wireless debugging.</string>
     <string name="screen_versions_title">App and computer versions differ</string>
     <string name="screen_versions_text">Update the app from %1$s on the computer.</string>
     <string name="screen_idle_title">Connected to %2$s</string>
@@ -35,7 +35,6 @@
     <string name="live_touch">Touch controls the computer. The handle at the top opens this bar.</string>
     <string name="live_host">Connected to %1$s</string>
     <string name="live_rate">%1$d fps, %2$.1f Mbps</string>
-    <string name="live_latency">%1$s, %2$d ms delay</string>
     <string name="live_still">%1$s (only changes are sent)</string>
     <string name="live_disconnect">Disconnect</string>
     <string name="live_disconnecting">Disconnecting</string>
@@ -44,4 +43,28 @@
     <string name="api_no_answer">The computer did not answer. Check the connection and try again.</string>
     <string name="api_refused">The computer could not do that.</string>
     <string name="api_refused_reason">The computer could not do that: %1$s</string>
+    <string name="disconnected">Disconnected</string>
+
+    <string name="version_label">Version %1$s</string>
+    <string name="host_error_timed_out">The computer did not send a picture in time.</string>
+
+    <!-- Details of the connection screen: what this device does, with a technical reason. -->
+    <string name="device_waiting">waiting for the computer</string>
+    <string name="device_connecting">connecting</string>
+    <string name="device_showing">showing the picture</string>
+    <string name="device_error">connection lost</string>
+    <string name="device_stopped">stopped</string>
+    <string name="device_unsupported">can\'t play this video</string>
+    <string name="device_no_answer">the computer stopped answering</string>
+    <string name="device_stop_failed">could not stop</string>
+    <string name="device_state_reason">%1$s (%2$s)</string>
+
+    <!-- Details of the connection screen: what the computer does. -->
+    <string name="state_idle">ready</string>
+    <string name="state_starting">starting</string>
+    <string name="state_streaming">sending the picture</string>
+    <string name="state_reconnecting">reconnecting</string>
+    <string name="state_stopping">stopping</string>
+    <string name="state_error">error</string>
+    <string name="state_disconnected">no connection</string>
 </resources>

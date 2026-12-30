@@ -7,7 +7,8 @@ package com.wbeam.stream;
  * one. Without such a frame nothing is late: a still desktop sends no frames,
  * and silence on the wire says nothing about the decoder.
  *
- * <p>One instance covers one connection. Times are supplied by the caller.
+ * <p>One instance covers one connection. Times are supplied by the caller. Synchronized, because
+ * frames are queued and shown on different threads.
  */
 final class NoPresentWatchdog {
     enum Step { NONE, FLUSH, RECONNECT }
@@ -40,22 +41,22 @@ final class NoPresentWatchdog {
     }
 
     /** Stretches all waits for devices that decode slowly. */
-    void setScale(double nextScale) {
+    synchronized void setScale(double nextScale) {
         scale = Math.max(1.0, nextScale);
     }
 
-    void onFrameQueued(long nowMs) {
+    synchronized void onFrameQueued(long nowMs) {
         startWaiting(nowMs);
         queuedFrames++;
     }
 
     /** A frame arrived but cannot be decoded before a keyframe. */
-    void onFrameUnusable(long nowMs) {
+    synchronized void onFrameUnusable(long nowMs) {
         startWaiting(nowMs);
     }
 
     /** Returns true when the picture has just become visible. */
-    boolean onFramePresented() {
+    synchronized boolean onFramePresented() {
         boolean becameVisible = !showing;
         showing = true;
         flushed = false;
@@ -64,7 +65,7 @@ final class NoPresentWatchdog {
         return becameVisible;
     }
 
-    void onFlushed(long nowMs) {
+    synchronized void onFlushed(long nowMs) {
         showing = false;
         flushed = true;
         queuedFrames = 0;
@@ -72,24 +73,24 @@ final class NoPresentWatchdog {
     }
 
     /** True while this connection has a picture on the screen. */
-    boolean isShowing() {
+    synchronized boolean isShowing() {
         return showing;
     }
 
     /** True when the decoder was flushed and has shown nothing since. */
-    boolean hasFlushed() {
+    synchronized boolean hasFlushed() {
         return flushed;
     }
 
-    int queuedFrames() {
+    synchronized int queuedFrames() {
         return queuedFrames;
     }
 
-    long waitedMs(long nowMs) {
+    synchronized long waitedMs(long nowMs) {
         return waitingSinceMs == NOT_WAITING ? 0L : Math.max(0L, nowMs - waitingSinceMs);
     }
 
-    Step check(long nowMs) {
+    synchronized Step check(long nowMs) {
         if (waitingSinceMs == NOT_WAITING) {
             return Step.NONE;
         }
