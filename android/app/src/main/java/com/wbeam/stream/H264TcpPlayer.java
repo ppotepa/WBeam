@@ -1,6 +1,5 @@
 package com.wbeam.stream;
 
-import android.media.MediaCodec;
 import android.util.Log;
 import android.view.Surface;
 
@@ -19,11 +18,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Connects to the host's WBTP/1 TCP stream on port 5000, decodes H.264 via
+ * Connects to the host's WBTP stream on port 5000, decodes H.264 or H.265 via
  * MediaCodec, and renders to a Surface. Automatically reconnects on disconnection.
- *
- * Protocol: 22-byte WBTP/1 frame header (big-endian) followed by H.264 access unit.
- * Header layout: magic(4) ver(1) flags(1) seq(4) capture_ts_us(8) payload_len(4)
+ * See {@link WbtpProtocol}.
  */
 public final class H264TcpPlayer {
 
@@ -39,32 +36,18 @@ public final class H264TcpPlayer {
     /** Final state: the info text is the codec name and no further status follows. */
     public  static final String STATE_UNSUPPORTED_CODEC = "unsupported-codec";
 
-    // ── WBTP/1 framing constants ──────────────────────────────────────────────
-    private static final int  FRAME_MAGIC             = 0x57425450; // "WBTP"
-    private static final int  FRAME_FLAG_KEYFRAME     = 0x02;
-    private static final int  FRAME_HEADER_SIZE       = 22;
     // 2 MB: headroom for bursty IDR frames at 25 Mbps+ over USB tether
     private static final int  SOCKET_RECV_BUFFER_SIZE = 2 * 1024 * 1024;
     private static final int  FRAME_PAYLOAD_INITIAL_CAP = 8 * 1024 * 1024;
-    private static final int  FRAME_PAYLOAD_HARD_CAP  = 32 * 1024 * 1024;
-    private static final int  FRAME_RESYNC_SCAN_LIMIT = 64 * 1024;
     /** Used only when the HELLO names no size or rate. */
     private static final int  DEFAULT_WIDTH           = 1920;
     private static final int  DEFAULT_HEIGHT          = 1080;
     private static final int  DEFAULT_FPS             = 60;
-    private static final int  HELLO_MAGIC             = 0x57425331; // "WBS1"
-    private static final int  HELLO_HEADER_SIZE       = 16;
-    private static final byte HELLO_VERSION           = 0x02;
-    /** HELLO byte[5] codec flag set by host when stream is HEVC/H.265. */
-    private static final byte HELLO_CODEC_HEVC        = 0x01;
-    private static final byte HELLO_TOUCH             = 0x04;
+    /** HELLO flags. */
+    private static final int  HELLO_CODEC_HEVC        = 0x01;
+    private static final int  HELLO_TOUCH             = 0x04;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
-    private static final int  HELLO_MODE_QUALITY      = 0x30;
-
-    // ── Decode pipeline limits ────────────────────────────────────────────────
-    private static final int  DECODE_QUEUE_MAX_FRAMES = 2;
-    private static final int  RENDER_QUEUE_MAX_FRAMES = 2;
 
     // ── Black-screen watchdog, see NoPresentWatchdog ──────────────────────────
     private static final long NO_PRESENT_FLUSH_MS      = 1_500L;
@@ -80,6 +63,8 @@ public final class H264TcpPlayer {
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
     private volatile boolean unsupportedCodec;
+    /** Set after the decoder failed, in case the low latency request was the reason. */
+    private boolean plainDecoder;
     private final DecoderFailures decoderFailures = new DecoderFailures();
     private volatile long    lastPresentAtMs;
     private Thread           thread;
@@ -182,56 +167,29 @@ public final class H264TcpPlayer {
         new StreamReconnectLoop(config).run();
     }
 
-    @SuppressWarnings("java:S3358")
-    private void framedDecodeLoop(InputStream input, MediaCodec[] codecRef) throws IOException {
-        byte[] helloBuf = new byte[WbtpProtocol.HELLO_BUF_SIZE];
-        byte[] hdrBuf = new byte[FRAME_HEADER_SIZE];
-        byte[] payloadBuf = new byte[FRAME_PAYLOAD_INITIAL_CAP];
-
-        WbtpProtocol.Hello hello = WbtpProtocol.readHello(
-                input,
-                helloBuf,
-                HELLO_MAGIC,
-                HELLO_VERSION,
-                HELLO_HEADER_SIZE
-        );
-        final int helloFlags = hello.flags;
-        long streamSessionId = hello.sessionId;
-        boolean isHevc = (helloFlags & HELLO_CODEC_HEVC) != 0;
-        int resolvedWidth = hello.width > 0 ? hello.width : DEFAULT_WIDTH;
-        int resolvedHeight = hello.height > 0 ? hello.height : DEFAULT_HEIGHT;
-        long frameUs = 1_000_000L / (hello.fps > 0 ? hello.fps : DEFAULT_FPS);
+    private void framedDecodeLoop(InputStream input) throws IOException, UnsupportedCodecException {
+        WbtpProtocol.Hello hello = WbtpProtocol.readHello(input);
+        FramedVideoDecodeLoop.Video video = new FramedVideoDecodeLoop.Video(
+                (hello.flags & HELLO_CODEC_HEVC) != 0,
+                (hello.flags & HELLO_MODE_MASK) == HELLO_MODE_ULTRA,
+                hello.width > 0 ? hello.width : DEFAULT_WIDTH,
+                hello.height > 0 ? hello.height : DEFAULT_HEIGHT,
+                hello.fps > 0 ? hello.fps : DEFAULT_FPS);
         Log.i(TAG, String.format(Locale.US,
                 "WBTP hello session=0x%016x codec=%s flags=0x%02x geometry=%dx%d fps=%d",
-                streamSessionId, isHevc ? "HEVC" : "AVC", helloFlags,
-                resolvedWidth, resolvedHeight, hello.fps));
-        statusListener.onVideoSize(resolvedWidth, resolvedHeight);
-        if ((helloFlags & HELLO_TOUCH) != 0) {
-            startTouch(streamSessionId);
+                hello.sessionId, video.hevc ? "HEVC" : "AVC", hello.flags,
+                video.width, video.height, video.fps));
+        statusListener.onVideoSize(video.width, video.height);
+        if ((hello.flags & HELLO_TOUCH) != 0) {
+            startTouch(hello.sessionId);
         }
-
-        PlayerRuntimeState runtimeState = new PlayerRuntimeState();
 
         FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
                 surface,
                 statusListener,
-                runtimeState,
-                frameUs,
-                resolvedWidth,
-                resolvedHeight,
-                HELLO_CODEC_HEVC,
-                HELLO_MODE_MASK,
-                HELLO_MODE_ULTRA,
-                HELLO_MODE_QUALITY,
-                DECODE_QUEUE_MAX_FRAMES,
-                RENDER_QUEUE_MAX_FRAMES,
-                FRAME_HEADER_SIZE,
-                FRAME_MAGIC,
-                FRAME_RESYNC_SCAN_LIMIT,
-                FRAME_FLAG_KEYFRAME,
-                FRAME_PAYLOAD_INITIAL_CAP,
-                FRAME_PAYLOAD_HARD_CAP,
+                new PlayerRuntimeState(),
+                video,
                 new NoPresentWatchdog(
                         NO_PRESENT_FLUSH_MS,
                         NO_PRESENT_RECONNECT_MS,
@@ -242,10 +200,11 @@ public final class H264TcpPlayer {
                 STATE_STREAMING
         );
         try {
-            decodeLoop.run(input, socket, codecRef, helloFlags, hdrBuf, payloadBuf);
+            decodeLoop.run(input, socket, !plainDecoder, new byte[FRAME_PAYLOAD_INITIAL_CAP]);
         } catch (IOException | IllegalStateException e) {
+            plainDecoder |= e instanceof DecoderException || e instanceof IllegalStateException;
             UnsupportedCodecException giveUp =
-                    decoderFailures.onConnectionFailed(e, isHevc, resolvedWidth, resolvedHeight);
+                    decoderFailures.onConnectionFailed(e, video.hevc, video.width, video.height);
             if (giveUp != null) {
                 Log.e(TAG, "the decoder failed again and again", e);
                 throw giveUp;

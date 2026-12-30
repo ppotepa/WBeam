@@ -1,6 +1,5 @@
 package com.wbeam.stream;
 
-import android.media.MediaCodec;
 import android.util.Log;
 
 import com.wbeam.api.StatusListener;
@@ -27,7 +26,7 @@ final class StreamReconnectLoop {
 
     @SuppressWarnings("java:S112")
     interface StreamWorker {
-        void run(BufferedInputStream input, MediaCodec[] codecHolder) throws Exception;
+        void run(BufferedInputStream input) throws Exception;
     }
 
     static class Config {
@@ -73,10 +72,9 @@ final class StreamReconnectLoop {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
 
         while (config.runtimeState.isRunning()) {
-            final MediaCodec[] codecHolder = {null};
             try {
                 logConnectionAttempt();
-                connectAndStream(codecHolder);
+                connectAndStream();
             } catch (UnsupportedCodecException e) {
                 Log.e(config.tag, "giving up: " + e.getMessage());
                 config.runtimeState.onUnsupportedCodec();
@@ -86,7 +84,6 @@ final class StreamReconnectLoop {
                 handleStreamError(e);
             } finally {
                 config.runtimeState.closeSocket();
-                releaseCodec(codecHolder[0]);
             }
 
             if (config.runtimeState.isRunning()) {
@@ -100,7 +97,7 @@ final class StreamReconnectLoop {
                 "connecting to " + config.host + ":" + config.port);
     }
 
-    private void connectAndStream(MediaCodec[] codecHolder) throws Exception {
+    private void connectAndStream() throws Exception {
         try (Socket socket = new Socket()) {
             config.runtimeState.setSocket(socket);
             socket.connect(new InetSocketAddress(config.host, config.port), 2000);
@@ -113,7 +110,7 @@ final class StreamReconnectLoop {
             // TCP connect is not equivalent to a decoded frame. The decoder
             // transitions to STREAMING only after actual frame presentation.
             config.statusListener.onStatus(config.stateConnecting, "connected; awaiting first frame");
-            config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024), codecHolder);
+            config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024));
         }
     }
 
@@ -131,21 +128,6 @@ final class StreamReconnectLoop {
             } else {
                 Log.e(config.tag, "stream worker failed", e);
                 config.statusListener.onStatus(config.stateError, "stream error: " + reason);
-            }
-        }
-    }
-
-    private void releaseCodec(MediaCodec codec) {
-        if (codec != null) {
-            try {
-                codec.stop();
-            } catch (IllegalStateException ignored) {
-                // Expected when codec is not in proper state
-            }
-            try {
-                codec.release();
-            } catch (IllegalStateException ignored) {
-                // Expected when codec is already released
             }
         }
     }

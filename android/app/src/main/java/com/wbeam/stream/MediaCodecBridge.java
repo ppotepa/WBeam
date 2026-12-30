@@ -1,7 +1,6 @@
 package com.wbeam.stream;
 
 import android.media.MediaCodec;
-import android.os.SystemClock;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -76,78 +75,5 @@ final class MediaCodecBridge {
         }
         codec.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
         return null;
-    }
-
-    @SuppressWarnings({"java:S3776", "java:S135"})
-    static void drainLatestFrame(
-            MediaCodec codec,
-            MediaCodec.BufferInfo info,
-            DrainStats stats,
-            boolean dropLateOutput,
-            long firstTimeoutUs
-    ) {
-        stats.reset();
-        int latestRenderableIndex = -1;
-        long timeoutUs = firstTimeoutUs;
-
-        while (true) {
-            int outputIndex = codec.dequeueOutputBuffer(info, timeoutUs);
-            timeoutUs = 0;
-            if (outputIndex >= 0) {
-                stats.releasedCount++;
-                boolean renderable = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
-                if (!renderable) {
-                    codec.releaseOutputBuffer(outputIndex, false);
-                    continue;
-                }
-                if (dropLateOutput) {
-                    if (latestRenderableIndex >= 0) {
-                        codec.releaseOutputBuffer(latestRenderableIndex, false);
-                        stats.droppedLateCount++;
-                    }
-                    latestRenderableIndex = outputIndex;
-                } else {
-                    long renderStartNs = SystemClock.elapsedRealtimeNanos();
-                    codec.releaseOutputBuffer(outputIndex, true);
-                    long renderFinishedNs = SystemClock.elapsedRealtimeNanos();
-                    stats.presentationMetrics.record(renderStartNs, renderFinishedNs);
-                    stats.renderedCount++;
-                    stats.renderNsMax = Math.max(
-                            stats.renderNsMax,
-                            renderFinishedNs - renderStartNs
-                    );
-                }
-                continue;
-            }
-            if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER
-                    || outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                break;
-            }
-            break;
-        }
-
-        if (dropLateOutput && latestRenderableIndex >= 0) {
-            long renderStartNs = SystemClock.elapsedRealtimeNanos();
-            codec.releaseOutputBuffer(latestRenderableIndex, true);
-            long renderFinishedNs = SystemClock.elapsedRealtimeNanos();
-            stats.presentationMetrics.record(renderStartNs, renderFinishedNs);
-            stats.renderedCount = 1;
-            stats.renderNsMax = renderFinishedNs - renderStartNs;
-        }
-    }
-
-    static final class DrainStats {
-        final PresentationMetrics presentationMetrics = new PresentationMetrics();
-        int releasedCount;
-        int renderedCount;
-        int droppedLateCount;
-        long renderNsMax;
-
-        void reset() {
-            releasedCount = 0;
-            renderedCount = 0;
-            droppedLateCount = 0;
-            renderNsMax = 0;
-        }
     }
 }
