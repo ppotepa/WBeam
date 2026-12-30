@@ -84,8 +84,8 @@ function liveView(
     return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
   }
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
-  // Only GNOME's own added display takes the device's new shape when it turns.
-  const turns = use === "extend" && backend === "gnome" ? t("state.turns") : "";
+  // Only a display that GNOME or KDE added itself takes the device's new shape when it turns.
+  const turns = use === "extend" && (backend === "gnome" || backend === "kde") ? t("state.turns") : "";
   const detail = [formatStreamStats(stats), turns].filter(Boolean).join(". ");
   return { stage: "live", tone: "ok", title: liveTitle(use), detail };
 }

@@ -151,14 +151,14 @@ export function isOwnDisplay(backend: SupportedCaptureBackend | null): boolean {
 }
 
 // Touch needs a display that the desktop knows: an added one of its own, or the
-// one that is mirrored. Only an added one can become the main screen, on GNOME.
+// one that is mirrored. Only an added one can become the main screen.
 export function displayConfig(
   use: SessionUse, backend: SupportedCaptureBackend, options: SessionOptions,
 ): Pick<ConnectSessionConfig, "touch" | "mainScreen"> {
   const added = use === "extend" && isOwnDisplay(backend);
   return {
     ...(options.touch && (added || use === "mirror") ? { touch: true } : {}),
-    ...(options.mainScreen && added && backend !== "kde" ? { mainScreen: true } : {}),
+    ...(options.mainScreen && added ? { mainScreen: true } : {}),
   };
 }
 
@@ -248,7 +248,7 @@ export function buildSessionConfig(
     ? undefined
     : sizeForPreset(device, options.sizeId);
   // A screen that is gone gives way to the main one.
-  const monitor = use === "mirror" && backend === "gnome" && monitors.some((item) => item.connector === options.monitor)
+  const monitor = use === "mirror" && (backend === "gnome" || backend === "kde") && monitors.some((item) => item.connector === options.monitor)
     ? { monitor: options.monitor }
     : {};
   const sized = {

@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { CaptureBackend, ConnectEncoderMode, DeviceBasic, HostProbeBrief, QualityMode } from "../types";
 import encoderOptions from "../config/connect-encoder-options.json";
-import { mirrorsSilently, resolveExtendBackend } from "../managers/backendPolicy";
+import { mirrorsSilently, ownBackend, resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
   DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem, exposedKey,
@@ -33,15 +33,22 @@ export function OptionsDialog(props: {
   const chosen = () => ways().find((id) => id === options().backend) ?? "auto";
   const touchHint = () => {
     const problem = touchProblem(props.device, props.probe, backend());
+    // Another way of extending takes no touches, but this desktop's own does.
+    if (problem && problem === t("touch.problemGnome") && ownBackend(props.probe)) return needsOwn();
     if (problem) return problem;
     if (isWirelessSerial(props.device.serial)) return t("options.touchWifi");
     if (!isOwnDisplay(backend())) return t("options.touchMirrorOnly");
     return t("options.touchHint");
   };
+  const needsOwn = () => t("options.needsOwn", { label: captureLabel(ownBackend(props.probe) ?? "") });
   const mainScreenHint = () => {
-    if (props.probe.touch === "unsupported" || backend() === "kde") return t("options.mainGnomeOnly");
-    if (!isOwnDisplay(backend())) return t("options.mainNeedsDriver");
-    return t("options.mainHint");
+    const chosen = backend();
+    // The driver's display can become the main screen only on GNOME.
+    if (chosen === "gnome" || chosen === "kde" || (chosen === "evdi" && props.probe.touch !== "unsupported")) {
+      return t("options.mainHint");
+    }
+    if (ownBackend(props.probe)) return needsOwn();
+    return t(props.probe.touch === "unsupported" ? "options.mainGnomeOnly" : "options.mainNeedsDriver");
   };
   // The main one first; it is the one that is mirrored without a choice.
   const screens = () => mirrorsSilently(props.probe)

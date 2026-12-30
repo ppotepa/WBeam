@@ -28,6 +28,8 @@ export function DeviceCard(props: {
   readonly error: string;
   readonly canExtend: boolean;
   readonly canMirror: boolean;
+  // Extending waits for a new login, not for the driver.
+  readonly needsLogin: boolean;
   // Whether the desktop asks which screen to mirror.
   readonly mirrorAsks: boolean;
   readonly startHint: string;
@@ -136,7 +138,7 @@ export function DeviceCard(props: {
           >
             <DisplayPictogram use="extend" />
             <strong>{t("card.extend")}</strong>
-            <span>{t(props.canExtend ? "card.extendAdds" : "card.extendNeedsDriver")}</span>
+            <span>{t(props.canExtend ? "card.extendAdds" : props.needsLogin ? "card.extendNeedsLogin" : "card.extendNeedsDriver")}</span>
           </button>
           <button
             class="use" disabled={!props.canMirror} onClick={() => props.onStart("mirror")}
