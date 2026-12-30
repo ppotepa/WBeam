@@ -71,7 +71,7 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
   const d = DEFAULT_SESSION_OPTIONS;
   const quality = oneOf(value.quality, ["adaptive", "manual"], d.quality);
   return {
-    backend: oneOf(value.backend, ["auto", "gnome", "kde", "evdi", "wayland_portal"], d.backend),
+    backend: oneOf(value.backend, ["auto", "gnome", "kde", "wlroots", "evdi", "wayland_portal"], d.backend),
     codec: oneOf(value.codec, ["h264", "h265"], d.codec),
     quality,
     fps: clampInt(value.fps, 24, 120, d.fps),
@@ -147,7 +147,7 @@ export function resolveUseBackend(
 
 // An added display that the streamer can tell apart from the others.
 export function isOwnDisplay(backend: SupportedCaptureBackend | null): boolean {
-  return backend === "gnome" || backend === "kde" || backend === "evdi";
+  return backend === "gnome" || backend === "kde" || backend === "wlroots" || backend === "evdi";
 }
 
 // Touch needs a display that the desktop knows: an added one of its own, or the
@@ -175,12 +175,13 @@ export function exposedKey(device: Pick<DeviceBasic, "serial" | "apiLevel" | "us
 export function touchProblem(
   device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
 ): string {
-  // KWin takes input for its own display itself.
-  if (probe.touch === "unsupported" && backend !== "kde") return t("touch.problemGnome");
+  // KDE and Sway take input for their own displays themselves.
+  const own = backend === "kde" || backend === "wlroots";
+  if (probe.touch === "unsupported" && !own) return t("touch.problemGnome");
   const exposed = exposedKey(device);
   if (exposed) return exposed;
   // The desktop's own display takes touches without the permission.
-  if (probe.touch !== "ready" && backend !== "gnome" && backend !== "kde") return t("touch.problemPermission");
+  if (probe.touch !== "ready" && backend !== "gnome" && !own) return t("touch.problemPermission");
   return "";
 }
 

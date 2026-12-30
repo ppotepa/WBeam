@@ -162,6 +162,7 @@ export const pl: Catalogue = {
 
   "capture.gnome": "Własny ekran GNOME",
   "capture.kde": "Własny ekran KDE",
+  "capture.sway": "Własny ekran Sway",
   "capture.evdi": "Sterownik wirtualnego ekranu (EVDI)",
   "capture.portal": "Udostępnianie ekranu",
   "capture.none": "brak",
@@ -240,6 +241,7 @@ export const pl: Catalogue = {
   "options.extended": "Rozszerzony ekran",
   "options.main": "Zrób z niego ekran główny",
   "options.mainGnomeOnly": "Na razie działa tylko w pulpicie GNOME.",
+  "options.mainSway": "Sway nie ma ekranu głównego.",
   "options.mainNeedsDriver": "Działa tylko, gdy pulpit rozszerza sterownik ekranu.",
   "options.mainHint": "Przenosi na urządzenie górny pasek i menu programów. Bez tego są tam tylko okna, które przeciągniesz.",
   "options.touch": "Dotyk",

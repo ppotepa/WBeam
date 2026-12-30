@@ -192,6 +192,15 @@ test("KDE's own display takes touches without driver or permission, and can be t
   assert.equal(mirror.monitor, "HDMI-1");
 });
 
+test("Sway adds its own display with touch, and mirroring goes through screen sharing", () => {
+  const sway = probe("wayland_portal", ["wlroots", "wayland_portal"], { desktop: "sway", touch: "unsupported" });
+  const wanted = { ...defaults, mainScreen: true };
+  assert.equal(resolveUseBackend("extend", wanted, sway), "wlroots");
+  assert.equal(touchProblem(device(), sway, "wlroots"), "");
+  assert.equal(buildSessionConfig("extend", wanted, device(), "wlroots").touch, true);
+  assert.equal(resolveUseBackend("mirror", wanted, sway), "wayland_portal");
+});
+
 test("GNOME mirrors the chosen screen at once, with touch and without permission or driver", () => {
   const gnome = probe("wayland_portal", ["gnome", "wayland_portal"], { touch: "setup" });
   const wanted = { ...defaults, lastUse: "mirror", autoStart: true, monitor: "HDMI-1" };

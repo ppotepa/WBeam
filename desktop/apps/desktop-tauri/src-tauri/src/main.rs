@@ -803,7 +803,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             items
                 .iter()
                 .filter_map(|v| v.as_str())
-                .filter(|backend| matches!(*backend, "gnome" | "kde" | "evdi" | "wayland_portal"))
+                .filter(|backend| matches!(*backend, "gnome" | "kde" | "wlroots" | "evdi" | "wayland_portal"))
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
@@ -866,6 +866,8 @@ fn resolve_supported_capture_backend(
         // GNOME adds a display and mirrors a screen by itself.
         "gnome" | "" | "auto" if available("gnome") => Ok("gnome"),
         "kde" | "" | "auto" if available("kde") => Ok("kde"),
+        // Sway's own way only adds a display.
+        "wlroots" | "" | "auto" if extends && available("wlroots") => Ok("wlroots"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -890,7 +892,7 @@ fn resolve_supported_capture_backend(
 /// through the desktop; the other ways need the permission for virtual devices, and
 /// a display that the desktop knows: the added one or the mirrored one.
 fn input_possible(backend: &str, extends: bool, permission: &str) -> bool {
-    matches!(backend, "gnome" | "kde") || (permission == "ready" && (backend == "evdi" || !extends))
+    matches!(backend, "gnome" | "kde" | "wlroots") || (permission == "ready" && (backend == "evdi" || !extends))
 }
 
 #[cfg(test)]
@@ -955,6 +957,14 @@ mod capture_backend_policy_tests {
             assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "kde");
         }
         assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "kde", "KDE mirrors too");
+    }
+
+    #[test]
+    fn sway_adds_displays_itself_and_leaves_mirroring_to_the_portal() {
+        let host = probe("wayland_portal", &["wlroots", "wayland_portal"]);
+        assert_eq!(resolve_supported_capture_backend(None, true, &host).unwrap(), "wlroots");
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+        assert!(input_possible("wlroots", true, "unsupported"));
     }
 
     #[test]

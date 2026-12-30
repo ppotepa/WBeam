@@ -157,6 +157,7 @@ export const en = {
 
   "capture.gnome": "GNOME's own display",
   "capture.kde": "KDE's own display",
+  "capture.sway": "Sway's own display",
   "capture.evdi": "Virtual display driver (EVDI)",
   "capture.portal": "Screen sharing",
   "capture.none": "none",
@@ -235,6 +236,7 @@ export const en = {
   "options.extended": "Extended display",
   "options.main": "Make it the main screen",
   "options.mainGnomeOnly": "Works only on the GNOME desktop for now.",
+  "options.mainSway": "Sway has no main screen.",
   "options.mainNeedsDriver": "Works only when the display driver extends the desktop.",
   "options.mainHint": "Puts the top bar and app menu on the device. Otherwise it shows only windows you drag there.",
   "options.touch": "Touch",

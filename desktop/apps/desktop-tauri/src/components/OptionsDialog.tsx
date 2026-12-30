@@ -28,7 +28,7 @@ export function OptionsDialog(props: {
   const patch = (next: Partial<SessionOptions>) => setOptions((prev) => ({ ...prev, ...next }));
   const backend = createMemo(() => resolveUseBackend("extend", options(), props.probe));
   // Only the ways that exist here are offered.
-  const ways = () => (["gnome", "kde", "evdi", "wayland_portal"] as const)
+  const ways = () => (["gnome", "kde", "wlroots", "evdi", "wayland_portal"] as const)
     .filter((id) => resolveExtendBackend(id, props.probe) !== null);
   const chosen = () => ways().find((id) => id === options().backend) ?? "auto";
   const touchHint = () => {
@@ -39,6 +39,7 @@ export function OptionsDialog(props: {
     return t("options.touchHint");
   };
   const mainScreenHint = () => {
+    if (backend() === "wlroots") return t("options.mainSway");
     if (props.probe.touch === "unsupported" && backend() !== "kde") return t("options.mainGnomeOnly");
     if (!isOwnDisplay(backend())) return t("options.mainNeedsDriver");
     return t("options.mainHint");

@@ -6,8 +6,8 @@ export type ProbeCapabilities = Pick<
   HostProbeBrief, "reachable" | "supported" | "captureMode" | "availableBackends" | "portalCanExtend" | "touch"
 >;
 
-// The desktop's own ways (`gnome`, `kde`) are never picked by "auto" here: this
-// answers for the portal and the driver.
+// The desktop's own ways (`gnome`, `kde`, `wlroots`) are never picked by "auto"
+// here: this answers for the portal and the driver.
 export function resolveSupportedBackend(
   requested: CaptureBackend | "",
   probe: ProbeCapabilities,
@@ -15,8 +15,8 @@ export function resolveSupportedBackend(
   if (!probe.reachable || !probe.supported) return null;
 
   const available = new Set(probe.availableBackends);
-  if (requested === "gnome" || requested === "kde" || requested === "evdi" || requested === "wayland_portal") {
-    return available.has(requested) ? requested : null;
+  if (["gnome", "kde", "wlroots", "evdi", "wayland_portal"].includes(requested)) {
+    return available.has(requested) ? requested as SupportedCaptureBackend : null;
   }
   if (requested !== "auto") return null;
 
@@ -28,20 +28,25 @@ export function resolveSupportedBackend(
   return null;
 }
 
+// GNOME and KDE add a display and show an existing one by themselves.
+function ownMirror(probe: ProbeCapabilities): SupportedCaptureBackend | null {
+  return resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("kde", probe);
+}
+
 // The desktop's own way of adding a display: no driver, permission or question.
 export function ownBackend(probe: ProbeCapabilities): SupportedCaptureBackend | null {
-  return resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("kde", probe);
+  return ownMirror(probe) ?? resolveSupportedBackend("wlroots", probe);
 }
 
 // What shows a screen that exists. GNOME and KDE do it themselves; elsewhere
 // the desktop's screen sharing asks the user which one.
 export function mirrorBackend(probe: ProbeCapabilities): SupportedCaptureBackend | null {
-  return ownBackend(probe) ?? resolveSupportedBackend("wayland_portal", probe);
+  return ownMirror(probe) ?? resolveSupportedBackend("wayland_portal", probe);
 }
 
 // Mirroring without a question can also start by itself.
 export function mirrorsSilently(probe: ProbeCapabilities): boolean {
-  return ownBackend(probe) !== null;
+  return ownMirror(probe) !== null;
 }
 
 // Every desktop can share a screen it already has. Some, like GNOME 43, can't
