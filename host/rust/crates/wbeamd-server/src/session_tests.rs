@@ -772,7 +772,7 @@ async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
     // The device reads and stops its own stream, and nothing else.
     for (method, target, expected) in [
         ("GET", "/v1/status?serial=dev-key&stream_port=7501", 200),
-        ("POST", "/client-metrics?serial=dev-key&stream_port=7501", 200),
+        ("POST", "/v1/client-metrics?serial=dev-key&stream_port=7501", 200),
         ("GET", "/v1/status", 401),
         ("GET", "/v1/status?serial=dev-key", 401),
         ("GET", "/v1/metrics?serial=dev-key&stream_port=7501", 401),
@@ -792,7 +792,7 @@ async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
     // The file with the key is still there, its session is not.
     for (method, target) in [
         ("GET", "/v1/status?serial=dev-key&stream_port=7501"),
-        ("POST", "/client-metrics?serial=dev-key&stream_port=7501"),
+        ("POST", "/v1/client-metrics?serial=dev-key&stream_port=7501"),
         ("POST", "/v1/stop?serial=dev-key&stream_port=7501"),
     ] {
         assert_eq!(ask(address, method, target, device).await.0, 401, "{method} {target}");
