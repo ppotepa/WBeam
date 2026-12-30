@@ -171,6 +171,7 @@ export const en = {
 
   "error.serviceRefresh": "Service refresh failed: {detail}",
   "error.deviceRefresh": "Device refresh failed: {detail}",
+  "error.noPortal": "This desktop can't share its screen yet. Install its xdg-desktop-portal package (on Sway xdg-desktop-portal-wlr), then log in again.",
   "error.unreachable": "The background service does not answer. Open Settings and start it.",
   "error.timeoutDevice": "The device did not answer in time. Wake and unlock it, then try again.",
   "error.timeoutService": "The background service did not answer in time. Open Settings and start it again.",
@@ -245,7 +246,6 @@ export const en = {
   "options.main": "Make it the main screen",
   "options.mainGnomeOnly": "Works only on GNOME and KDE for now.",
   "options.needsOwn": "Works only with {label}. Choose it under Extend desktop using.",
-  "options.mainSway": "Sway has no main screen.",
   "options.mainNeedsDriver": "Works only when the display driver extends the desktop.",
   "options.mainHint": "Your panels and new windows go to the device. Otherwise it shows only windows you drag there.",
   "options.touch": "Touch",
@@ -284,6 +284,7 @@ export const en = {
   "background.keepWhat": "Closing the window only hides it. Start {app} again to see it. To quit, turn this off and close the window.",
   "background.login": "Start when you log in",
   "background.loginWhat": "Starts without a window.",
+  "background.loginSway": "If your Sway configuration does not run such entries, add to it: exec waybeam-desktop --hidden",
 
   "notify.ended": "The picture on {name} stopped",
   "notify.failed": "{name} could not start",

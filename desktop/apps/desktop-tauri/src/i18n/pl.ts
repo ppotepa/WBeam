@@ -176,6 +176,7 @@ export const pl: Catalogue = {
 
   "error.serviceRefresh": "Nie udało się sprawdzić usługi: {detail}",
   "error.deviceRefresh": "Nie udało się odczytać urządzeń: {detail}",
+  "error.noPortal": "Ten pulpit nie może jeszcze udostępniać ekranu. Zainstaluj jego pakiet xdg-desktop-portal (w Sway xdg-desktop-portal-wlr) i zaloguj się ponownie.",
   "error.unreachable": "Usługa w tle nie odpowiada. Otwórz Ustawienia i ją uruchom.",
   "error.timeoutDevice": "Urządzenie nie odpowiedziało na czas. Wybudź je, odblokuj i spróbuj jeszcze raz.",
   "error.timeoutService": "Usługa w tle nie odpowiedziała na czas. Otwórz Ustawienia i uruchom ją ponownie.",
@@ -250,7 +251,6 @@ export const pl: Catalogue = {
   "options.main": "Zrób z niego ekran główny",
   "options.mainGnomeOnly": "Na razie działa tylko w pulpitach GNOME i KDE.",
   "options.needsOwn": "Działa tylko ze sposobem „{label}”. Wybierz go w polu „Rozszerzaj pulpit przez”.",
-  "options.mainSway": "Sway nie ma ekranu głównego.",
   "options.mainNeedsDriver": "Działa tylko, gdy pulpit rozszerza sterownik ekranu.",
   "options.mainHint": "Na urządzenie przenoszą się paski pulpitu i nowe okna. Bez tego są tam tylko okna, które przeciągniesz.",
   "options.touch": "Dotyk",
@@ -289,6 +289,7 @@ export const pl: Catalogue = {
   "background.keepWhat": "Zamknięcie okna tylko je chowa. Uruchom {app} jeszcze raz, żeby je zobaczyć. Żeby zakończyć, wyłącz to i zamknij okno.",
   "background.login": "Uruchamiaj po zalogowaniu",
   "background.loginWhat": "Startuje bez okna.",
+  "background.loginSway": "Jeśli konfiguracja Sway nie uruchamia takich wpisów, dodaj do niej: exec waybeam-desktop --hidden",
 
   "notify.ended": "Obraz na {name} się zatrzymał",
   "notify.failed": "Nie udało się uruchomić: {name}",

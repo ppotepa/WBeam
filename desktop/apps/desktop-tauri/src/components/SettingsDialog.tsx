@@ -112,7 +112,7 @@ export type Background = {
   readonly startAtLogin: (on: boolean) => Promise<void>;
 };
 
-function BackgroundSection(props: { readonly background: Background }) {
+function BackgroundSection(props: { readonly background: Background; readonly sway: boolean }) {
   const [login, setLogin] = createSignal(false);
   const [error, setError] = createSignal("");
   onMount(() => { props.background.startsAtLogin().then(setLogin, () => setLogin(false)); });
@@ -148,7 +148,11 @@ function BackgroundSection(props: { readonly background: Background }) {
               setLogin(on);
             })}
           />
-          <span><strong>{t("background.login")}</strong><small>{t("background.loginWhat")}</small></span>
+          <span>
+            <strong>{t("background.login")}</strong>
+            {/* Sway runs login entries only if its configuration says so. */}
+            <small>{t("background.loginWhat")}{props.sway ? ` ${t("background.loginSway")}` : ""}</small>
+          </span>
         </label>
       </Show>
       <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
@@ -308,7 +312,7 @@ export function SettingsDialog(props: {
               keyboard={props.keyboard} onAllow={props.onAllowTouch}
             />
           </Show>
-          <BackgroundSection background={props.background} />
+          <BackgroundSection background={props.background} sway={props.probe.desktop === "sway"} />
           <section class="setting">
             <h3>{t("settings.language")}</h3>
             <div class="fields">

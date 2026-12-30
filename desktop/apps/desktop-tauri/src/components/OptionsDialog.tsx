@@ -43,7 +43,6 @@ export function OptionsDialog(props: {
   const needsOwn = () => t("options.needsOwn", { label: captureLabel(ownBackend(props.probe) ?? "") });
   const mainScreenHint = () => {
     const chosen = backend();
-    if (chosen === "wlroots") return t("options.mainSway");
     // The driver's display can become the main screen only on GNOME.
     if (chosen === "gnome" || chosen === "kde" || (chosen === "evdi" && props.probe.touch !== "unsupported")) {
       return t("options.mainHint");
@@ -151,16 +150,19 @@ export function OptionsDialog(props: {
             </Show>
           </div>
 
-          <fieldset>
-            <legend>{t("options.extended")}</legend>
-            <label class="choice">
-              <input type="checkbox" checked={options().mainScreen} onChange={(e) => patch({ mainScreen: e.currentTarget.checked })} />
-              <span>
-                <strong>{t("options.main")}</strong>
-                <small>{mainScreenHint()}</small>
-              </span>
-            </label>
-          </fieldset>
+          {/* Sway has no main screen. */}
+          <Show when={props.probe.desktop !== "sway"}>
+            <fieldset>
+              <legend>{t("options.extended")}</legend>
+              <label class="choice">
+                <input type="checkbox" checked={options().mainScreen} onChange={(e) => patch({ mainScreen: e.currentTarget.checked })} />
+                <span>
+                  <strong>{t("options.main")}</strong>
+                  <small>{mainScreenHint()}</small>
+                </span>
+              </label>
+            </fieldset>
+          </Show>
 
           <fieldset>
             <legend>{t("options.touch")}</legend>
