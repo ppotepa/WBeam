@@ -6,7 +6,7 @@ import android.view.SurfaceView;
 
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.StatusListener;
-import com.wbeam.input.TouchSender;
+import com.wbeam.input.MessageSender;
 
 /**
  * Owns the player of the live view. Call on the UI thread; the player's reports come back on it,
@@ -26,6 +26,8 @@ public final class MainStreamCoordinator {
     private final VideoFrameFitter frameFitter;
     private final Listener listener;
     private H264TcpPlayer player;
+    private int viewWidth;
+    private int viewHeight;
 
     public MainStreamCoordinator(SurfaceView previewSurface, Listener listener) {
         this.previewSurface = previewSurface;
@@ -44,6 +46,7 @@ public final class MainStreamCoordinator {
         H264TcpPlayer next = new H264TcpPlayer(surface, reports);
         reports.player = next;
         player = next;
+        next.setViewSize(viewWidth, viewHeight);
         next.start();
     }
 
@@ -63,8 +66,17 @@ public final class MainStreamCoordinator {
         }
     }
 
+    /** The pixels that the picture can fill now; the computer is told about each change. */
+    public void setViewSize(int width, int height) {
+        viewWidth = width;
+        viewHeight = height;
+        if (player != null) {
+            player.setViewSize(width, height);
+        }
+    }
+
     /** Takes the touches on the picture; null when they do not go to the computer. */
-    public TouchSender touchSender() {
+    public MessageSender touchSender() {
         return player == null ? null : player.touchSender();
     }
 

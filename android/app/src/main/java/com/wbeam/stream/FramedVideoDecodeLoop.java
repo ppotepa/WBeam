@@ -40,7 +40,7 @@ final class FramedVideoDecodeLoop {
         long getSessionConnectId();
         long nextSampleSeq();
         void resetReconnectDelayMs();
-        void onFramePresented(long nowMs);
+        void onFramePresented(long nowMs, long seq);
     }
 
     /** What the HELLO said about the video. */
@@ -378,7 +378,7 @@ final class FramedVideoDecodeLoop {
             shownFrames.incrementAndGet();
             presentation.record(releaseStartNs, releaseEndNs);
             synchronized (watchdog) {
-                runtimeState.onFramePresented(SystemClock.elapsedRealtime());
+                runtimeState.onFramePresented(SystemClock.elapsedRealtime(), ptsUs / frameUs);
                 if (watchdog.onFramePresented()) {
                     statusListener.onStatus(stateStreaming, STATUS_SHOWING);
                 }

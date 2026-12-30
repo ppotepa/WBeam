@@ -7,7 +7,7 @@ import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
-import com.wbeam.input.TouchSender;
+import com.wbeam.input.MessageSender;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,7 +45,8 @@ public final class H264TcpPlayer {
     private static final int  DEFAULT_FPS             = 60;
     /** HELLO flags. */
     private static final int  HELLO_CODEC_HEVC        = 0x01;
-    private static final int  HELLO_TOUCH             = 0x04;
+    private static final int  HELLO_INPUT             = 0x04;
+    private static final int  HELLO_AUTH              = 0x08;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
 
@@ -69,7 +70,11 @@ public final class H264TcpPlayer {
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
-    private volatile TouchSender touchSender;
+    private volatile MessageSender sender;
+    private volatile boolean touchAllowed;
+    /** The size of the picture area, guarded by this. */
+    private int              viewWidth;
+    private int              viewHeight;
     private static final Set<Long> SIGNED_SESSIONS = Collections.synchronizedSet(new HashSet<Long>());
     private long reconnects    = 0L;
     private long droppedTotal  = 0L;
@@ -180,9 +185,7 @@ public final class H264TcpPlayer {
                 hello.sessionId, video.hevc ? "HEVC" : "AVC", hello.flags,
                 video.width, video.height, video.fps));
         statusListener.onVideoSize(video.width, video.height);
-        if ((hello.flags & HELLO_TOUCH) != 0) {
-            startTouch(hello.sessionId);
-        }
+        startMessages(hello.flags, hello.sessionId);
 
         FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
@@ -295,9 +298,13 @@ public final class H264TcpPlayer {
         }
 
         @Override
-        public void onFramePresented(long nowMs) {
+        public void onFramePresented(long nowMs, long seq) {
             lastPresentAtMs = nowMs;
             decoderFailures.onPicture();
+            MessageSender current = sender;
+            if (current != null) {
+                current.shown(seq);
+            }
         }
 
         @Override
@@ -306,34 +313,52 @@ public final class H264TcpPlayer {
         }
     }
 
-    /** Not over the network, where nothing protects the connection. The computer refuses it too. */
-    private void startTouch(long sessionId) throws IOException {
+    /** Without a computer that asks for the key, nothing is sent. */
+    private void startMessages(int helloFlags, long sessionId) throws IOException {
+        if ((helloFlags & (HELLO_AUTH | HELLO_INPUT)) == 0) {
+            return;
+        }
         String key = HostApiClient.getSessionIdentity().getKey();
         Socket current = socket;
-        if (key.isEmpty() || current == null || !isLoopback(HOST)) {
-            return;
-        }
         // The computer picks a new number for each connection. A repeated one comes from
         // somebody in between who collects several signatures for the same place.
-        if (!SIGNED_SESSIONS.add(sessionId)) {
-            Log.w(TAG, "touch stays off: session id seen before");
+        if (key.isEmpty() || current == null || !SIGNED_SESSIONS.add(sessionId)) {
+            if ((helloFlags & HELLO_AUTH) != 0) {
+                throw new IOException("the computer asks for a key that this app cannot give;"
+                        + " press Start on the computer");
+            }
             return;
         }
-        TouchSender sender = new TouchSender(current.getOutputStream(), key, sessionId);
-        sender.start();
-        touchSender = sender;
+        MessageSender next = new MessageSender(current.getOutputStream(), key, sessionId);
+        synchronized (this) {
+            sender = next;
+            next.view(viewWidth, viewHeight);
+        }
+        // Touches not over the network, where nothing protects the connection.
+        touchAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
+        next.start();
+    }
+
+    /** The pixels that the picture can fill now. */
+    synchronized void setViewSize(int width, int height) {
+        viewWidth = width;
+        viewHeight = height;
+        if (sender != null) {
+            sender.view(width, height);
+        }
     }
 
     /** Takes the touches on the picture; null when they do not go to the computer. */
-    public TouchSender touchSender() {
-        return touchSender;
+    public MessageSender touchSender() {
+        return touchAllowed ? sender : null;
     }
 
     private void closeSocket() {
-        TouchSender sender = touchSender;
-        touchSender = null;
-        if (sender != null) {
-            sender.close();
+        MessageSender old = sender;
+        sender = null;
+        touchAllowed = false;
+        if (old != null) {
+            old.close();
         }
         Socket current = socket;
         socket = null;

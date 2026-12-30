@@ -17,7 +17,7 @@ final class WbtpProtocol {
     static final int FRAME_HEADER_SIZE = 22;
     private static final int HELLO_BUF_SIZE = 32; // headroom for future extensions
     private static final int HELLO_MAGIC = 0x57425331; // "WBS1"
-    private static final int HELLO_VERSION = 2;
+    private static final int HELLO_VERSION = 3;
     private static final int FRAME_MAGIC = 0x57425450; // "WBTP"
     private static final int FRAME_FLAG_KEYFRAME = 0x02;
 

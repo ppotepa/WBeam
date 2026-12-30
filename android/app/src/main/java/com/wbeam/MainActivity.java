@@ -22,7 +22,7 @@ import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.SessionStore;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.input.ImmersiveModeController;
-import com.wbeam.input.TouchSender;
+import com.wbeam.input.MessageSender;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -71,7 +71,7 @@ public class MainActivity extends AppCompatActivity {
     private LiveBarController liveBar;
     private ImmersiveModeController immersiveModeController;
     /** Null while the finger on the picture is meant for the app itself. */
-    private TouchSender gestureTarget;
+    private MessageSender gestureTarget;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -91,6 +91,10 @@ public class MainActivity extends AppCompatActivity {
         ClientMetricsReporter metricsReporter = new ClientMetricsReporter(telemetryExecutor);
         statusPoller = createStatusPoller();
         streamCoordinator = createStreamCoordinator(metricsReporter);
+        // The computer makes its picture as large as this, also after a turn or a split screen.
+        findViewById(R.id.rootLayout).addOnLayoutChangeListener(
+                (root, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        streamCoordinator.setViewSize(right - left, bottom - top));
         refreshConnectionScreen();
         statusPoller.start();
     }
@@ -258,7 +262,7 @@ public class MainActivity extends AppCompatActivity {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
-            gestureTarget.send(event, picture.getWidth(), picture.getHeight());
+            gestureTarget.touch(event, picture.getWidth(), picture.getHeight());
             return true;
         }
         return false;
