@@ -42,6 +42,7 @@
     <string name="live_touch">Dotykiem sterujesz komputerem. Uchwyt u góry otwiera ten pasek.</string>
     <string name="live_host">Połączono: %1$s</string>
     <string name="live_rate">%1$d kl./s, %2$.1f Mb/s</string>
+    <string name="live_fps">%1$d kl./s</string>
     <string name="live_still">%1$s (wysyłane są tylko zmiany)</string>
     <string name="live_disconnect">Rozłącz</string>
     <string name="live_keyboard">Klawiatura</string>

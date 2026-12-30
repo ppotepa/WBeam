@@ -745,7 +745,9 @@ public class MainActivity extends AppCompatActivity {
     private String liveBarText() {
         long nowMs = SystemClock.elapsedRealtime();
         int fps = liveStats.fps(nowMs);
-        String line = getString(R.string.live_rate, fps, liveStats.mbps(nowMs));
+        String line = liveStats.hasRate(nowMs)
+                ? getString(R.string.live_rate, fps, liveStats.mbps(nowMs))
+                : getString(R.string.live_fps, fps);
         if (fps < 2) {
             line = getString(R.string.live_still, line);
         }

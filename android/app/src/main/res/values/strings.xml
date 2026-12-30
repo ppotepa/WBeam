@@ -43,6 +43,7 @@
     <string name="live_touch">Touch controls the computer. The handle at the top opens this bar.</string>
     <string name="live_host">Connected to %1$s</string>
     <string name="live_rate">%1$d fps, %2$.1f Mbps</string>
+    <string name="live_fps">%1$d fps</string>
     <string name="live_still">%1$s (only changes are sent)</string>
     <string name="live_disconnect">Disconnect</string>
     <string name="live_keyboard">Keyboard</string>
