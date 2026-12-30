@@ -378,6 +378,14 @@ fn copy_pictures(mut grabber: Grabber, appsrc: &gst_app::AppSrc, fps: u32) -> Re
     let mut shared: Option<Shared> = None;
     let mut last: Option<gst::Buffer> = None;
     let mut failures = 0;
+    // A pipeline refuses pictures before it plays and when it closes.
+    let mut taken = false;
+    let mut closed = |picture| {
+        let refused = appsrc.push_buffer(picture).is_err();
+        let closing = refused && taken;
+        taken |= !refused;
+        closing
+    };
     loop {
         grabber.state.frame = Frame::default();
         // 1: with the pointer in the picture.
@@ -417,7 +425,7 @@ fn copy_pictures(mut grabber: Grabber, appsrc: &gst_app::AppSrc, fps: u32) -> Re
                     repeated = Instant::now();
                     // A copy of the description only, not of the pixels.
                     if let Some(picture) = last.as_ref().filter(|_| !grabber.state.frame.ready) {
-                        if appsrc.push_buffer(picture.copy()).is_err() {
+                        if closed(picture.copy()) {
                             return Ok(());
                         }
                     }
@@ -437,8 +445,7 @@ fn copy_pictures(mut grabber: Grabber, appsrc: &gst_app::AppSrc, fps: u32) -> Re
         let picture = shared.as_ref().context("no memory for the picture")?;
         let picture = picture.read(grabber.state.frame.upside_down)?;
         last = Some(picture.clone());
-        // The pipeline is closing.
-        if appsrc.push_buffer(picture).is_err() {
+        if closed(picture) {
             return Ok(());
         }
     }
