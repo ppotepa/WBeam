@@ -164,6 +164,10 @@ export default function App() {
     if (!session.service().installed) await session.callServiceAction("service_install");
     if (session.service().installed && !session.service().active) await session.callServiceAction("service_start");
     await session.refreshSnapshot({ silent: true, forceDevices: true });
+    // The pressed button is gone with the set-up; go on with what came instead.
+    if (document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(".devices li, .guide summary")?.focus();
+    }
   }
 
   async function extendToAll(): Promise<void> {

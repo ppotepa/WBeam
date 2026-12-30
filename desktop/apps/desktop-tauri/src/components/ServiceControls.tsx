@@ -14,6 +14,13 @@ export function ServiceControls(props: {
   readonly onStop: () => Promise<unknown> | void;
 }) {
   const [confirmRemove, setConfirmRemove] = createSignal(false);
+  // Asking and taking back swap the buttons, so the focus goes along.
+  let keep!: HTMLButtonElement;
+  let remove!: HTMLButtonElement;
+  const confirm = (on: boolean) => {
+    setConfirmRemove(on);
+    (on ? keep : remove)?.focus();
+  };
   const state = () => {
     if (!props.service.available) return t("service.unavailable");
     if (!props.service.installed) return t("service.missing");
@@ -38,7 +45,7 @@ export function ServiceControls(props: {
             <button class="btn" disabled={props.busy} onClick={() => void props.onStop()}>{t("service.stop")}</button>
           </Show>
           <Show when={props.service.installed && !confirmRemove()}>
-            <button class="btn quiet" disabled={props.busy} onClick={() => setConfirmRemove(true)}>{t("service.remove")}</button>
+            <button ref={remove} class="btn quiet" disabled={props.busy} onClick={() => confirm(true)}>{t("service.remove")}</button>
           </Show>
         </div>
         <Show when={confirmRemove() && props.service.installed}>
@@ -51,7 +58,7 @@ export function ServiceControls(props: {
               >
                 {t("service.remove")}
               </button>
-              <button class="btn" onClick={() => setConfirmRemove(false)}>{t("service.keep")}</button>
+              <button ref={keep} class="btn" onClick={() => confirm(false)}>{t("service.keep")}</button>
             </div>
           </div>
         </Show>

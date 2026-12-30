@@ -52,6 +52,12 @@ export function DeviceCard(props: {
   readonly onDismissSend: () => void;
 }) {
   const titleId = createUniqueId();
+  let card!: HTMLLIElement;
+  // The pressed button goes away with the state. The card keeps the keyboard's place.
+  const keepPlace = (act: () => void) => () => {
+    card.focus();
+    act();
+  };
   const stage = () => props.view.stage;
   const cable = () => Boolean(props.device.usbState);
   const link = () => {
@@ -72,7 +78,10 @@ export function DeviceCard(props: {
   const canStop = () => stage() === "live" || stage() === "no-picture" || stage() === "starting";
 
   return (
-    <li class="device" classList={{ dropping: props.dropping }} data-serial={props.device.serial} aria-labelledby={titleId}>
+    <li
+      ref={card} tabindex="-1" class="device" classList={{ dropping: props.dropping }}
+      data-serial={props.device.serial} aria-labelledby={titleId}
+    >
       <Show when={props.dropping}>
         <p class="drop-here">{t("files.drop", { name: props.device.model })}</p>
       </Show>
@@ -117,12 +126,12 @@ export function DeviceCard(props: {
       </Show>
 
       <Show when={replaces()}>
-        <button class="btn primary wide" onClick={() => props.onReplace?.()}>{t("card.replaceApp")}</button>
+        <button class="btn primary wide" onClick={keepPlace(() => props.onReplace?.())}>{t("card.replaceApp")}</button>
         <p class="hint">{t("card.replaceHint")}</p>
       </Show>
 
       <Show when={stage() === "cable-connect"}>
-        <button class="btn primary wide" onClick={() => props.onConnect()} aria-label={t("card.connectNamed", { name: props.device.model })}>
+        <button class="btn primary wide" onClick={keepPlace(() => props.onConnect())} aria-label={t("card.connectNamed", { name: props.device.model })}>
           {t("card.connect")}
         </button>
       </Show>
@@ -133,7 +142,7 @@ export function DeviceCard(props: {
       <Show when={canStart() && !replaces()}>
         <div class="uses">
           <button
-            class="use primary" disabled={!props.canExtend} onClick={() => props.onStart("extend")}
+            class="use primary" disabled={!props.canExtend} onClick={keepPlace(() => props.onStart("extend"))}
             aria-label={t("card.extendTo", { name: props.device.model })}
           >
             <DisplayPictogram use="extend" />
@@ -141,7 +150,7 @@ export function DeviceCard(props: {
             <span>{t(props.canExtend ? "card.extendAdds" : props.needsLogin ? "card.extendNeedsLogin" : "card.extendNeedsDriver")}</span>
           </button>
           <button
-            class="use" disabled={!props.canMirror} onClick={() => props.onStart("mirror")}
+            class="use" disabled={!props.canMirror} onClick={keepPlace(() => props.onStart("mirror"))}
             aria-label={t("card.mirrorOn", { name: props.device.model })}
           >
             <DisplayPictogram use="mirror" />
@@ -153,7 +162,7 @@ export function DeviceCard(props: {
       </Show>
 
       <Show when={canStop()}>
-        <button class="btn wide" onClick={() => props.onStop()} aria-label={t("card.stopNamed", { name: props.device.model })}>
+        <button class="btn wide" onClick={keepPlace(() => props.onStop())} aria-label={t("card.stopNamed", { name: props.device.model })}>
           <Square size={15} />
           {t(stage() === "starting" ? "card.cancel" : "card.stop")}
         </button>
