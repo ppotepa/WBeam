@@ -28,7 +28,8 @@ for program in "$root"/bin/*; do
   if ldd "$program" | grep 'not found'; then false; fi
 done
 "$root/bin/wbeamd-streamer" --help > /dev/null
-# The parts that are only loaded at run time.
+# The parts that are only loaded at run time. Debian keeps the program that looks for them in a package of its own.
+[[ "$package" != *.deb ]] || apt-get install -y --no-install-recommends gstreamer1.0-tools > /dev/null 2>&1
 for element in pipewiresrc videoconvert appsink h264parse; do gst-inspect-1.0 "$element" > /dev/null; done
 gst-inspect-1.0 x264enc > /dev/null 2>&1 || gst-inspect-1.0 openh264enc > /dev/null
 
