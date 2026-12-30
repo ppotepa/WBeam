@@ -1642,7 +1642,6 @@ mod tests {
     #[test]
     fn a_slow_client_gets_every_picture_up_to_the_newest() {
         use gstreamer::prelude::*;
-        use std::io::Read;
         init_gst();
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
         let (src, sink) = (make("appsrc"), make("appsink"));
