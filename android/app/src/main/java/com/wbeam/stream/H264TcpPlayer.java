@@ -48,6 +48,7 @@ public final class H264TcpPlayer {
     private static final int  HELLO_CODEC_HEVC        = 0x01;
     private static final int  HELLO_INPUT             = 0x04;
     private static final int  HELLO_AUTH              = 0x08;
+    private static final int  HELLO_AUDIO             = 0x40;
     private static final int  HELLO_CLIPBOARD         = 0x80;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
@@ -192,7 +193,15 @@ public final class H264TcpPlayer {
         // Not over the network, where nothing protects the connection.
         boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0 && isLoopback(HOST);
         clipboardShared = clipboard;
+        boolean audio = (hello.flags & HELLO_AUDIO) != 0;
         AuxSink aux = new AuxSink() {
+            @Override
+            public void onAudio(long timeMs, byte[] opusPacket) {
+                if (audio) {
+                    statusListener.onAudio(timeMs, opusPacket);
+                }
+            }
+
             @Override
             public void onClipboard(String text) {
                 if (clipboard) {

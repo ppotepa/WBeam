@@ -2,6 +2,7 @@ package com.wbeam;
 
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -38,6 +39,7 @@ import com.wbeam.input.PictureInput;
 import com.wbeam.input.TypingView;
 import com.wbeam.share.ClipboardSync;
 import com.wbeam.share.SystemClipboard;
+import com.wbeam.sound.SoundPlayer;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -84,6 +86,7 @@ public class MainActivity extends AppCompatActivity {
 
     private SurfaceView previewSurface;
     private TypingView typing;
+    private SoundPlayer sound;
     private ClipboardManager clipboardManager;
     private ClipboardSync clipboard;
     private final ClipboardManager.OnPrimaryClipChangedListener clipboardChanged = this::shareClipboard;
@@ -113,6 +116,9 @@ public class MainActivity extends AppCompatActivity {
         }
         setContentView(R.layout.activity_main);
 
+        sound = new SoundPlayer(getSystemService(AudioManager.class));
+        // The volume keys change the computer's sound, also before there is any.
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         clipboardManager = getSystemService(ClipboardManager.class);
         clipboard = new ClipboardSync(new SystemClipboard(clipboardManager));
         bindViews();
@@ -187,6 +193,9 @@ public class MainActivity extends AppCompatActivity {
             input.releaseAll();
         }
         clipboard.setFocused(hasFocus);
+        if (hasFocus && sound != null) {
+            sound.resume();
+        }
         if (streamCoordinator != null) {
             shareClipboard();
         }
@@ -198,6 +207,7 @@ public class MainActivity extends AppCompatActivity {
         statusPoller.stop();
         liveBar.hide();
         streamCoordinator.stopLiveView(); // joins the player thread
+        sound.stop();
         controlExecutor.shutdown();
         telemetryExecutor.shutdown();
         pollExecutor.shutdown();
@@ -539,7 +549,15 @@ public class MainActivity extends AppCompatActivity {
             public void onPlayerStatus(String state, String info) {
                 localVideo.onPlayerStatus(state, info);
                 deviceInfo = deviceLine(playerStateName(state), info);
+                if ("idle".equals(state)) {
+                    sound.stop();
+                }
                 refreshConnectionScreen();
+            }
+
+            @Override
+            public void onAudio(long timeMs, byte[] opusPacket) {
+                sound.play(opusPacket);
             }
 
             @Override
