@@ -1,5 +1,6 @@
 package com.wbeam.stream;
 
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
@@ -70,6 +71,7 @@ public final class H264TcpPlayer {
     /** Set after the decoder failed, in case the low latency request was the reason. */
     private boolean plainDecoder;
     private final DecoderFailures decoderFailures = new DecoderFailures();
+    private final QuickReconnect quickReconnect = new QuickReconnect();
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
@@ -335,6 +337,11 @@ public final class H264TcpPlayer {
         public void onUnsupportedCodec() {
             unsupportedCodec = true;
         }
+
+        @Override
+        public boolean reconnectAtOnce(Exception end) {
+            return isExpectedStreamClose(end) && quickReconnect.take(SystemClock.elapsedRealtime());
+        }
     }
 
     /** Without a computer that asks for the key, nothing is sent. */
@@ -367,6 +374,7 @@ public final class H264TcpPlayer {
     synchronized void setViewSize(int width, int height) {
         viewWidth = width;
         viewHeight = height;
+        quickReconnect.onView(width, height, SystemClock.elapsedRealtime());
         if (sender != null) {
             sender.view(width, height);
         }
