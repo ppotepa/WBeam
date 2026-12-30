@@ -1805,13 +1805,11 @@ impl DaemonCore {
     }
 
     fn spawn_reverse_refresh(&self) {
-        let root = self.root.clone();
         let stream_port = self.stream_port;
         let control_port = self.control_port;
         let target_serial = self.target_serial.clone();
         tokio::spawn(async move {
             adb::ensure_usb_reverse(
-                &root,
                 stream_port,
                 control_port,
                 "start",
@@ -2639,7 +2637,6 @@ impl DaemonCore {
         };
         if renew {
             adb::ensure_usb_reverse(
-                &self.root,
                 self.stream_port,
                 self.control_port,
                 "awaiting_client",
@@ -2712,7 +2709,6 @@ impl DaemonCore {
 
         if let Some(reason) = refresh_reverse_reason {
             adb::ensure_usb_reverse(
-                &self.root,
                 self.stream_port,
                 self.control_port,
                 reason,

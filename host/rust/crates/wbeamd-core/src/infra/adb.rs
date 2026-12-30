@@ -1,11 +1,10 @@
-//! ADB reverse-port management.
+//! ADB reverse-port management and questions to the device.
 //!
-//! Keeps the Android device able to reach the host's stream and control
-//! ports over USB via `usb_reverse.sh` and `adb reverse`.
+//! `adb reverse` lets the Android app reach the stream and control ports of
+//! this computer.
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,8 +14,6 @@ use tracing::{debug, warn};
 
 use crate::domain::device_name::device_of;
 
-const ANDROID_DEVICE_STREAM_PORT: u16 = 5000;
-const ANDROID_DEVICE_CONTROL_PORT: u16 = 5001;
 /// A start waits for `wm size`, so a hung adb must not hold the session forever.
 const ADB_TIMEOUT: Duration = Duration::from_secs(8);
 const REVERSE_PAUSE: Duration = Duration::from_millis(800);
@@ -33,15 +30,14 @@ fn reverse_slot(serial: &str) -> ReverseSlot {
     slots.entry(serial.to_string()).or_default().clone()
 }
 
-/// Run `usb_reverse.sh` and `adb reverse` to expose host ports on the device.
+/// Make the stream and control ports of this computer reachable on the device,
+/// under the same numbers.
 pub async fn ensure_usb_reverse(
-    root: &Path,
     stream_port: u16,
     control_port: u16,
     reason: &str,
     target_serial: Option<&str>,
 ) {
-    let script = root.join("host/scripts/usb_reverse.sh");
     let mut serials = adb_target_serials(target_serial).await;
     // A device that is back may have another name by now.
     if target_serial.is_some() {
@@ -69,7 +65,9 @@ pub async fn ensure_usb_reverse(
         }
         *last = Some(Instant::now());
         debug!(reason, %serial, "refreshing adb reverse mappings");
-        ensure_serial_reverse(&script, &serial, stream_port, control_port, reason).await;
+        for port in [stream_port, control_port] {
+            apply_adb_reverse(&serial, port, reason).await;
+        }
     }
 }
 
@@ -85,72 +83,15 @@ async fn run_quiet(command: &mut Command) -> io::Result<ExitStatus> {
         .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "timed out")))
 }
 
-async fn ensure_serial_reverse(
-    script: &Path,
-    serial: &str,
-    stream_port: u16,
-    control_port: u16,
-    reason: &str,
-) {
-    apply_usb_reverse_script(script, serial, stream_port, reason).await;
-    if needs_stream_compat_mapping(stream_port) {
-        apply_adb_reverse(
-            serial,
-            stream_port,
-            stream_port,
-            reason,
-            "compat adb reverse for stream port",
-        )
-        .await;
-    }
-    apply_adb_reverse(
-        serial,
-        ANDROID_DEVICE_CONTROL_PORT,
-        control_port,
-        reason,
-        "adb reverse for control port",
-    )
-    .await;
-}
-
-async fn apply_usb_reverse_script(script: &Path, serial: &str, stream_port: u16, reason: &str) {
-    let mut command = Command::new(script);
-    command
-        .arg(ANDROID_DEVICE_STREAM_PORT.to_string())
-        .arg(stream_port.to_string())
-        .env("WBEAM_ANDROID_SERIAL", serial);
-    match run_quiet(&mut command).await {
-        Ok(s) if s.success() => {}
-        Ok(s) => warn!(reason, %serial, code = ?s.code(), "usb_reverse.sh failed"),
-        Err(e) => warn!(reason, %serial, error = %e, "failed to execute usb_reverse.sh"),
-    }
-}
-
-async fn apply_adb_reverse(
-    serial: &str,
-    device_port: u16,
-    host_port: u16,
-    reason: &str,
-    log_label: &'static str,
-) {
+async fn apply_adb_reverse(serial: &str, port: u16, reason: &str) {
+    let mapping = format!("tcp:{port}");
     let mut command = Command::new("adb");
-    command
-        .arg("-s")
-        .arg(serial)
-        .arg("reverse")
-        .arg(format!("tcp:{device_port}"))
-        .arg(format!("tcp:{host_port}"));
+    command.args(["-s", serial, "reverse", &mapping, &mapping]);
     match run_quiet(&mut command).await {
         Ok(s) if s.success() => {}
-        Ok(s) => warn!(reason, %serial, code = ?s.code(), label = log_label, "adb reverse failed"),
-        Err(e) => {
-            warn!(reason, %serial, error = %e, label = log_label, "failed to execute adb reverse")
-        }
+        Ok(s) => warn!(reason, %serial, port, code = ?s.code(), "adb reverse failed"),
+        Err(e) => warn!(reason, %serial, port, error = %e, "failed to execute adb reverse"),
     }
-}
-
-fn needs_stream_compat_mapping(stream_port: u16) -> bool {
-    stream_port != ANDROID_DEVICE_STREAM_PORT
 }
 
 /// The device's screen, as large as apps are drawn on it.
@@ -354,17 +295,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compat_mapping_not_needed_for_default_stream_port() {
-        assert!(!needs_stream_compat_mapping(5000));
-    }
-
-    #[test]
-    fn compat_mapping_needed_for_non_default_stream_port() {
-        assert!(needs_stream_compat_mapping(5002));
-        assert!(needs_stream_compat_mapping(7000));
-    }
-
-    #[test]
     fn wireless_serial_with_spaces_is_kept_whole() {
         let raw = "List of devices attached\n\
                    adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp\tdevice\n\
@@ -451,11 +381,5 @@ mod tests {
         assert!(!parse_decoder_limit(&no_turning, "video/avc").unwrap().turns);
         let no_blocks = raw.replace("block-count-range", "other");
         assert_eq!(parse_decoder_limit(&no_blocks, "video/avc").unwrap().blocks, u64::MAX);
-    }
-
-    #[test]
-    fn android_device_port_constants_are_stable() {
-        assert_eq!(ANDROID_DEVICE_STREAM_PORT, 5000);
-        assert_eq!(ANDROID_DEVICE_CONTROL_PORT, 5001);
     }
 }

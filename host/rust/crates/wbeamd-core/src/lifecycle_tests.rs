@@ -11,6 +11,7 @@ use super::*;
 
 const STARTED: &str = r#"echo 'WBEAM_EVENT:{"event":"streaming_started"}'"#;
 const STREAMS: &str = "exec sleep 30";
+const CONTROL_PORT: u16 = 5901;
 
 fn test_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -105,7 +106,7 @@ impl Session {
         let core = DaemonCore::with_environment(
             dir.clone(),
             PORT.fetch_add(1, Ordering::Relaxed),
-            0,
+            CONTROL_PORT,
             Some(format!("test-{name}-{}", std::process::id())),
             serial.map(str::to_string),
             settings,
@@ -890,7 +891,7 @@ fn reverses(serial: &str) -> usize {
     std::fs::read_to_string(test_dir().join("reverses"))
         .unwrap_or_default()
         .lines()
-        .filter(|call| call.starts_with(&format!("-s {serial} reverse tcp:5001 ")))
+        .filter(|call| *call == format!("-s {serial} reverse tcp:{CONTROL_PORT} tcp:{CONTROL_PORT}"))
         .count()
 }
 
@@ -939,20 +940,11 @@ async fn a_client_that_left_takes_its_numbers_with_it() {
 #[tokio::test]
 async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
     let _adb = ADB_ANSWERS.read().await;
-    let root = test_dir().join("hung-reverse");
-    std::fs::create_dir_all(root.join("host/scripts")).unwrap();
-    write_script(
-        &root.join("host/scripts/usb_reverse.sh"),
-        "case \"$WBEAM_ANDROID_SERIAL\" in *-hangs) exec sleep 120;; esac",
-    );
-    let hung = tokio::spawn({
-        let root = root.clone();
-        async move { adb::ensure_usb_reverse(&root, 5900, 5901, "test", Some("TESTPAD-hangs")).await }
-    });
+    let hung = tokio::spawn(adb::ensure_usb_reverse(5900, CONTROL_PORT, "test", Some("TESTPAD-hangs")));
     sleep(Duration::from_millis(200)).await;
-    adb::ensure_usb_reverse(&root, 5902, 5901, "test", Some("TESTPAD-beside")).await;
+    adb::ensure_usb_reverse(5902, CONTROL_PORT, "test", Some("TESTPAD-beside")).await;
     assert_eq!(reverses("TESTPAD-beside"), 1);
-    // The script and both adb calls are given up on.
+    // Both adb calls are given up on.
     tokio::time::timeout(Duration::from_secs(40), hung)
         .await
         .expect("still waiting for the hung device")
@@ -962,9 +954,8 @@ async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
 #[tokio::test]
 async fn the_pause_between_renewals_is_per_device() {
     let _adb = ADB_ANSWERS.read().await;
-    let root = test_dir().join("two-devices");
     for serial in ["TESTPAD-first", "TESTPAD-next", "TESTPAD-first"] {
-        adb::ensure_usb_reverse(&root, 5910, 5901, "test", Some(serial)).await;
+        adb::ensure_usb_reverse(5910, CONTROL_PORT, "test", Some(serial)).await;
     }
     assert_eq!((reverses("TESTPAD-first"), reverses("TESTPAD-next")), (1, 1));
 }
