@@ -166,6 +166,18 @@ export function OptionsDialog(props: {
           </fieldset>
 
           <fieldset>
+            <legend>{t("options.share")}</legend>
+            <label class="choice">
+              <input type="checkbox" checked={options().audio} onChange={(e) => patch({ audio: e.currentTarget.checked })} />
+              <span><strong>{t("options.audio")}</strong><small>{t("options.audioHint")}</small></span>
+            </label>
+            <label class="choice">
+              <input type="checkbox" checked={options().clipboard} onChange={(e) => patch({ clipboard: e.currentTarget.checked })} />
+              <span><strong>{t("options.clipboard")}</strong><small>{t("options.clipboardHint")}</small></span>
+            </label>
+          </fieldset>
+
+          <fieldset>
             <legend>{t("options.start")}</legend>
             <label class="choice">
               <input type="checkbox" checked={options().autoStart} onChange={(e) => patch({ autoStart: e.currentTarget.checked })} />

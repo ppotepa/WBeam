@@ -63,24 +63,33 @@ fn write_session(dir: &Path, stream_port: u16, contents: &str) -> io::Result<()>
     fs::rename(&temporary, &path)
 }
 
+/// What the streamer may do with a device during one start.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Allowed {
+    pub(crate) touch: bool,
+    pub(crate) main_screen: bool,
+    pub(crate) clipboard: bool,
+    pub(crate) audio: bool,
+}
+
 /// Tells the streamer about the device before a start. Returns the key that the
 /// app has to show it.
-pub(crate) fn prepare(
-    stream_port: u16, device_id: &str, touch: bool, main_screen: bool,
-) -> Result<String, String> {
+pub(crate) fn prepare(stream_port: u16, device_id: &str, allowed: Allowed) -> Result<String, String> {
     let failed = |e: io::Error| format!("@session-file|{e}");
     let dir = runtime_dir().ok_or_else(|| "@session-file|XDG_RUNTIME_DIR is not set".to_string())?;
     let key = new_key().map_err(failed)?;
-    write_session(&dir, stream_port, &contents(device_id, &key, touch, main_screen)).map_err(failed)?;
+    write_session(&dir, stream_port, &contents(device_id, &key, allowed)).map_err(failed)?;
     Ok(key)
 }
 
-fn contents(device_id: &str, key: &str, touch: bool, main_screen: bool) -> String {
+fn contents(device_id: &str, key: &str, allowed: Allowed) -> String {
     format!(
-        "display_id={}\nkey={key}\ntouch={}\nmain_screen={}\nclipboard=0\naudio=0\n",
+        "display_id={}\nkey={key}\ntouch={}\nmain_screen={}\nclipboard={}\naudio={}\n",
         display_id(device_id),
-        u8::from(touch),
-        u8::from(main_screen),
+        u8::from(allowed.touch),
+        u8::from(allowed.main_screen),
+        u8::from(allowed.clipboard),
+        u8::from(allowed.audio),
     )
 }
 
@@ -188,10 +197,11 @@ mod tests {
     fn every_start_has_a_key_and_says_what_is_allowed() {
         let id = display_id("TESTPAD1");
         assert_eq!(
-            contents("TESTPAD1", "0123abcd", false, false),
+            contents("TESTPAD1", "0123abcd", Allowed::default()),
             format!("display_id={id}\nkey=0123abcd\ntouch=0\nmain_screen=0\nclipboard=0\naudio=0\n")
         );
-        assert!(contents("TESTPAD1", "0123abcd", true, true).contains("touch=1\nmain_screen=1\n"));
+        let all = Allowed { touch: true, main_screen: true, clipboard: true, audio: true };
+        assert!(contents("TESTPAD1", "0123abcd", all).contains("touch=1\nmain_screen=1\nclipboard=1\naudio=1\n"));
     }
 
     #[test]
@@ -203,7 +213,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
         let number = display_id("TESTPAD1");
-        write_session(&dir, 5002, &contents("TESTPAD1", "0123abcd", true, false)).unwrap();
+        write_session(&dir, 5002, &contents("TESTPAD1", "0123abcd", Allowed { touch: true, ..Allowed::default() })).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(fs::read_to_string(&path).unwrap().contains("key=0123abcd\n"));
         drop_key(&dir, 5002).unwrap();

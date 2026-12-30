@@ -23,6 +23,9 @@ export type SessionOptions = {
   sizeId: string;
   touch: boolean;
   mainScreen: boolean;
+  // Both off until asked for: they reach beyond the picture.
+  audio: boolean;
+  clipboard: boolean;
   // The connector of the screen to mirror, empty for the main one.
   monitor: string;
   // "Start when it is connected", and what such a start does.
@@ -42,6 +45,8 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
+  audio: false,
+  clipboard: false,
   monitor: "",
   autoStart: false,
   lastUse: "extend",
@@ -75,6 +80,8 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
+    audio: value.audio === true,
+    clipboard: value.clipboard === true,
     monitor: typeof value.monitor === "string" && value.monitor.length <= 64 ? value.monitor : d.monitor,
     autoStart: typeof value.autoStart === "boolean" ? value.autoStart : d.autoStart,
     lastUse: oneOf(value.lastUse, ["extend", "mirror"], d.lastUse),
@@ -235,7 +242,11 @@ export function buildSessionConfig(
   const monitor = use === "mirror" && backend === "gnome" && monitors.some((item) => item.connector === options.monitor)
     ? { monitor: options.monitor }
     : {};
-  const sized = { ...(size ? { size } : {}), ...monitor, ...displayConfig(use, backend, options) };
+  const sized = {
+    ...(size ? { size } : {}), ...monitor, ...displayConfig(use, backend, options),
+    ...(options.audio ? { audio: true } : {}),
+    ...(options.clipboard ? { clipboard: true } : {}),
+  };
 
   if (options.quality === "manual") {
     return {

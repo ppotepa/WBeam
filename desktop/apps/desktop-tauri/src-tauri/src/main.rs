@@ -1067,6 +1067,8 @@ async fn device_connect(
     touch: Option<bool>,
     main_screen: Option<bool>,
     monitor: Option<String>,
+    audio: Option<bool>,
+    clipboard: Option<bool>,
 ) -> Result<String, String> {
     let guard = DeviceActionGuard::acquire(&serial)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1075,6 +1077,7 @@ async fn device_connect(
             serial, stream_port, display_mode, connect_encoder, connect_size,
             connect_runtime_profile, connect_capture_backend,
             connect_manual_fps, connect_manual_bitrate_kbps, device_id, touch, main_screen, monitor,
+            audio, clipboard,
         )
     })
     .await
@@ -1096,6 +1099,8 @@ fn device_connect_blocking(
     touch: Option<bool>,
     main_screen: Option<bool>,
     monitor: Option<String>,
+    audio: Option<bool>,
+    clipboard: Option<bool>,
 ) -> Result<String, String> {
     service_ready_for_device_actions()?;
     let mut effective_stream_port =
@@ -1153,7 +1158,13 @@ fn device_connect_blocking(
                 false
             }
         };
-    let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+    let allowed = touch::Allowed {
+        touch: wants_touch,
+        main_screen,
+        clipboard: clipboard == Some(true),
+        audio: audio == Some(true),
+    };
+    let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), allowed)?;
     adb_prepare_connect(&serial, effective_stream_port, &key)?;
     connect_log(
         &serial,
@@ -1172,7 +1183,7 @@ fn device_connect_blocking(
     if let Some(port) = moved_port(&resp, effective_stream_port) {
         // Another device's stream got the port first. Set the app up for the one in use.
         connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
-        let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+        let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), allowed)?;
         adb_prepare_connect(&serial, port, &key)?;
         effective_stream_port = port;
     }

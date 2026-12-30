@@ -204,3 +204,10 @@ test("GNOME mirrors the chosen screen at once, with touch and without permission
   assert.equal(resolveUseBackend("mirror", wanted, portal), "wayland_portal");
   assert.ok(!startsByItself(wanted, portal));
 });
+
+test("sound and the shared clipboard go with a start only when the user turned them on", () => {
+  const plain = buildSessionConfig("extend", defaults, device(), "evdi");
+  assert.ok(!plain.audio && !plain.clipboard);
+  const both = buildSessionConfig("mirror", { ...defaults, audio: true, clipboard: true }, device(), "wayland_portal");
+  assert.ok(both.audio && both.clipboard);
+});

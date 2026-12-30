@@ -115,6 +115,8 @@ export type ConnectSessionConfig = {
   mainScreen?: boolean;
   // The screen to mirror; missing is the main one.
   monitor?: string;
+  audio?: boolean;
+  clipboard?: boolean;
 };
 
 // What adb finds on the local network.

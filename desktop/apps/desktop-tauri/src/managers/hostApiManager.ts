@@ -136,6 +136,8 @@ export class HostApiManager {
           touch: connectConfig?.touch === true,
           mainScreen: connectConfig?.mainScreen === true,
           monitor: connectConfig?.monitor,
+          audio: connectConfig?.audio === true,
+          clipboard: connectConfig?.clipboard === true,
         }),
         45000,
         "device_connect",
