@@ -15,6 +15,18 @@ base64 -w0 waybeam-release.keystore     # the value of the first secret
 In the repository's settings on GitHub create the environment `release` with these secrets:
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 
+### The key of the package source
+
+A second key signs the package source for `apt` and `dnf`, which GitHub Pages serves:
+
+```bash
+gpg --batch --passphrase 'A PASSPHRASE' --quick-gen-key 'WayBeam packages' rsa4096 sign never
+gpg --armor --export-secret-keys 'WayBeam packages'     # the secret REPOSITORY_GPG_KEY
+```
+
+Add `REPOSITORY_GPG_KEY` and `REPOSITORY_GPG_PASSPHRASE` to the environment `release`, and choose **GitHub Actions**
+under **Settings > Pages > Source**.
+
 ## Each release
 
 1. Set `WBEAM_VERSION_BASE` in [`config/wbeam.conf`](../config/wbeam.conf) and write what is new into
@@ -26,7 +38,8 @@ In the repository's settings on GitHub create the environment `release` with the
    in clean systems and makes a draft release with checksums.
 5. Try the draft on a real computer with a real device: install the package over the previous version, press
    **Update app**, extend, mirror, touch, unplug and connect again, stop.
-6. Publish the draft.
+6. Publish the draft. The workflow **Package source** then offers the packages to `apt` and `dnf`: final versions as
+   `stable`, the newest version of any stage as `beta`.
 
 To see that the packages build without making a release, start the workflow **Release** by hand.
 
