@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { APP_NAME } from "../config/branding";
 import { en } from "./en";
 import { pl } from "./pl";
+import { saidInPolish } from "./said";
 
 export type Key = keyof typeof en;
 type Plural = { one: string; few?: string; many?: string; other: string };
@@ -54,9 +55,18 @@ export function t(key: Key, params: Record<string, string | number> = {}): strin
   return text.replace(/\{(\w+)\}/g, (placeholder, name: string) => String(values[name] ?? placeholder));
 }
 
-// The Rust side sends "@code" or "@code|detail". Anything else is shown as it is.
+// A sentence of the service, also in the middle of a longer message.
+function translated(message: string): string {
+  if (language() !== "pl") return message;
+  return saidInPolish.reduce((text, [english, polish]) => {
+    const parts = english.split("{}").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return text.replace(new RegExp(parts.join("(.+?)")), (_, ...filled: string[]) => polish.replace("{}", () => filled[0]));
+  }, message);
+}
+
+// The Rust side sends "@code" or "@code|detail", or a sentence of its own.
 export function say(message: string): string {
   const match = /^@([a-z-]+)(?:\|([\s\S]*))?$/.exec(message);
   const key = match ? `native.${match[1]}` : "";
-  return Object.prototype.hasOwnProperty.call(en, key) ? t(key as Key, { detail: match?.[2] ?? "" }).trim() : message;
+  return Object.prototype.hasOwnProperty.call(en, key) ? t(key as Key, { detail: match?.[2] ?? "" }).trim() : translated(message);
 }

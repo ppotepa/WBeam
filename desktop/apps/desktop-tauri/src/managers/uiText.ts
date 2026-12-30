@@ -1,15 +1,15 @@
-import { t } from "../i18n";
+import { say, t } from "../i18n";
 
 // The daemon says which process ended and how, then the reason. Only the
 // reason helps on a device card; the rest is in the log.
 export function plainError(value: string): string {
   // The portal's library says it in words of its own.
   if (value.includes("org.freedesktop.portal.ScreenCast` was not found")) return t("error.noPortal");
-  return value
+  return say(value
     .replace(/^gave up after \d+ automatic restarts; /, "")
     .replace(/^stream (?:start aborted \(code=-?\d+\)|exited with code=-?\d+)(?:: |; |$)/, "")
     .replace(/^Error: /, "")
-    .trim();
+    .trim());
 }
 
 export function captureLabel(mode: string): string {

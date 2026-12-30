@@ -5,6 +5,7 @@ import { loadModule } from "./load-module.mjs";
 
 const { en } = await loadModule("../src/i18n/en.ts");
 const { pl } = await loadModule("../src/i18n/pl.ts");
+const { saidInPolish } = await loadModule("../src/i18n/said.ts");
 const { say, setLanguage, systemLanguage, t } = await loadModule("../src/i18n/index.ts");
 
 const forms = (entry) => typeof entry === "string" ? [entry] : Object.values(entry);
@@ -31,6 +32,27 @@ test("Polish counts devices correctly", () => {
   for (const count of [5, 12, 25]) assert.match(devices(count), /urządzeń naraz/, String(count));
   setLanguage("en");
   assert.equal(devices(2), "Extend to 2 devices at once");
+});
+
+test("sentences of the service are shown in Polish", () => {
+  const error = "stopped: There is no screen DP-2. Choose one that GNOME's settings show.";
+  assert.equal(say(error), error);
+  setLanguage("pl");
+  assert.equal(say(error), "stopped: Nie ma ekranu DP-2. Wybierz taki, który widać w ustawieniach GNOME.");
+  assert.equal(say("something new"), "something new");
+  setLanguage("en");
+
+  // The left side has to stay what the Rust sources say.
+  const crates = new URL("../../../../host/rust/crates/", import.meta.url);
+  const sources = readdirSync(crates, { recursive: true })
+    .filter((name) => name.endsWith(".rs"))
+    .map((name) => readFileSync(new URL(name.replaceAll("\\", "/"), crates), "utf8"))
+    .join("\n")
+    .replace(/(?:\{\w*\}x)?\{\w*\}/g, "{}");
+  for (const [english, polish] of saidInPolish) {
+    assert.ok(sources.includes(`"${english}"`), english);
+    assert.equal(polish.split("{}").length, english.split("{}").length, english);
+  }
 });
 
 test("the system's language is used when nothing is chosen", () => {
