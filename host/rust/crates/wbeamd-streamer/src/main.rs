@@ -24,10 +24,10 @@ use gstreamer as gst;
 
 use capture::{prepare_capture, PreparedCapture};
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
-use encode::{backend_is_hevc, is_png, pick_encoder};
+use encode::{backend_is_hevc, pick_encoder};
 use input::{Picture, TouchInput};
 use pipeline::{make_pipeline, on_first_encoded_frame};
-use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG, HELLO_TOUCH};
+use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// One line that names the failing element, for the daemon's `last_error`.
 fn describe_pipeline_error(error: &gst::message::Error) -> String {
@@ -120,18 +120,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
-    let stream_bind_env = std::env::var("WBEAM_STREAM_BIND_ADDR").ok();
-    let stream_allow_env = std::env::var("WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM").ok();
-    let listen_address = transport::bind::resolve_bind_address(
-        args.port,
-        args.stream_bind_address,
-        args.allow_unauthenticated_lan_stream,
-        stream_bind_env.as_deref(),
-        stream_allow_env.as_deref(),
-    ).map_err(anyhow::Error::msg)?;
-    // Fail before capture consent/setup if the policy or socket is unavailable.
-    let listener = transport::bind::bind_listener(listen_address)
-        .with_context(|| format!("bind video listener at {listen_address}"))?;
+    // Fail before capture consent/setup if the socket is unavailable.
+    let listener = transport::listen(args.port)
+        .with_context(|| format!("bind video listener at 127.0.0.1:{}", args.port))?;
+    let listen_address = listener.local_addr()?;
     gst::init()?;
 
     let cfg = resolve_profile(&args)?;
@@ -154,19 +146,12 @@ async fn run() -> Result<()> {
     let capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
 
-    let (pipeline, appsink, fps_counter) =
-        make_pipeline(&capture, &cfg, &args.debug_dir, args.debug_fps, args.framed)?;
+    let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, args.framed)?;
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let codec_bits = if is_png(&cfg.encoder) {
-        HELLO_CODEC_PNG
-    } else if backend_is_hevc(selected_encoder) {
-        HELLO_CODEC_HEVC
-    } else {
-        0x00
-    };
+    let codec_bits = if backend_is_hevc(selected_encoder) { HELLO_CODEC_HEVC } else { 0x00 };
     let touch = start_touch(listen_address, &cfg, &capture).await;
     let touch_bit = if touch.is_some() { HELLO_TOUCH } else { 0 };
     let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
@@ -208,13 +193,6 @@ async fn run() -> Result<()> {
             _ => glib::ControlFlow::Continue,
         }
     })?;
-
-    if args.debug_fps > 0 {
-        println!(
-            "[wbeam] Debug frames: {} ({} fps, max 300 files)",
-            args.debug_dir, args.debug_fps
-        );
-    }
 
     if let Err(err) = pipeline.set_state(gst::State::Playing) {
         // The element that refused explains why on the bus.

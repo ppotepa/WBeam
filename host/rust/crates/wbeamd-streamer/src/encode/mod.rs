@@ -10,7 +10,6 @@ mod h264;
 mod h265;
 mod idle_credit;
 mod props;
-mod rawpng;
 mod selector;
 
 /// Returns `true` when the resolved concrete encoder backend emits HEVC/H.265.
@@ -18,16 +17,10 @@ pub fn backend_is_hevc(encoder: &str) -> bool {
     matches!(encoder, "nvenc265" | "x265")
 }
 
-/// Returns `true` when the requested encoder mode is PNG frames.
-pub fn is_png(encoder: &str) -> bool {
-    encoder == "rawpng"
-}
-
 /// Resolve concrete GStreamer encoder backend from requested mode.
 ///
 /// `h264`   -> `nvenc264` if available, else `x264`, else `openh264`
 /// `h265`   -> `nvenc265` if available, else `x265`, else an error
-/// `rawpng` -> `rawpng`
 ///
 /// Legacy aliases: `nvenc265` and `x265` map to `h265`; `auto` and `nvenc` do
 /// too, but take H.264 when there is no H.265 encoder.
@@ -78,7 +71,6 @@ pub fn configure_encoder(
         "nvenc265" | "x265" => {
             h265::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop)
         }
-        "rawpng" => rawpng::configure(enc),
         _ => {}
     }
 }

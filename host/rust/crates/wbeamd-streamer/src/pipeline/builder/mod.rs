@@ -1,11 +1,9 @@
 //! GStreamer pipeline construction.
 //!
 //! Builds the PipeWire -> videoconvert -> videoscale -> (optional videorate) ->
-//! encoder -> h264parse/h265parse -> appsink pipeline, with an optional debug JPEG
-//! branch when `debug_fps > 0`.
+//! encoder -> h264parse/h265parse -> appsink pipeline.
 
 mod caps;
-mod debug;
 mod runtime;
 
 use std::sync::{
@@ -14,7 +12,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -25,8 +23,7 @@ use crate::cli::ResolvedConfig;
 use crate::encode::configure_encoder;
 
 use super::profile::BufferProfile;
-use caps::{debug_caps, raw_caps, sink_caps, source_hint_caps};
-use debug::DebugBranchElements;
+use caps::{raw_caps, sink_caps, source_hint_caps};
 use runtime::PipelineRuntime;
 
 struct PipelineElements {
@@ -37,10 +34,8 @@ struct PipelineElements {
     scale: gst::Element,
     rate: Option<gst::Element>,
     caps1: gst::Element,
-    tee: Option<gst::Element>,
-    qmain: Option<gst::Element>,
     enc: gst::Element,
-    parse: Option<gst::Element>,
+    parse: gst::Element,
     sink: gst::Element,
 }
 
@@ -57,17 +52,7 @@ impl PipelineElements {
             pipeline.add(rate)?;
         }
         pipeline.add(&self.caps1)?;
-        if let Some(tee) = &self.tee {
-            pipeline.add(tee)?;
-        }
-        if let Some(qmain) = &self.qmain {
-            pipeline.add(qmain)?;
-        }
-        pipeline.add(&self.enc)?;
-        if let Some(parse) = &self.parse {
-            pipeline.add(parse)?;
-        }
-        pipeline.add(&self.sink)?;
+        pipeline.add_many([&self.enc, &self.parse, &self.sink])?;
         Ok(())
     }
 
@@ -95,25 +80,9 @@ impl PipelineElements {
         Ok(())
     }
 
-    fn link_encoded_chain(&self, input: &gst::Element) -> Result<()> {
-        if let Some(parse) = &self.parse {
-            gst::Element::link_many([input, &self.enc, parse, &self.sink])?;
-        } else {
-            gst::Element::link_many([input, &self.enc, &self.sink])?;
-        }
-        Ok(())
-    }
-
     fn link_output_chain(&self) -> Result<()> {
-        match (&self.tee, &self.qmain) {
-            (Some(tee), Some(qmain)) => {
-                gst::Element::link_many([&self.caps1, tee])?;
-                link_tee_branch(tee, qmain, "qmain")?;
-                self.link_encoded_chain(qmain)
-            }
-            (None, None) => self.link_encoded_chain(&self.caps1),
-            _ => Err(anyhow!("debug pipeline state is inconsistent")),
-        }
+        gst::Element::link_many([&self.caps1, &self.enc, &self.parse, &self.sink])?;
+        Ok(())
     }
 }
 
@@ -152,21 +121,9 @@ fn create_pipeline_elements(
         .then(|| build_element("videorate", "rate"))
         .transpose()?;
     let caps1 = build_element("capsfilter", "caps1")?;
-    let tee = runtime
-        .debug_enabled
-        .then(|| build_element("tee", "tee"))
-        .transpose()?;
-    let qmain = runtime
-        .debug_enabled
-        .then(|| build_element("queue", "qmain"))
-        .transpose()?;
-
     let enc_element = runtime.encoder_factory();
     let enc = build_element(enc_element, "enc")?;
-    let parse = runtime
-        .parse_factory()
-        .map(|factory| build_element(factory, "parse"))
-        .transpose()?;
+    let parse = build_element(runtime.parse_factory(), "parse")?;
     let sink = build_element("appsink", "sink")?;
 
     Ok(PipelineElements {
@@ -177,8 +134,6 @@ fn create_pipeline_elements(
         scale,
         rate,
         caps1,
-        tee,
-        qmain,
         enc,
         parse,
         sink,
@@ -192,13 +147,6 @@ fn configure_queue(q: &gst::Element, profile: &BufferProfile) {
     let _ = q.set_property("silent", true);
     let _ = q.set_property("max-size-time", profile.queue_time_ns);
     let _ = q.set_property_from_str("leaky", profile.queue_leaky);
-}
-
-fn configure_main_queues(elements: &PipelineElements, profile: &BufferProfile) {
-    configure_queue(&elements.q1, profile);
-    if let Some(qmain) = &elements.qmain {
-        configure_queue(qmain, profile);
-    }
 }
 
 fn configure_videorate(rate: &gst::Element, fps: u32, drop_only: bool) {
@@ -218,23 +166,19 @@ fn configure_encoder_path(
     cfg: &ResolvedConfig,
     runtime: &PipelineRuntime,
 ) {
-    if !runtime.mode_png {
-        configure_encoder(
-            &elements.enc,
-            runtime.encoder_name,
-            cfg.bitrate_kbps,
-            cfg.fps,
-            &cfg.nv_preset,
-            cfg.intra_only,
-            cfg.h264_gop,
-        );
-    }
+    configure_encoder(
+        &elements.enc,
+        runtime.encoder_name,
+        cfg.bitrate_kbps,
+        cfg.fps,
+        &cfg.nv_preset,
+        cfg.intra_only,
+        cfg.h264_gop,
+    );
     if let Some(rate) = &elements.rate {
         configure_videorate(rate, cfg.fps, runtime.effective_drop_only);
     }
-    if let Some(parse) = &elements.parse {
-        configure_parse(parse);
-    }
+    configure_parse(&elements.parse);
 }
 
 fn configure_appsink(
@@ -262,22 +206,11 @@ fn configure_pipeline_elements(
     runtime: &PipelineRuntime,
     framed: bool,
 ) -> Result<gst_app::AppSink> {
-    configure_main_queues(elements, &runtime.profile);
+    configure_queue(&elements.q1, &runtime.profile);
     let _ = elements.caps_src.set_property("caps", &source_hint_caps());
     let _ = elements.caps1.set_property("caps", &raw_caps(cfg, runtime));
     configure_encoder_path(elements, cfg, runtime);
     configure_appsink(&elements.sink, runtime, framed)
-}
-
-fn link_tee_branch(tee: &gst::Element, downstream: &gst::Element, name: &str) -> Result<()> {
-    let tee_pad = tee
-        .request_pad_simple("src_%u")
-        .with_context(|| format!("tee src pad ({name})"))?;
-    let downstream_sink = downstream
-        .static_pad("sink")
-        .with_context(|| format!("{name} sink pad"))?;
-    tee_pad.link(&downstream_sink)?;
-    Ok(())
 }
 
 fn add_and_link_main_path(pipeline: &gst::Pipeline, elements: &PipelineElements) -> Result<()> {
@@ -335,7 +268,7 @@ fn attach_wake_discont_force_key_probe(
     runtime: &PipelineRuntime,
     cfg: &ResolvedConfig,
 ) {
-    if runtime.mode_png || cfg.intra_only {
+    if cfg.intra_only {
         return;
     }
     let Some(probe_pad) = elements.caps1.static_pad("src") else {
@@ -376,14 +309,6 @@ fn attach_wake_discont_force_key_probe(
 }
 
 fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
-    if runtime.mode_png {
-        println!(
-            "[wbeam] encoder-select requested={} backend={} raw_format={} fps={} bitrate={}kbps",
-            cfg.encoder, runtime.encoder_name, runtime.raw_format, cfg.fps, cfg.bitrate_kbps
-        );
-        return;
-    }
-
     println!(
         "[wbeam] encoder-select requested={} backend={} raw_format={} fps={} bitrate={}kbps gop={} intra_only={}",
         cfg.encoder,
@@ -435,24 +360,14 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
 pub fn make_pipeline(
     capture: &PreparedCapture,
     cfg: &ResolvedConfig,
-    debug_dir: &str,
-    debug_fps: u32,
     framed: bool,
 ) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>)> {
     let pipeline = gst::Pipeline::with_name("wbeam-capture-pipeline");
-    let runtime = PipelineRuntime::new(capture, cfg, debug_fps, framed)?;
+    let runtime = PipelineRuntime::new(capture, cfg, framed)?;
     let elements = create_pipeline_elements(capture, cfg, &runtime)?;
     let appsink = configure_pipeline_elements(&elements, cfg, &runtime, framed)?;
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
-
-    if let Some(tee) = &elements.tee {
-        DebugBranchElements::new(debug_fps, debug_dir)?.attach_to_pipeline(
-            &pipeline,
-            tee,
-            link_tee_branch,
-        )?;
-    }
 
     attach_wake_discont_force_key_probe(&elements, &runtime, cfg);
     let fps_counter = attach_fps_probe(&elements.sink);
@@ -484,30 +399,16 @@ mod tests {
         }
     }
 
-    fn test_runtime(mode_png: bool, hevc: bool, use_videorate: bool) -> PipelineRuntime {
+    fn test_runtime(hevc: bool, use_videorate: bool) -> PipelineRuntime {
         PipelineRuntime {
-            mode_png,
-            encoder_name: if mode_png {
-                "rawpng"
-            } else if hevc {
-                "x265"
-            } else {
-                "x264"
-            },
+            encoder_name: if hevc { "x265" } else { "x264" },
             hevc,
             profile: test_profile(use_videorate),
             capture_backend_name: "benchmark_game",
-            debug_enabled: false,
-            raw_format: if mode_png { "RGBA" } else { "I420" },
+            raw_format: "I420",
             effective_drop_only: false,
             effective_gop: 30,
-            parse_mode: if mode_png {
-                "png_raw"
-            } else if hevc {
-                "h265_au"
-            } else {
-                "h264_au"
-            },
+            parse_mode: if hevc { "h265_au" } else { "h264_au" },
         }
     }
 
@@ -550,12 +451,12 @@ mod tests {
         init_gst();
         let cfg = test_config();
 
-        let caps_with_rate = raw_caps(&cfg, &test_runtime(false, true, true));
+        let caps_with_rate = raw_caps(&cfg, &test_runtime(true, true));
         assert!(caps_with_rate
             .to_string()
             .contains("framerate=(fraction)60/1"));
 
-        let caps_without_rate = raw_caps(&cfg, &test_runtime(true, false, false));
+        let caps_without_rate = raw_caps(&cfg, &test_runtime(false, false));
         assert!(!caps_without_rate.to_string().contains("framerate="));
     }
 
@@ -563,13 +464,13 @@ mod tests {
     fn the_benchmark_scene_reaches_the_sink() {
         init_gst();
         let cfg = ResolvedConfig {
-            encoder: "rawpng".to_string(),
+            encoder: "h264".to_string(),
             width: 640,
             height: 400,
             ..test_config()
         };
         let capture = PreparedCapture::BenchmarkGame;
-        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, "", 0, false).unwrap();
+        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, true).unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
         let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
@@ -581,7 +482,7 @@ mod tests {
     /// through the converter, the scaler and the raw caps of `cfg`. Returns the
     /// luma plane and its stride.
     fn scale_white_frame(source: (i32, i32), cfg: &ResolvedConfig) -> (Vec<u8>, usize) {
-        let runtime = test_runtime(false, false, false);
+        let runtime = test_runtime(false, false);
         let src = build_element("appsrc", "src").unwrap();
         let convert = build_element("videoconvert", "conv").unwrap();
         let scale = create_scale_element(cfg).unwrap();
@@ -836,15 +737,12 @@ mod tests {
     fn sink_caps_follow_output_mode() {
         init_gst();
 
-        let png_caps = sink_caps(&test_runtime(true, false, false), true);
-        assert_eq!(png_caps.structure(0).expect("png caps").name(), "image/png");
-
-        let h265_caps = sink_caps(&test_runtime(false, true, true), true);
+        let h265_caps = sink_caps(&test_runtime(true, true), true);
         let h265_caps_str = h265_caps.to_string();
         assert!(h265_caps_str.contains("video/x-h265"));
         assert!(h265_caps_str.contains("alignment=(string)au"));
 
-        let h264_caps = sink_caps(&test_runtime(false, false, true), false);
+        let h264_caps = sink_caps(&test_runtime(false, true), false);
         let h264_caps_str = h264_caps.to_string();
         assert!(h264_caps_str.contains("video/x-h264"));
         assert!(h264_caps_str.contains("alignment=(string)nal"));
@@ -852,16 +750,12 @@ mod tests {
 
     #[test]
     fn runtime_resolves_encoder_and_parser_factories() {
-        let png_runtime = test_runtime(true, false, false);
-        assert_eq!(png_runtime.encoder_factory(), "pngenc");
-        assert_eq!(png_runtime.parse_factory(), None);
-
-        let h265_runtime = test_runtime(false, true, true);
+        let h265_runtime = test_runtime(true, true);
         assert_eq!(h265_runtime.encoder_factory(), "x265enc");
-        assert_eq!(h265_runtime.parse_factory(), Some("h265parse"));
+        assert_eq!(h265_runtime.parse_factory(), "h265parse");
 
-        let h264_runtime = test_runtime(false, false, true);
+        let h264_runtime = test_runtime(false, true);
         assert_eq!(h264_runtime.encoder_factory(), "x264enc");
-        assert_eq!(h264_runtime.parse_factory(), Some("h264parse"));
+        assert_eq!(h264_runtime.parse_factory(), "h264parse");
     }
 }

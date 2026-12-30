@@ -48,17 +48,13 @@ pub struct Args {
     pub dpi: Option<u32>,
     #[arg(long)]
     pub fps: Option<u32>,
-    #[arg(long, default_value_t = 0)]
-    pub debug_fps: u32,
     #[arg(long)]
     pub bitrate_kbps: Option<u32>,
     #[arg(long, default_value = "h265",
-            value_parser = ["h264", "h265", "rawpng"])]
+            value_parser = ["h264", "h265"])]
     pub encoder: String,
     #[arg(long, default_value = "hidden", value_parser = ["hidden", "embedded", "metadata"])]
     pub cursor_mode: String,
-    #[arg(long, default_value = "/tmp/wbeam-frames")]
-    pub debug_dir: String,
     #[arg(long, default_value_t = true)]
     pub framed: bool,
     #[arg(long, value_enum)]

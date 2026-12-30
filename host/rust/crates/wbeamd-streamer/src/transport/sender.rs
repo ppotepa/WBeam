@@ -25,8 +25,6 @@ use crate::input::TouchInput;
 use crate::packetize::{build_header, build_hello, send_all_vectored};
 use crate::pipeline::request_keyframe;
 
-use super::HELLO_CODEC_PNG;
-
 /// How long a frame that is partly on the wire may take to finish. Dropping
 /// the rest is no option: the client would read the next frame's header as
 /// picture data. Disconnecting at once would turn every hiccup into a reconnect.
@@ -138,7 +136,6 @@ struct SenderRuntime {
     stream_mode: StreamMode,
     codec_flags: u8,
     fps: u32,
-    is_png_stream: bool,
     frame_budget_ms: u64,
     pull_timeout_ms: u64,
     disconnect_on_timeout: bool,
@@ -151,19 +148,12 @@ struct SenderRuntime {
 impl SenderRuntime {
     fn new(fps: u32, cfg: &ResolvedConfig, stream_mode: StreamMode, codec_flags: u8) -> Self {
         let fps = fps.max(1);
-        let is_png_stream = (codec_flags & HELLO_CODEC_PNG) != 0;
         let frame_budget_ms = ((1_000u64 + (fps as u64 - 1)) / fps as u64).max(1);
         let pull_timeout_ms = if cfg.pull_timeout_ms > 0 {
             cfg.pull_timeout_ms as u64
         } else {
             match stream_mode {
-                StreamMode::Ultra => {
-                    if is_png_stream {
-                        frame_budget_ms.clamp(10, 80)
-                    } else {
-                        frame_budget_ms.clamp(2, 20)
-                    }
-                }
+                StreamMode::Ultra => frame_budget_ms.clamp(2, 20),
                 StreamMode::Stable => frame_budget_ms.clamp(10, 50),
                 StreamMode::Quality => frame_budget_ms.clamp(20, 120),
             }
@@ -173,7 +163,6 @@ impl SenderRuntime {
             stream_mode,
             codec_flags,
             fps,
-            is_png_stream,
             frame_budget_ms,
             pull_timeout_ms,
             disconnect_on_timeout: cfg.disconnect_on_timeout,
@@ -192,19 +181,9 @@ impl SenderRuntime {
             return Some(configured_ms as u64);
         }
         match self.stream_mode {
-            StreamMode::Ultra => Some(if self.is_png_stream {
-                self.frame_budget_ms.clamp(80, 500)
-            } else {
-                (self.frame_budget_ms.saturating_mul(2)).clamp(20, 80)
-            }),
+            StreamMode::Ultra => Some((self.frame_budget_ms.saturating_mul(2)).clamp(20, 80)),
             StreamMode::Stable => Some((self.frame_budget_ms.saturating_mul(4)).clamp(40, 200)),
-            StreamMode::Quality => {
-                if self.is_png_stream {
-                    Some((self.frame_budget_ms.saturating_mul(4)).clamp(80, 500))
-                } else {
-                    None
-                }
-            }
+            StreamMode::Quality => None,
         }
     }
 }
@@ -399,7 +378,6 @@ impl SenderRuntime {
 
 fn producer_frame(
     sample: gst::Sample,
-    codec_flags: u8,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
 ) -> Option<EncodedFrame> {
     let buf = sample.buffer()?;
@@ -409,8 +387,7 @@ fn producer_frame(
             .map(|d| d.as_micros() as u64)
             .unwrap_or(0)
     });
-    let is_key =
-        (codec_flags & HELLO_CODEC_PNG) != 0 || !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
+    let is_key = !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
     let buffer = Arc::new(buf.to_owned());
     if is_key {
         if let Ok(mut guard) = last_keyframe.lock() {
@@ -497,7 +474,7 @@ fn spawn_producer(
             let Some(sample) = appsink.try_pull_sample(runtime.pull_timeout()) else {
                 continue;
             };
-            let Some(frame) = producer_frame(sample, runtime.codec_flags, &last_keyframe) else {
+            let Some(frame) = producer_frame(sample, &last_keyframe) else {
                 continue;
             };
             let queued = enqueue_frame(&tx, frame, queue_mode, &stop, &queue_stats);
@@ -1032,7 +1009,6 @@ mod tests {
             stream_mode: StreamMode::Ultra,
             codec_flags: 0,
             fps: 60,
-            is_png_stream: false,
             frame_budget_ms: 17,
             pull_timeout_ms: 20,
             disconnect_on_timeout: false,

@@ -29,10 +29,6 @@ pub(super) fn pick_encoder(
     };
 
     match requested {
-        "rawpng" => {
-            anyhow::ensure!(present("pngenc"), "pngenc not available");
-            Ok("rawpng")
-        }
         "h264" => {
             if let Some(encoder) = pick_h264() {
                 return Ok(encoder);

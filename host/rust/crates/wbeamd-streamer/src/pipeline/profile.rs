@@ -29,18 +29,18 @@ fn profile_with_buffers(
     }
 }
 
-pub(super) fn buffer_profile(mode: StreamMode, fps: u32, mode_png: bool) -> BufferProfile {
+pub(super) fn buffer_profile(mode: StreamMode, fps: u32) -> BufferProfile {
     let frame_ns = (1_000_000_000u64 / fps.max(1) as u64).max(1);
     match mode {
-        StreamMode::Ultra => build_ultra_profile(frame_ns, mode_png),
-        StreamMode::Stable => build_stable_profile(frame_ns, mode_png),
-        StreamMode::Quality => build_quality_profile(frame_ns, mode_png),
+        StreamMode::Ultra => build_ultra_profile(frame_ns),
+        StreamMode::Stable => build_stable_profile(frame_ns),
+        StreamMode::Quality => build_quality_profile(frame_ns),
     }
 }
 
-fn build_ultra_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
-    let queue_buffers = if mode_png { 4 } else { 3 };
-    let appsink_buffers = if mode_png { 2 } else { 1 };
+fn build_ultra_profile(frame_ns: u64) -> BufferProfile {
+    let queue_buffers = 3;
+    let appsink_buffers = 1;
     profile_with_buffers(
         frame_ns,
         queue_buffers,
@@ -51,9 +51,9 @@ fn build_ultra_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
     )
 }
 
-fn build_stable_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
-    let queue_buffers = if mode_png { 6 } else { 5 };
-    let appsink_buffers = if mode_png { 4 } else { 3 };
+fn build_stable_profile(frame_ns: u64) -> BufferProfile {
+    let queue_buffers = 5;
+    let appsink_buffers = 3;
     profile_with_buffers(
         frame_ns,
         queue_buffers,
@@ -64,9 +64,9 @@ fn build_stable_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
     )
 }
 
-fn build_quality_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
-    let queue_buffers = if mode_png { 10 } else { 8 };
-    let appsink_buffers = if mode_png { 6 } else { 5 };
+fn build_quality_profile(frame_ns: u64) -> BufferProfile {
+    let queue_buffers = 8;
+    let appsink_buffers = 5;
     profile_with_buffers(
         frame_ns,
         queue_buffers,
