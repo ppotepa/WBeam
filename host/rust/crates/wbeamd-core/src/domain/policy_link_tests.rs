@@ -11,7 +11,6 @@ const FPS: f64 = 60.0;
 const HIDDEN_KBIT: f64 = 8_000.0;
 /// The socket of the streamer behind that; beyond it the sender drops frames.
 const SOCKET_KBIT: f64 = 4_000.0;
-const ENCODE_MS: f64 = 8.0;
 const PROPAGATION_MS: f64 = 5.0;
 
 struct Way {
@@ -21,6 +20,8 @@ struct Way {
     /// Every so many seconds nothing arrives for half a second.
     stall_every: Option<u64>,
     decode_ms: f64,
+    /// How long a frame takes to encode, when the screen moves and when not.
+    encode_ms: (f64, f64),
     /// Beyond so many waiting frames the device drops the oldest.
     device_holds: usize,
     /// The screen moves for 12 seconds and rests for 3.
@@ -32,6 +33,7 @@ const FAST: Way = Way {
     jitter_ms: 2.0,
     stall_every: None,
     decode_ms: 6.0,
+    encode_ms: (8.0, 8.0),
     device_holds: 60,
     rests: true,
 };
@@ -47,6 +49,8 @@ struct Second {
 
 struct Frame {
     captured: f64,
+    /// When it was encoded and given to the connection.
+    handed: f64,
     kbit: f64,
     /// What has not gone over the connection yet.
     unsent: f64,
@@ -64,12 +68,13 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         (seed >> 11) as f64 / (1u64 << 53) as f64
     };
     let mut to_send: VecDeque<Frame> = VecDeque::new();
-    // (arrives, captured, kbit) and at the device (arrived, captured).
-    let mut on_the_way: VecDeque<(f64, f64, f64)> = VecDeque::new();
-    let mut at_device: VecDeque<(f64, f64)> = VecDeque::new();
+    // (arrives, captured, handed, kbit) and at the device (arrived, captured, handed).
+    let mut on_the_way: VecDeque<(f64, f64, f64, f64)> = VecDeque::new();
+    let mut at_device: VecDeque<(f64, f64, f64)> = VecDeque::new();
     let (mut next_capture, mut last_arrival, mut decoded_at) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut arrived, mut arrived_kbit) = (0u32, 0.0);
     let mut delays: Vec<f64> = Vec::new();
+    let mut way_ms = f64::INFINITY;
     let mut run = Vec::new();
 
     for ms in 0..seconds * 1_000 {
@@ -82,13 +87,14 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
             let kbit = if moving { size } else { size / 10.0 };
             let backlog: f64 = to_send.iter().map(|frame| frame.unsent).sum();
             if backlog + kbit <= HIDDEN_KBIT + SOCKET_KBIT {
-                to_send.push_back(Frame { captured: t, kbit, unsent: kbit });
+                let handed = t + if moving { way.encode_ms.0 } else { way.encode_ms.1 };
+                to_send.push_back(Frame { captured: t, handed, kbit, unsent: kbit });
             }
         }
         // What the connection carries in this millisecond.
         let mut budget = f64::from((way.capacity)(second)) / 1_000.0;
         while let Some(frame) = to_send.front_mut() {
-            if t < frame.captured + ENCODE_MS || budget <= 0.0 {
+            if t < frame.handed || budget <= 0.0 {
                 break;
             }
             let part = budget.min(frame.unsent);
@@ -107,24 +113,25 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
             }
             // One connection: nothing overtakes.
             last_arrival = arrives.max(last_arrival);
-            on_the_way.push_back((last_arrival, frame.captured, frame.kbit));
+            on_the_way.push_back((last_arrival, frame.captured, frame.handed, frame.kbit));
             to_send.pop_front();
         }
         while on_the_way.front().is_some_and(|(arrives, ..)| *arrives <= t) {
-            let (arrives, captured, kbit) = on_the_way.pop_front().unwrap();
+            let (arrives, captured, handed, kbit) = on_the_way.pop_front().unwrap();
             arrived += 1;
             arrived_kbit += kbit;
-            at_device.push_back((arrives, captured));
+            at_device.push_back((arrives, captured, handed));
             // A device that is behind drops the oldest pictures.
             if at_device.len() > way.device_holds {
                 at_device.pop_front();
             }
         }
-        if let Some(&(arrives, captured)) = at_device.front() {
+        if let Some(&(arrives, captured, handed)) = at_device.front() {
             if t >= decoded_at.max(arrives) + way.decode_ms {
                 decoded_at = t;
                 at_device.pop_front();
                 delays.push(t + PROPAGATION_MS - captured);
+                way_ms = way_ms.min(t + PROPAGATION_MS - handed);
             }
         }
         if ms % 1_000 != 999 {
@@ -134,8 +141,8 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         let now = start + Duration::from_millis(ms);
         delays.sort_by(f64::total_cmp);
         let p95_ms = delays.get(delays.len().saturating_sub(1) * 95 / 100).copied();
-        if let Some(&smallest) = delays.first() {
-            rate.delayed(smallest, delays.len() as u64, now);
+        if !delays.is_empty() {
+            rate.delayed(way_ms, delays.len() as u64, now);
         }
         let client = ClientMetricsRequest {
             recv_fps: f64::from(arrived),
@@ -157,6 +164,7 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         }
         run.push(now_at);
         delays.clear();
+        way_ms = f64::INFINITY;
         arrived = 0;
         arrived_kbit = 0.0;
     }
@@ -219,6 +227,13 @@ fn an_uneven_fast_connection_keeps_its_rate() {
     for run in [uneven, stalls] {
         assert!(run.iter().all(|second| second.rate == DEFAULT_KBPS), "{:?}", run.iter().map(|s| s.rate).min());
     }
+}
+
+#[test]
+fn a_slow_encoder_is_not_taken_for_a_slow_connection() {
+    let slow = run(&Way { encode_ms: (120.0, 20.0), ..FAST }, 90);
+    row("encoder 20/120 ms", &slow, 200.0);
+    assert!(slow.iter().all(|second| !second.link && second.rate == DEFAULT_KBPS));
 }
 
 #[test]

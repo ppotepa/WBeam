@@ -777,9 +777,9 @@ async fn a_slow_connection_does_not_get_the_full_rate_again_at_the_next_start() 
     session.settle().await;
 
     // 8 Mbit flow, and even the fastest picture is half a second later than before.
-    for smallest in [20, 520] {
+    for way in [20, 520] {
         let event = format!(
-            r#"{{"event":"latency","min_ms":{smallest},"p50_ms":600,"p95_ms":700,"frames":60}}"#
+            r#"{{"event":"latency","way_ms":{way},"p50_ms":600,"p95_ms":700,"frames":60}}"#
         );
         session.says(&event).await;
         let report = ClientMetricsRequest {

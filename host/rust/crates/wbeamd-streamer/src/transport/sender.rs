@@ -774,11 +774,11 @@ fn stream_to_client(
             }
             continue;
         }
-        let (number, captured) = (seq, frame.captured);
+        let (number, captured, handed) = (seq, frame.captured, Instant::now());
         let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
             FrameSendOutcome::Sent => {
                 if let Some(captured) = captured {
-                    lock(&latency).sent(number, captured);
+                    lock(&latency).sent(number, captured, handed);
                 }
                 false
             }

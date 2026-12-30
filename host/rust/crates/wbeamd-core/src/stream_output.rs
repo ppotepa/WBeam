@@ -267,10 +267,10 @@ impl DaemonCore {
         inner.metrics.kpi.e2e_latency_ms_p95 = p95;
         let now = Instant::now();
         inner.latency_at = Some(now);
-        if let (Some(rate), Some(smallest), Some(frames)) =
-            (inner.rate.as_mut(), event["min_ms"].as_f64(), event["frames"].as_u64())
+        if let (Some(rate), Some(way), Some(frames)) =
+            (inner.rate.as_mut(), event["way_ms"].as_f64(), event["frames"].as_u64())
         {
-            rate.delayed(smallest, frames, now);
+            rate.delayed(way, frames, now);
         }
     }
 
