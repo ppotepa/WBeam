@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import select
 import signal
 import socket
@@ -82,7 +83,8 @@ def nodes() -> list[dict]:
 
 def default_sink() -> str:
     line = run("pw-metadata", "0", "default.configured.audio.sink")
-    return line.split('"name": "')[-1].split('"')[0] if '"name"' in line else ""
+    name = re.search(r'"name"\s*:\s*"([^"]*)"', line)
+    return name.group(1) if name else ""
 
 
 def wait_for(what, seconds: float, describe: str):
@@ -147,6 +149,7 @@ class App:
             try:
                 self.link = Connection(port, KEY, began + within)
                 self.link.send(AUTH, b"\x03")
+                self.link.check_computer()
                 self.link.send(VIEW, struct.pack(">HH", self.link.width, self.link.height))
                 self.texts: list[str] = []
                 self.sound = self.pictures = 0
@@ -485,9 +488,11 @@ def pipewire_restarted() -> float:
     run("pw-cli", "create-node", "adapter", "{ factory.name=support.null-audio-sink node.name=speakers "
         "node.description=Speakers media.class=Audio/Sink object.linger=true }")
     took = back(PROMISED["pipewire restarted"])
-    wait_for(lambda: any(n.get("node.name", "").startswith("wbeam-sink-") for n in nodes()), 10,
+    wait_for(lambda: any(n.get("node.name", "").startswith("wbeam-sink-") for n in nodes()), 40,
              "sound output of the device")
-    return max(took, time.monotonic() - began)
+    took = max(took, time.monotonic() - began)
+    sound_and_text()
+    return took
 
 
 STEPS = {name: globals()[name.replace(" ", "_")] for name in ROUTINE + UPSETS}
@@ -580,7 +585,8 @@ def main() -> int:
         round_number += 1
         planned = list(routine)
         if upsets and (round_number % ROUNDS_PER_UPSET == 0 or not routine):
-            planned.append(upsets[(round_number // ROUNDS_PER_UPSET - bool(routine)) % len(upsets)])
+            turn = round_number // ROUNDS_PER_UPSET - 1 if routine else round_number - 1
+            planned.append(upsets[turn % len(upsets)])
         for name in planned:
             try:
                 took = STEPS[name]()
