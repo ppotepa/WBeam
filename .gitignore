@@ -1,128 +1,26 @@
-# OS / editor
-.DS_Store
-Thumbs.db
-*.swp
-*.swo
-*~
-
-# IDE
-.idea/
-**/.idea/
-.vscode/
-
-# Android / Gradle
-android/.gradle/
-android/**/build/
-android/local.properties
-android/captures/
-android/.cxx/
-.gradle-user/
-archive/legacy/proto/front/.gradle/
-archive/legacy/proto/front/**/.gradle/
-archive/legacy/proto/front/**/build/
-archive/legacy/proto/front/local.properties
-archive/legacy/proto/front/captures/
-archive/legacy/proto/front/.cxx/
-archive/legacy/proto/front/**/.cxx/
-archive/legacy/proto/front/.externalNativeBuild/
-archive/legacy/proto/front/**/.externalNativeBuild/
+# Programs and packages
+target/
+build/
+dist/
+node_modules/
+.gradle/
+.cxx/
 *.apk
 *.aab
-*.ap_
-*.dex
-*.class
-
-# Generic build artifacts
-**/build/
-**/target/
-**/.gradle/
-**/.cxx/
-**/.externalNativeBuild/
-.build/
-desktop/apps/desktop-tauri/node_modules/
-desktop/apps/desktop-tauri/dist/
-
-# .NET
-archive/legacy/proto/host-cs/bin/
-archive/legacy/proto/host-cs/obj/
-
-# Python
+*.keystore
 __pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.venv/
-venv/
-.env.sonar
-.sonar/
-.scannerwork/
 
-# JavaScript / TypeScript tool output
-/node_modules/
-**/node_modules/
-**/dist/
-*.tsbuildinfo
-**/.vite/
-**/.cache/
-coverage/
-**/coverage/
-.nyc_output/
-.coverage
-
-# Logs and runtime output
+# Made on this computer
+/android/local.properties
+/logs/
+/host/rust/logs/
+/host/rust/config/runtime_state*.json
+/.wbeam_build_version
+/.wbeam_device_ports
 *.log
-.logs/
-logs/*
-logs/.*
-!logs/.gitkeep
-.gradle-build.*.log
-host/logs/**
-host/rust/logs/**
-shared/protocol/logs/**
-!host/rust/logs/.gitkeep
-*.pid
-*.tmp
-*.cache
-*.profraw
-*.profdata
-all.log
 
-# Local generated helper files
-.autofetch
-codebase_concat*.txt
-concat*.txt
-ALL_CODE*
-.wbeam_android_pipeline
-.wbeam.conf
-.wbeam_build_version
-.wbeam_device_ports
-.wbeam_redeploy_compat.state
-ignores
-buildlog
-*.bak
-logfile
-archive/legacy/proto/autotune-results.json
-archive/legacy/proto/autotune-results-*.json
-archive/legacy/proto/debugframes/
-delivery.md
-
-# Local/session artifacts (not part of repository sources)
-agents.md
-docs/24fps.mp4
-/src/
-
-# Runtime per-device state (written by daemon, not source)
-host/rust/config/runtime_state*.json
-
-# Source export zip
-code.zip
-
-# Local review working docs
-*.rw.md
-
-# Sonar exports
-issues.md
-sonar.issues.md
+# Editors
+.idea/
+.vscode/
+*.swp
+.DS_Store

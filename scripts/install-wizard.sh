@@ -48,7 +48,7 @@ Options:
   -y, --yes             do not ask before starting
   --dry-run             show what would happen and change nothing
   --backend evdi        also install the EVDI display driver, for desktops that
-                        can't add a display themselves (see docs/EVDI_SETUP_GUIDE.md)
+                        can't add a display themselves (see docs/DRIVER.md)
   --android-serial S    the device for the app, if several are connected
   --skip-system-deps    do not install packages
   --skip-build          do not build the service

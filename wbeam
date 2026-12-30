@@ -346,7 +346,7 @@ android_build() {
   echo "[wbeam] Ready: $ANDROID_APK"
 }
 
-# Needs the signing variables of docs/ANDROID_RELEASE_SIGNING.md.
+# Needs the signing variables of docs/RELEASING.md.
 android_build_release() {
   need_sources "The app is already built: $ANDROID_APK"
   gradle_build :app:assembleRelease "$(write_build_version)"

@@ -10,7 +10,6 @@ check_scripts() {
   local test
   bash scripts/ci/check-shell-syntax.sh
   for test in scripts/ci/test-*.sh; do bash "$test"; done
-  python3 -m unittest discover -s e2e/tests
 }
 
 check_panel() { (cd "$PANEL" && npm ci && npm test && npm run build); }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the signed app. The key comes from the environment, see docs/ANDROID_RELEASE_SIGNING.md.
+# Builds the signed app. The key comes from the environment, see docs/RELEASING.md.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 for variable in WBEAM_ANDROID_KEYSTORE_PATH WBEAM_ANDROID_STORE_PASSWORD WBEAM_ANDROID_KEY_ALIAS WBEAM_ANDROID_KEY_PASSWORD; do
