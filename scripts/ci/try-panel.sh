@@ -9,6 +9,7 @@
 #       xdg-desktop-portal-wlr (for Mirror) and grim. With podman add
 #       --security-opt label=disable --security-opt unmask=/proc/* so that GTK
 #       can run its image loaders in their sandbox.
+#       KDE also needs a render device, as try-picture.sh says.
 # ROOT is like try-picture.sh takes it, with the panel as bin/wbeam-desktop-tauri
 # (build it as build_package.sh does, into WBEAM_PANEL_TARGET_DIR).
 # WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME and Sway).
