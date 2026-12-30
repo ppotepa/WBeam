@@ -80,6 +80,12 @@ struct Cast {
 /// Follows the display of GNOME's session. A new one stays where the user put
 /// it, and becomes the main screen when the user wants that.
 fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -> Option<Cast> {
+    // Sway is followed like KDE: a new size starts anew.
+    if let PreparedCapture::Wlroots(screen) = capture {
+        let (remote, ended) = (screen.remote.clone(), Arc::clone(&screen.ended));
+        let placement = Arc::clone(&screen.placement);
+        return Some(Cast { remote, ended, placement, mirror: false, kde: true, shown: None });
+    }
     let PreparedCapture::Wayland(PipeWireStream { source, .. }) = capture else {
         return None;
     };

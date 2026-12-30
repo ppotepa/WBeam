@@ -15,6 +15,7 @@ pub(crate) mod session;
 mod sink;
 mod uinput;
 pub(crate) mod wire;
+pub(crate) mod wlroots;
 
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpStream};

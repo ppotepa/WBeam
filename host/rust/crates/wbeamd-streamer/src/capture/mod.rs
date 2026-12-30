@@ -16,6 +16,7 @@ use backend::kwin::Show;
 pub(crate) use backend::kwin::available as kde_available;
 pub(crate) use backend::mutter::{Call, Remote};
 pub(crate) use backend::wayland::SIZE_FILTER as NEW_DISPLAY_SIZE;
+pub(crate) use backend::wlroots::wait as wait_for_events;
 pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, Kde, PipeWireStream, Source};
 
 // ─── Structured machine-readable event protocol ──────────────────────────────
@@ -27,6 +28,8 @@ pub enum PreparedCapture {
     /// Through PipeWire, from the portal or from GNOME itself.
     Wayland(PipeWireStream),
     Evdi,
+    /// A new display of Sway, see `backend::wlroots`.
+    Wlroots(backend::wlroots::Screen),
     // Never used. pipeline/ still names these two, and its test takes the
     // second one for a source that needs no desktop.
     #[allow(dead_code)]
@@ -40,6 +43,8 @@ impl PreparedCapture {
         match self {
             PreparedCapture::Wayland(stream) => backend::wayland::build_source(stream, cfg),
             PreparedCapture::Evdi => backend::evdi::build_source(cfg),
+            // A turn of the device changes its size the way KDE's does.
+            PreparedCapture::Wlroots(screen) => backend::wlroots::build_source(screen, NEW_DISPLAY_SIZE),
             PreparedCapture::X11 => anyhow::bail!("X11 capture was removed"),
             PreparedCapture::BenchmarkGame => gst::ElementFactory::make("videotestsrc")
                 .name("src")
@@ -68,6 +73,7 @@ impl PreparedCapture {
             PreparedCapture::Evdi => {
                 println!("[wbeam] Using EVDI direct kernel-level capture (bypasses compositor)");
             }
+            PreparedCapture::Wlroots(_) => println!("[wbeam] the screen is copied without asking"),
             PreparedCapture::X11 | PreparedCapture::BenchmarkGame => {}
         }
     }
@@ -84,6 +90,7 @@ impl PreparedCapture {
             }
             PreparedCapture::Wayland(_) => ("wayland_portal", "Wayland screencast"),
             PreparedCapture::Evdi => ("evdi", "EVDI capture"),
+            PreparedCapture::Wlroots(_) => ("wlroots", "screen copy"),
             PreparedCapture::X11 | PreparedCapture::BenchmarkGame => ("none", "nothing"),
         };
         format!(
@@ -122,6 +129,11 @@ pub async fn prepare_capture(cfg: &ResolvedConfig, monitor: Option<&str>) -> Res
                 }
             }
             through_portal(cfg).await
+        }
+        CaptureBackend::Wlroots => {
+            let size = (cfg.width, cfg.height);
+            let screen = backend::wlroots::start(cfg.display_id, size, cfg.fps)?;
+            Ok(PreparedCapture::Wlroots(screen))
         }
         CaptureBackend::Evdi => {
             backend::evdi::require_library()?;
