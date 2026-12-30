@@ -64,7 +64,7 @@ async fn start_touch(
     let session = input::session::read(address.port())?;
     let extends = cfg.capture_backend == CaptureBackend::Evdi;
     let main_screen = session.main_screen && extends;
-    let touch = session.key.is_some();
+    let touch = session.key.is_some() && session.touch;
     if !touch && !main_screen {
         return None;
     }
