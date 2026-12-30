@@ -66,6 +66,8 @@ pub(crate) enum Show {
 /// A running screencast with its input.
 pub(crate) struct Screen {
     pub node_id: u32,
+    /// KWin's name for the screen that is shown.
+    pub name: String,
     /// Takes positions in the screen's own units, from its corner.
     pub remote: Remote,
     /// KWin ended the screencast or went away.
@@ -119,11 +121,11 @@ pub(crate) fn start(show: Show) -> Result<Screen> {
             ended.store(true, Ordering::Release);
         })
         .context("cannot start a thread for KDE's screencast")?;
-    let node_id = answer
+    let (node_id, name) = answer
         .recv_timeout(ANSWER_WITHIN)
         .context("KDE does not answer. Try again.")?
         .context("KDE did not share the screen")?;
-    Ok(Screen { node_id, remote, ended, placement })
+    Ok(Screen { node_id, name, remote, ended, placement })
 }
 
 #[derive(Default)]
@@ -186,7 +188,7 @@ impl State {
 }
 
 fn run(
-    show: Show, mut state: State, calls: UnboundedReceiver<Call>, started: &mpsc::Sender<Result<u32>>,
+    show: Show, mut state: State, calls: UnboundedReceiver<Call>, started: &mpsc::Sender<Result<(u32, String)>>,
 ) -> Result<()> {
     let connection = Connection::connect_to_env().context("cannot reach the desktop")?;
     let (globals, mut queue): (_, EventQueue<State>) = registry_queue_init(&connection)?;
@@ -240,7 +242,7 @@ fn run(
         .name("wbeam-kwin-input".into())
         .spawn(move || pass_on(&sender, &input, calls, &origin))
         .context("cannot start a thread for the input")?;
-    started.send(Ok(state.node.unwrap_or_default())).ok();
+    started.send(Ok((state.node.unwrap_or_default(), state.shown.clone()))).ok();
     while !state.ended.load(Ordering::Acquire) {
         queue.blocking_dispatch(&mut state)?;
     }
