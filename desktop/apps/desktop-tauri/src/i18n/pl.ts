@@ -101,6 +101,7 @@ export const pl: Catalogue = {
   "state.notShownDetail": "Wybudź i odblokuj urządzenie, potem otwórz aplikację WayBeam. Jeśli jest otwarta, zatrzymaj i uruchom ponownie.",
   "state.liveExtend": "Dodatkowy ekran działa",
   "state.liveMirror": "Powielam ekran",
+  "state.turns": "Obraca się razem z urządzeniem",
   "state.live": "Pokazuję Twój ekran",
   "state.stillNoPicture": "Nadal nie ma obrazu",
   "state.stillNoPictureDetail": "Otwórz na komputerze ustawienia ekranów i sprawdź, czy ekran WayBeam jest włączony. Jeśli jest, anuluj i wybierz w Opcjach mniejszy rozmiar.",
@@ -251,7 +252,6 @@ export const pl: Catalogue = {
   "settings.appVersion": "Oczekiwana wersja aplikacji",
   "settings.serviceVersion": "Wersja usługi",
   "settings.unknown": "nieznana",
-  "settings.lastChange": "Ostatnia zmiana",
   "settings.close": "Zamknij",
 
   "background.title": "Działanie w tle",

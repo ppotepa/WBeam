@@ -278,7 +278,6 @@ export function SettingsDialog(props: {
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
-  readonly updatedAt: string;
   readonly error: string;
   readonly keyboard: ScreenKeyboard;
   readonly onAllowTouch: () => Promise<void>;
@@ -329,7 +328,6 @@ export function SettingsDialog(props: {
               <dt>{t("settings.capture")}</dt><dd>{props.probe.reachable ? methods() : t("settings.serviceOff")}</dd>
               <dt>{t("settings.appVersion")}</dt><dd>{props.panelVersion || t("settings.unknown")}</dd>
               <dt>{t("settings.serviceVersion")}</dt><dd>{props.serviceVersion || t("settings.unknown")}</dd>
-              <dt>{t("settings.lastChange")}</dt><dd>{props.updatedAt}</dd>
             </dl>
           </section>
         </div>

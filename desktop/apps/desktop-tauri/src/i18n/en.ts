@@ -96,6 +96,7 @@ export const en = {
   "state.notShownDetail": "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.",
   "state.liveExtend": "Extra display is on",
   "state.liveMirror": "Mirroring a screen",
+  "state.turns": "It turns with the device",
   "state.live": "Showing your screen",
   "state.stillNoPicture": "Still no picture",
   "state.stillNoPictureDetail": "Open Display settings on this computer and check that the WayBeam display is turned on. If it is, cancel and choose a smaller size in Options.",
@@ -246,7 +247,6 @@ export const en = {
   "settings.appVersion": "Expected app version",
   "settings.serviceVersion": "Service version",
   "settings.unknown": "unknown",
-  "settings.lastChange": "Last change seen",
   "settings.close": "Close",
 
   "background.title": "Background",

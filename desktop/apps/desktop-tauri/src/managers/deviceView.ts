@@ -61,7 +61,10 @@ function view(stage: DeviceStage, tone: DeviceView["tone"], title: Key, detail =
   return { stage, tone, title: t(title), detail };
 }
 
-function liveView(stats: StreamStats | null | undefined, use: SessionUse | null | undefined): DeviceView {
+function liveView(
+  stats: StreamStats | null | undefined, use: SessionUse | null | undefined,
+  backend: SupportedCaptureBackend | null | undefined,
+): DeviceView {
   if (!stats || (stats.uptimeSec < FIRST_PICTURE_GRACE_SEC && !stats.clientReporting)) {
     return view("live", "ok", "state.connected", t("state.firstPicture"));
   }
@@ -70,7 +73,10 @@ function liveView(stats: StreamStats | null | undefined, use: SessionUse | null 
     return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
   }
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
-  return { stage: "live", tone: "ok", title: liveTitle(use), detail: formatStreamStats(stats) };
+  // Only GNOME's own added display takes the device's new shape when it turns.
+  const turns = use === "extend" && backend === "gnome" ? t("state.turns") : "";
+  const detail = [formatStreamStats(stats), turns].filter(Boolean).join(". ");
+  return { stage: "live", tone: "ok", title: liveTitle(use), detail };
 }
 
 export function formatStreamStats(stats: StreamStats): string {
@@ -102,7 +108,7 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
 
   switch (device.streamState) {
     case "STREAMING":
-      return liveView(input.stats, input.use);
+      return liveView(input.stats, input.use, input.startingBackend);
     case "STARTING":
     case "CONNECTING":
       if (input.slowStart && input.startingBackend !== "wayland_portal") {

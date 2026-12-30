@@ -470,7 +470,6 @@ export default function App() {
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}
           serviceVersion={session.daemonVersion()}
-          updatedAt={session.updatedAt()}
           error={session.error()}
           onClose={() => setSettingsOpen(false)}
           serviceControls={(

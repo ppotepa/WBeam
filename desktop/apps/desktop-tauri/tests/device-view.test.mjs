@@ -126,3 +126,13 @@ test("Wi-Fi connections and unready devices are explained", () => {
   assert.match(unreadyDeviceHint("no permissions (user in plugdev group)"), /udev/);
   assert.match(unreadyDeviceHint("recovery"), /recovery/);
 });
+
+test("a running picture shows its size now, and says that GNOME's added display turns with the device", () => {
+  const turned = stats({ size: "1600x2560" });
+  const live = { streamState: "STREAMING" };
+  const added = view({ stats: turned, use: "extend", startingBackend: "gnome" }, live).detail;
+  assert.match(added, /^1600 × 2560, .*turns with the device$/);
+  for (const over of [{ use: "mirror", startingBackend: "gnome" }, { use: "extend", startingBackend: "evdi" }]) {
+    assert.doesNotMatch(view({ stats: turned, ...over }, live).detail, /turns/);
+  }
+});
