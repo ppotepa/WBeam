@@ -3,8 +3,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=evdi-compat.sh
 source "$SCRIPT_DIR/evdi-compat.sh"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-
 
 virtual_deps_main() {
   local JSON=0
@@ -162,11 +160,7 @@ EOF
       fi
     fi
 
-    # Inspect the binary actually selected by the daemon: any available SONAME
-    # is not sufficient when this binary requires a different ABI.
-    while IFS= read -r reason; do
-      [[ -z "$reason" ]] || missing+=("$reason")
-    done < <(evdi_streamer_runtime_issues "$ROOT_DIR")
+    evdi_find_runtime_library >/dev/null || missing+=("libevdi-runtime-library")
     while IFS= read -r reason; do
       [[ -z "$reason" ]] || missing+=("$reason")
     done < <(evdi_drm_runtime_issues)
@@ -182,13 +176,9 @@ EOF
       fi
     fi
     case "$manager" in
-      deb) install_cmd="Verify the selected streamer and its libevdi ABI, EVDI DRM access for the current user, and the loaded module. Install matching headers only when a module build is needed; load with: sudo modprobe evdi initial_device_count=4" ;;
-      rpm-dnf) install_cmd="Verify the selected streamer/libevdi ABI and current-user EVDI DRM access. Install matching kernel-devel only when a compatible DKMS/akmod module must be built; verify Secure Boot MOK. If DKMS reports sign-compare failures on kernel ${kernel}, use a compatible upstream EVDI revision or Wayland Portal; do not disable compiler warnings globally." ;;
-      rpm-yum|rpm-zypper) install_cmd="Verify streamer/libevdi ABI and current-user EVDI DRM access; install matching kernel-devel only if EVDI must be built, then load it" ;;
       arch) install_cmd="$(arch_evdi_install_hint) ; install headers for ${kernel}; sudo modprobe evdi initial_device_count=4" ;;
-      *) install_cmd="Verify streamer/libevdi ABI and current-user EVDI DRM access; install matching headers only if EVDI must be built, then load it" ;;
+      *) install_cmd="./waybeam deps virtual install" ;;
     esac
-    install_cmd+="; install binutils if readelf/objdump is missing for ABI verification"
   else
     # Portal is a user-session service with no X11, Xvfb or EVDI requirement.
     if ! command_exists pipewire; then

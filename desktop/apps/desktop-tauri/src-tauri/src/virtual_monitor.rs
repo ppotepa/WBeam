@@ -43,7 +43,7 @@ impl Default for VirtualDepsInstallState {
             running: false,
             done: false,
             success: false,
-            message: "idle".to_string(),
+            message: String::new(),
             logs: VecDeque::new(),
         }
     }
@@ -75,7 +75,7 @@ pub(crate) fn virtual_deps_reset_running() {
     state.running = true;
     state.done = false;
     state.success = false;
-    state.message = "Starting installation...".to_string();
+    state.message = "@installer-running".to_string();
     state.logs.clear();
 }
 
@@ -124,10 +124,7 @@ pub(crate) fn run_virtual_install_job() {
         c
     } else {
         virtual_deps_push_log("[virtual-deps] ERROR: pkexec not available and user is not root");
-        virtual_deps_finish(
-            false,
-            "Root privileges required. Install polkit/pkexec or run as root.".to_string(),
-        );
+        virtual_deps_finish(false, "@installer-no-root".to_string());
         return;
     };
 
@@ -139,7 +136,7 @@ pub(crate) fn run_virtual_install_job() {
     let mut child = match child_spawn {
         Ok(c) => c,
         Err(e) => {
-            virtual_deps_finish(false, format!("Failed to start installer: {e}"));
+            virtual_deps_finish(false, format!("@installer-failed|{e}"));
             return;
         }
     };
@@ -166,7 +163,7 @@ pub(crate) fn run_virtual_install_job() {
     let status = match child.wait() {
         Ok(s) => s,
         Err(e) => {
-            virtual_deps_finish(false, format!("Installer wait failed: {e}"));
+            virtual_deps_finish(false, format!("@installer-failed|{e}"));
             return;
         }
     };
@@ -178,20 +175,16 @@ pub(crate) fn run_virtual_install_job() {
     }
 
     if status.success() {
-        virtual_deps_finish(true, "Dependencies installed successfully.".to_string());
+        virtual_deps_finish(true, "@installer-done".to_string());
     } else {
         let code = status
             .code()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "signal".to_string());
-        virtual_deps_finish(
-            false,
-            format!("Dependency installation failed (exit: {code})."),
-        );
+        virtual_deps_finish(false, format!("@installer-failed|exit {code}"));
     }
 }
 
-// EVDI-specific release diagnostic. Legacy virtual_doctor remains available.
 #[tauri::command]
 pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -216,11 +209,11 @@ pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
         let install_hint = response.get("install_cmd").and_then(Value::as_str)
             .unwrap_or("Install EVDI with kernel headers matching your running kernel.").to_string();
         let message = if ok {
-            "EVDI dependencies are present.".to_string()
+            String::new()
         } else if missing_deps.is_empty() {
-            "EVDI prerequisite check failed. Inspect logs and installed runtime files.".to_string()
+            "@driver-check".to_string()
         } else {
-            format!("Missing EVDI prerequisites: {}", missing_deps.join(", "))
+            "@driver-incomplete".to_string()
         };
         Ok(VirtualDoctor {
             ok, message, actionable: !ok && !missing_deps.is_empty(),
@@ -231,87 +224,6 @@ pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
     })
     .await
     .map_err(|e| format!("EVDI diagnostic worker failed: {e}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn virtual_doctor(
-    serial: Option<String>,
-    stream_port: Option<u16>,
-) -> Result<VirtualDoctor, String> {
-    tauri::async_runtime::spawn_blocking(move || virtual_doctor_blocking(serial, stream_port))
-        .await
-        .map_err(|e| format!("virtual doctor worker failed: {e}"))?
-}
-
-pub(crate) fn virtual_doctor_blocking(
-    serial: Option<String>,
-    stream_port: Option<u16>,
-) -> Result<VirtualDoctor, String> {
-    let control_port = crate::wbeam_control_port();
-    let mut url = format!("http://127.0.0.1:{control_port}/v1/virtual/doctor");
-    let mut params: Vec<String> = Vec::new();
-    if let Some(s) = serial {
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            params.push(format!("serial={}", crate::encode_query_component(trimmed)));
-        }
-    }
-    if let Some(port) = stream_port {
-        if port > 0 {
-            params.push(format!("stream_port={port}"));
-        }
-    }
-    if !params.is_empty() {
-        url.push('?');
-        url.push_str(&params.join("&"));
-    }
-
-    let output = crate::curl()
-        .args(["-fsS", "--max-time", "2", &url])
-        .output()
-        .map_err(|e| format!("virtual_doctor curl failed: {e}"))?;
-    if !output.status.success() {
-        return Err("virtual_doctor API unavailable".to_string());
-    }
-    let body = String::from_utf8_lossy(&output.stdout);
-    let json: Value =
-        serde_json::from_str(&body).map_err(|e| format!("virtual_doctor invalid json: {e}"))?;
-    Ok(VirtualDoctor {
-        ok: json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
-        message: json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("virtual_doctor returned no message")
-            .to_string(),
-        actionable: json
-            .get("actionable")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        host_backend: json
-            .get("host_backend")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
-        resolver: json
-            .get("resolver")
-            .and_then(|v| v.as_str())
-            .unwrap_or("none")
-            .to_string(),
-        missing_deps: json
-            .get("missing_deps")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| item.as_str().map(ToString::to_string))
-                    .collect::<Vec<String>>()
-            })
-            .unwrap_or_default(),
-        install_hint: json
-            .get("install_hint")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-    })
 }
 
 #[tauri::command]

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { say, t, type Key } from "../i18n";
 import type {
   ConnectSessionConfig,
   DeviceBasic,
@@ -6,37 +7,33 @@ import type {
   HostProbeBrief,
   ServiceStatus,
   StreamStats,
-  TrainedProfile,
   VirtualDepsInstallStatus,
-  VirtualDoctor,
+  VirtualDoctor, PairingQr, WirelessService,
 } from "../types";
 
-type ApiOperation = "device" | "service" | "driver" | "list" | "profiles" | "touch";
+type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
 
-const TIMEOUT_TEXT: Record<ApiOperation, string> = {
-  device: "The device did not answer in time. Wake and unlock it, then try again.",
-  service: "The background service did not answer in time. Open Settings and start it again.",
-  driver: "Checking the display driver took too long. Try again.",
-  list: "Reading the device list took too long. It is tried again automatically.",
-  profiles: "Reading the saved profiles took too long. Try again.",
-  touch: "Changing the touch setting took too long. Try again.",
+const TIMEOUT_TEXT: Record<ApiOperation, Key> = {
+  device: "error.timeoutDevice",
+  service: "error.timeoutService",
+  driver: "error.timeoutDriver",
+  list: "error.timeoutList",
+  touch: "error.timeoutTouch",
 };
-
-const UNREACHABLE_TEXT = "The background service does not answer. Open Settings and start it.";
 
 function normalizeApiError(err: unknown, operation: ApiOperation): string {
   const text = formatUnknownError(err);
   // curl errors come from the background service, even when they say "timed out".
   if (text.includes("curl")) {
     console.warn(text);
-    return UNREACHABLE_TEXT;
+    return t("error.unreachable");
   }
   const lower = text.toLowerCase();
   if (lower.includes("timeout") || lower.includes("timed out")) {
     console.warn(text);
-    return TIMEOUT_TEXT[operation];
+    return t(TIMEOUT_TEXT[operation]);
   }
-  return text;
+  return say(text);
 }
 
 function formatUnknownError(err: unknown): string {
@@ -73,8 +70,10 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 function rethrowOwnTimeout(err: unknown): never {
   if (err instanceof PanelTimeoutError) {
     console.warn(err.message);
-    throw new Error(TIMEOUT_TEXT.device);
+    throw new Error(t(TIMEOUT_TEXT.device));
   }
+  const text = formatUnknownError(err);
+  if (say(text) !== text) throw new Error(say(text));
   throw err;
 }
 
@@ -101,7 +100,8 @@ export class HostApiManager {
 
   async getDevices(): Promise<DevicesBasicResponse> {
     try {
-      return await withTimeout(invoke<DevicesBasicResponse>("list_devices_basic"), 3500, "list_devices_basic");
+      const response = await withTimeout(invoke<DevicesBasicResponse>("list_devices_basic"), 3500, "list_devices_basic");
+      return response.error ? { ...response, error: say(response.error) } : response;
     } catch (err) {
       throw new Error(normalizeApiError(err, "list"));
     }
@@ -128,7 +128,6 @@ export class HostApiManager {
           displayMode,
           connectEncoder: connectConfig?.encoder,
           connectSize: connectConfig?.size,
-          connectProfileName: connectConfig?.profileName,
           connectRuntimeProfile: connectConfig?.runtimeProfile,
           connectCaptureBackend: connectConfig?.captureBackend,
           connectManualFps: connectConfig?.manualFps,
@@ -166,23 +165,33 @@ export class HostApiManager {
     }
   }
 
-  async getEvdiDepsDoctor(): Promise<VirtualDoctor> {
+  async setBackground(on: boolean): Promise<void> {
+    await withTimeout(invoke("set_background", { on }), 2500, "set_background");
+  }
+
+  async startAtLogin(): Promise<boolean> {
+    return withTimeout(invoke<boolean>("start_at_login"), 2500, "start_at_login");
+  }
+
+  async setStartAtLogin(on: boolean): Promise<void> {
     try {
-      return await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
+      await withTimeout(invoke("set_start_at_login", { on }), 2500, "set_start_at_login");
     } catch (err) {
-      throw new Error(normalizeApiError(err, "driver"));
+      throw new Error(say(formatUnknownError(err)));
     }
   }
 
-  async listTrainedProfiles(backend: string): Promise<TrainedProfile[]> {
+  // The native side shows it only while the window is hidden.
+  async notify(title: string, body: string): Promise<void> {
+    await invoke("notify_if_hidden", { title, body }).catch((err: unknown) => console.warn(err));
+  }
+
+  async getEvdiDepsDoctor(): Promise<VirtualDoctor> {
     try {
-      return await withTimeout(
-        invoke<TrainedProfile[]>("list_trained_profiles", { backend }),
-        2500,
-        "list_trained_profiles",
-      );
+      const doctor = await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
+      return { ...doctor, message: say(doctor.message) };
     } catch (err) {
-      throw new Error(normalizeApiError(err, "profiles"));
+      throw new Error(normalizeApiError(err, "driver"));
     }
   }
 
@@ -200,11 +209,12 @@ export class HostApiManager {
 
   async getVirtualDepsInstallStatus(): Promise<VirtualDepsInstallStatus> {
     try {
-      return await withTimeout(
+      const status = await withTimeout(
         invoke<VirtualDepsInstallStatus>("virtual_install_deps_status"),
         2500,
         "virtual_install_deps_status",
       );
+      return { ...status, message: say(status.message) };
     } catch (err) {
       throw new Error(normalizeApiError(err, "driver"));
     }
@@ -246,6 +256,58 @@ export class HostApiManager {
     } catch (err) {
       rethrowOwnTimeout(err);
     }
+  }
+
+  async findWireless(): Promise<WirelessService[]> {
+    try {
+      return await withTimeout(invoke<WirelessService[]>("adb_mdns_services"), 22_000, "adb_mdns_services");
+    } catch (err) {
+      throw new Error(normalizeApiError(err, "device"));
+    }
+  }
+
+  async pairingQr(): Promise<PairingQr> {
+    try {
+      return await withTimeout(invoke<PairingQr>("pairing_qr"), 2500, "pairing_qr");
+    } catch (err) {
+      throw new Error(normalizeApiError(err, "device"));
+    }
+  }
+
+  async pairQr(address: string, password: string): Promise<void> {
+    try {
+      await withTimeout(invoke("adb_pair_qr", { address, password }), 25_000, "adb_pair_qr");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
+  }
+
+  async disconnectWireless(serial: string): Promise<void> {
+    try {
+      await withTimeout(invoke("adb_disconnect_device", { serial }), 22_000, "adb_disconnect_device");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
+  }
+
+  // The answer can wait for GitHub; without one there is nothing to say.
+  async newerRelease(): Promise<string> {
+    return await withTimeout(invoke<string | null>("newer_release"), 15_000, "newer_release")
+      .catch(() => null) ?? "";
+  }
+
+  async writeProblemReport(details: string, hide: string[]): Promise<string> {
+    try {
+      return await withTimeout(invoke<string>("write_problem_report", { details, hide }), 60_000, "write_problem_report");
+    } catch (err) {
+      throw new Error(say(formatUnknownError(err)));
+    }
+  }
+
+  // Best effort: a start sets the ports up again anyway.
+  async preparePorts(device: DeviceBasic): Promise<void> {
+    await invoke("device_prepare_ports", { serial: device.serial, streamPort: device.streamPort })
+      .catch((err: unknown) => console.warn(err));
   }
 
   async connectWireless(address: string): Promise<string> {

@@ -1,0 +1,53 @@
+# After a release is published: the package source for apt and dnf on GitHub Pages.
+name: Package source
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils rpm createrepo-c
+      - name: Fetch the newest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir stable beta
+          final="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          newest="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          [[ -z "$final" ]] || gh release download "$final" --dir stable --pattern '*.deb' --pattern '*.rpm'
+          gh release download "$newest" --dir beta --pattern '*.deb' --pattern '*.rpm'
+      - name: Build and sign
+        env:
+          KEY: ${{ secrets.REPOSITORY_GPG_KEY }}
+          WBEAM_REPOSITORY_PASSPHRASE: ${{ secrets.REPOSITORY_GPG_PASSPHRASE }}
+        run: |
+          gpg --batch --import <<< "$KEY"
+          bash scripts/ci/build_repository.sh site stable beta
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

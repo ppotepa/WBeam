@@ -1,29 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import { loadModule } from "./load-module.mjs";
 
-// A small synchronous signal harness tests state transitions without a DOM.
-// Production Solid primitives are not modified, and the API is fully mocked.
-const shim = `
-function createSignal(initial) {
-  let current = initial;
-  return [() => current, (next) => { current = typeof next === "function" ? next(current) : next; return current; }];
-}
-function createMemo(compute) { return compute; }
-`;
-// Every module the session manager uses is inlined; their relative imports are dropped.
-const inline = (file) => ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-}).outputText.replace(/^import .*from "[^"]+";$/gm, "");
-const code = [
-  shim,
-  inline("../src/managers/uiText.ts"),
-  inline("../src/managers/deviceView.ts"),
-  inline("../src/managers/refreshCoordinator.ts"),
-  inline("../src/managers/sessionManager.ts"),
-].join("\n");
-const { createSessionManager } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+const { createSessionManager } = await loadModule("../src/managers/sessionManager.ts");
 
 const device = { serial: "usb-1", deviceClass: "Phone", streamState: "IDLE" };
 const service = { available: true, installed: true, active: true, enabled: true, summary: "running" };
@@ -102,7 +81,7 @@ test("duplicate device actions are guarded while the first is pending", async ()
   const first = session.connectDevice(device, "duplicate");
   const second = await session.disconnectDevice(device);
   assert.equal(second.ok, false);
-  assert.match(second.error, /already in progress/);
+  assert.match(second.error, /still running/);
   release();
   assert.equal((await first).ok, true);
   assert.equal(session.deviceActionBusy().length, 0);

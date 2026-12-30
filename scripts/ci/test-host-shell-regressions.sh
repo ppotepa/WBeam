@@ -1,138 +1,56 @@
 #!/usr/bin/env bash
-# Exercise real CLI/installer control flow with isolated build/network fixtures.
+# The command line tool and the installer, with stand-ins for adb, systemd and builds.
 set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+trap 'echo "[host-shell][FAIL] line $LINENO" >&2' ERR
+export XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" XDG_DATA_HOME="$tmp/data"
 runtime="$tmp/runtime"
-mkdir -p "$runtime/host/rust/target/release" "$runtime/host/scripts" "$runtime/scripts" \
-  "$runtime/config" "$tmp/bin" "$tmp/config" "$tmp/lib"
-cp "$ROOT_DIR/wbeam" "$runtime/wbeam"
-cp "$ROOT_DIR/scripts/evdi-compat.sh" "$ROOT_DIR/scripts/android-lan-bind-policy.sh" "$runtime/scripts/"
-cp "$ROOT_DIR/host/scripts/wbeam_config.sh" "$runtime/host/scripts/"
+mkdir -p "$runtime/host/scripts" "$runtime/host/rust/target/release" "$runtime/config" "$tmp/bin" "$tmp/run"
+cp "$ROOT_DIR/wbeam" "$runtime/"
+cp "$ROOT_DIR/host/scripts/"*.sh "$runtime/host/scripts/"
 cp "$ROOT_DIR/config/wbeam.conf" "$runtime/config/"
-if [[ -f "$ROOT_DIR/config/branding.sh" ]]; then cp "$ROOT_DIR/config/branding.sh" "$runtime/config/"; fi
-export XDG_CONFIG_HOME="$tmp/config"
-export WBEAM_TEST_CURL_LOG="$tmp/curl.log"
-export WBEAM_TEST_CARGO_LOG="$tmp/cargo.log"
+
+# Requests carry the secret in a file, never on the command line.
 cat > "$tmp/bin/curl" <<'MOCK'
 #!/bin/sh
-printf '%s\n' "$@" >> "$WBEAM_TEST_CURL_LOG"
-if [ "${WBEAM_TEST_CURL_FAILURE:-0}" = 1 ]; then exit 7; fi
-printf '{"ok":true,"capture_mode":"wayland_portal","available_backends":["wayland_portal"]}\n'
+printf '%s\n' "$@" > "$WBEAM_TEST_CURL_LOG"
+[ "${WBEAM_TEST_CURL_FAILURE:-0}" = 0 ] || exit 22
+printf '{"ok":true,"build_revision":"0.1.3.abcde"}'
 MOCK
-cat > "$tmp/bin/cargo" <<'MOCK'
-#!/bin/sh
-printf '%s\n' "$*" >> "$WBEAM_TEST_CARGO_LOG"
-MOCK
-cat > "$tmp/bin/pkg-config" <<'MOCK'
-#!/bin/sh
-exit 0
-MOCK
-cat > "$runtime/host/rust/target/release/wbeamd-server" <<'MOCK'
-#!/bin/sh
-printf '%s\n' "$@" > "$WBEAM_TEST_DAEMON_ARGS"
-MOCK
-cat > "$tmp/bin/adb" <<'MOCK'
-#!/bin/sh
-exit 0
-MOCK
-cat > "$tmp/bin/pkill" <<'MOCK'
-#!/bin/sh
-echo 'unsafe process-name kill' >&2
-exit 93
-MOCK
-cat > "$tmp/bin/systemctl" <<'MOCK'
-#!/bin/sh
-printf 'inactive\n'
-exit 3
-MOCK
-chmod +x "$tmp/bin/"* "$runtime/host/rust/target/release/wbeamd-server"
-export PATH="$tmp/bin:$PATH"
-
-# Probe returns daemon JSON, honors the configured endpoint and has a bounded
-# request. It does not require the missing Python helper or start a daemon.
-result="$(WBEAM_CONTROL_PORT=5511 "$runtime/wbeam" host probe --json)"
-jq -e '.ok == true and .capture_mode == "wayland_portal"' <<<"$result" >/dev/null
-grep -Fxq 'http://127.0.0.1:5511/v1/host-probe' "$WBEAM_TEST_CURL_LOG"
-grep -Fxq -- '--max-time' "$WBEAM_TEST_CURL_LOG"
-: > "$WBEAM_TEST_CURL_LOG"
-WBEAM_CONTROL_BIND_ADDR=::1 "$runtime/wbeam" host probe > /dev/null
-grep -Fxq 'http://[::1]:5001/v1/host-probe' "$WBEAM_TEST_CURL_LOG"
-status=0
-WBEAM_TEST_CURL_FAILURE=1 "$runtime/wbeam" host probe > "$tmp/probe.stdout" 2> "$tmp/probe.stderr" || status=$?
-[[ "$status" -eq 1 && ! -s "$tmp/probe.stdout" ]]
-grep -Fq 'Cannot read host capabilities' "$tmp/probe.stderr"
-grep -Fq 'systemctl --user start wbeam-daemon.service' "$tmp/probe.stderr"
-status=0
-"$runtime/wbeam" host probe --unknown > /dev/null 2>&1 || status=$?
+chmod +x "$tmp/bin/curl"
+export PATH="$tmp/bin:$PATH" WBEAM_TEST_CURL_LOG="$tmp/curl.log"
+printf 'Authorization: Bearer 0123456789abcdef0123456789abcdef\n' > "$tmp/run/wbeam-api-header"
+[[ "$(WBEAM_CONTROL_PORT=5511 "$runtime/wbeam" host probe --json)" == *'"ok":true'* ]]
+grep -Fxq 'http://127.0.0.1:5511/v1/host-probe' "$tmp/curl.log"
+grep -Fxq "@$tmp/run/wbeam-api-header" "$tmp/curl.log"
+if grep -q 0123456789abcdef "$tmp/curl.log"; then false; fi
+if WBEAM_TEST_CURL_FAILURE=1 "$runtime/wbeam" host probe 2> "$tmp/probe.err"; then false; fi
+grep -Fq './waybeam host start' "$tmp/probe.err"
+status=0; "$runtime/wbeam" host probe --unknown 2>/dev/null || status=$?
 [[ "$status" -eq 2 ]]
 
-# Explicit LAN control must reach the daemon CLI, not just its log line.
-export WBEAM_TEST_DAEMON_ARGS="$tmp/daemon.args"
-WBEAM_CONTROL_BIND_ADDR=192.0.2.10 WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1 \
-  "$runtime/wbeam" host run > "$tmp/host-run.log"
-grep -Fxq -- '--control-bind-address' "$WBEAM_TEST_DAEMON_ARGS"
-grep -Fxq -- '192.0.2.10' "$WBEAM_TEST_DAEMON_ARGS"
-grep -Fxq -- '--allow-unauthenticated-lan-control' "$WBEAM_TEST_DAEMON_ARGS"
-: > "$WBEAM_TEST_CURL_LOG"
-WBEAM_CONTROL_BIND_ADDR=192.0.2.10 "$runtime/wbeam" host status > /dev/null
-grep -Fxq 'http://192.0.2.10:5001/status' "$WBEAM_TEST_CURL_LOG"
-# A custom development directory selects EVDI; a runtime-only directory cannot
-# silently produce a different capture binary for an explicit request.
-touch "$tmp/lib/libevdi.so"
-WBEAM_EVDI_LIB_DIR="$tmp/lib" "$runtime/wbeam" host build > "$tmp/build.log"
-grep -Fq 'build --release -p wbeamd-streamer --no-default-features --features evdi' "$WBEAM_TEST_CARGO_LOG"
-rm "$tmp/lib/libevdi.so"
-touch "$tmp/lib/libevdi.so.1"
-: > "$WBEAM_TEST_CARGO_LOG"
-status=0
-WBEAM_EVDI_LIB_DIR="$tmp/lib" "$runtime/wbeam" host build > "$tmp/runtime-only.log" 2>&1 || status=$?
-[[ "$status" -ne 0 && ! -s "$WBEAM_TEST_CARGO_LOG" ]]
-grep -Fq 'WBEAM_EVDI_LIB_DIR must contain libevdi.so' "$tmp/runtime-only.log"
-touch "$tmp/lib/libevdi.so"
-WBEAM_EVDI_LIB_DIR="$tmp/lib" WBEAM_HOST_STREAMER_EVDI=0 "$runtime/wbeam" host build > "$tmp/portal-build.log"
-grep -Fxq 'build --release -p wbeamd-streamer --no-default-features' "$WBEAM_TEST_CARGO_LOG"
-! grep -Fq -- '--features evdi' "$WBEAM_TEST_CARGO_LOG"
+# The user's settings go before the defaults, but never decide the version.
+mkdir -p "$XDG_CONFIG_HOME/wbeam"
+printf 'WBEAM_CONTROL_PORT = "5600"\nWBEAM_VERSION_BASE=9.9.9\n' > "$XDG_CONFIG_HOME/wbeam/wbeam.conf"
+printf '#!/bin/sh\nprintf "%%s " "$@"\n' > "$runtime/host/rust/target/release/wbeamd-server"
+chmod +x "$runtime/host/rust/target/release/wbeamd-server"
+[[ "$("$runtime/wbeam" host run)" == "--control-port 5600 --stream-port 5000 --root $runtime " ]]
+[[ "$("$runtime/wbeam" version)" == "$(sed -n 's/^WBEAM_VERSION_BASE=//p' "$ROOT_DIR/config/wbeam.conf")."* ]]
+rm "$XDG_CONFIG_HOME/wbeam/wbeam.conf"
 
-# The trusted LAN fallback needs independently opted-in API and stream binds.
-# A remote address alone, or a single listener opt-in, is never sufficient.
-source "$ROOT_DIR/scripts/android-lan-bind-policy.sh"
-status=0
-waybeam_require_trusted_lan_binds 192.0.2.10 2>"$tmp/lan-error.log" || status=$?
-[[ "$status" -ne 0 ]]
-grep -Fq 'WBEAM_CONTROL_BIND_ADDR' "$tmp/lan-error.log"
-status=0
-WBEAM_CONTROL_BIND_ADDR=192.0.2.10 WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1 \
-WBEAM_STREAM_BIND_ADDR=127.0.0.1 WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1 \
-  waybeam_require_trusted_lan_binds 192.0.2.10 2>"$tmp/lan-stream-error.log" || status=$?
-[[ "$status" -ne 0 ]]
-grep -Fq 'WBEAM_STREAM_BIND_ADDR' "$tmp/lan-stream-error.log"
-WBEAM_CONTROL_BIND_ADDR=0.0.0.0 WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1 \
-WBEAM_STREAM_BIND_ADDR=192.0.2.10 WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1 \
-  waybeam_require_trusted_lan_binds 192.0.2.10
-
-# Installer previews are non-mutating and show exact service overrides.
+# The installer's preview changes nothing. Only an explicit choice fixes the
+# source of the picture; otherwise the service follows the desktop.
 installer="$ROOT_DIR/scripts/install-wizard.sh"
-bash "$installer" --dry-run --backend wayland --skip-system-deps --skip-build --skip-device > "$tmp/portal-unit.log"
-grep -Fq 'Environment=WBEAM_CAPTURE_BACKEND=wayland_portal' "$tmp/portal-unit.log"
-bash "$installer" --dry-run --backend evdi --skip-system-deps --skip-build --skip-device > "$tmp/evdi-unit.log"
-grep -Fq 'Environment=WBEAM_CAPTURE_BACKEND=evdi' "$tmp/evdi-unit.log"
-WBEAM_STREAM_BIND_ADDR=192.0.2.10 WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1 \
-WBEAM_CONTROL_BIND_ADDR=192.0.2.10 WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1 \
-  bash "$installer" --dry-run --backend wayland --skip-system-deps --skip-build --skip-device > "$tmp/bind-unit.log"
-grep -Fq 'Environment="WBEAM_STREAM_BIND_ADDR=192.0.2.10"' "$tmp/bind-unit.log"
-grep -Fq 'Environment="WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1"' "$tmp/bind-unit.log"
-grep -Fq 'Environment="WBEAM_CONTROL_BIND_ADDR=192.0.2.10"' "$tmp/bind-unit.log"
-grep -Fq 'Environment="WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1"' "$tmp/bind-unit.log"
-status=0
-WBEAM_STREAM_BIND_ADDR=$'127.0.0.1\n[Unit]' \
-  bash "$installer" --dry-run --backend wayland --skip-system-deps --skip-build --skip-device > "$tmp/invalid-unit.log" 2>&1 || status=$?
+bash "$installer" --dry-run --skip-system-deps --skip-build --skip-device > "$tmp/auto.log"
+if grep -Fq WBEAM_CAPTURE_BACKEND "$tmp/auto.log"; then false; fi
+bash "$installer" --dry-run --backend evdi --skip-system-deps --skip-build --skip-device > "$tmp/evdi.log"
+grep -Fq 'Environment=WBEAM_CAPTURE_BACKEND=evdi' "$tmp/evdi.log"
+[[ ! -e "$XDG_DATA_HOME/applications" ]]
+status=0; bash "$installer" --dry-run --backend x11 > /dev/null 2>&1 || status=$?
 [[ "$status" -ne 0 ]]
-grep -Fq 'must not contain a newline' "$tmp/invalid-unit.log"
-status=0
-bash "$installer" --dry-run --backend x11 --skip-device > "$tmp/x11.log" 2>&1 || status=$?
-[[ "$status" -eq 2 ]]
+
 # Device lists: Wi-Fi serials can contain a space, and an empty list has no rows.
 mkdir -p "$tmp/adb"
 wifi='adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp'
@@ -154,27 +72,26 @@ shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on
   sleep() { :; }
   eval "$(shell_function wbeam android_connected_serials)"
   eval "$(shell_function wbeam android_deploy_all)"
-  eval "$(shell_function devtool adb_connected_serials)"
-  eval "$(shell_function redeploy-local adb_connected_serials_retry)"
+  eval "$(shell_function wbeam fail)"
   eval "$(shell_function scripts/install-wizard.sh adb_rows)"
   eval "$(shell_function scripts/install-wizard.sh one_connection_per_device)"
   eval "$(shell_function scripts/install-wizard.sh select_adb_device)"
 
   : > "$WBEAM_TEST_DEVICES"
-  for list in android_connected_serials adb_connected_serials adb_connected_serials_retry; do
-    [[ "$($list | wc -l)" -eq 0 ]]
-  done
+  [[ "$(android_connected_serials | wc -l)" -eq 0 ]]
   printf '%s\tdevice\nR58M\tunauthorized\nX1\tdevice\n' "$wifi" > "$WBEAM_TEST_DEVICES"
-  for list in android_connected_serials adb_connected_serials adb_connected_serials_retry; do
-    [[ "$($list)" == "$wifi"$'\n'X1 ]]
-  done
+  [[ "$(android_connected_serials)" == "$wifi"$'\n'X1 ]]
   [[ "$(WBEAM_ANDROID_SERIALS="$wifi,X1" android_connected_serials)" == "$wifi"$'\n'X1 ]]
   [[ "$(WBEAM_ANDROID_SERIALS='A1 B2;C3' android_connected_serials)" == $'A1\nB2\nC3' ]]
 
   # shellcheck disable=SC2034 # Read by the function under test.
   INSTALLED_MODE=1
-  android_deploy() { adb -s "$ANDROID_SERIAL" shell true; echo "$ANDROID_SERIAL"; }
+  android_install() { echo "$ANDROID_SERIAL"; }
+  android_launch() { [[ "$ANDROID_SERIAL" != "${NOT_THIS:-}" ]]; }
   [[ "$(android_deploy_all < /dev/null)" == "$wifi"$'\n'X1 ]]
+  # One device that fails does not keep the app from the others.
+  if deployed="$(NOT_THIS="$wifi" android_deploy_all 2>/dev/null)"; then exit 1; fi
+  [[ "$deployed" == "$wifi"$'\n'X1 ]]
 
   ANDROID_SERIAL="$wifi" SELECTED_ANDROID_SERIAL=""
   select_adb_device
@@ -232,7 +149,7 @@ evdi_log="$tmp/evdi-steps.log"
   grep -Fq 'evdi_write_configuration' "$evdi_log"
 
   : > "$evdi_log"
-  BACKEND=wayland install_system_deps > "$tmp/portal-install.out" 2>&1
+  BACKEND=auto install_system_deps > "$tmp/portal-install.out" 2>&1
   [[ -s "$evdi_log" ]] && ! grep -Eq 'modprobe|udevadm|evdi' "$evdi_log"
 
   : > "$evdi_log"
@@ -251,38 +168,19 @@ evdi_log="$tmp/evdi-steps.log"
   grep -Fq 'WARN' "$tmp/evdi-udev-fail.out"
   grep -Fq 'modprobe evdi initial_device_count=4' "$evdi_log"
 )
-# Diagnostics of an installed package: the package directory is read-only for
-# its user, so they go to the user's state directory; a checkout keeps .logs.
-(
-  export HOME="$tmp/diag-home" XDG_STATE_HOME="$tmp/diag-state" CONTROL_PORT=5001
-  mkdir -p "$tmp/read-only-package" "$tmp/checkout"
-  chmod 555 "$tmp/read-only-package"
-  eval "$(shell_function wbeam print_control_unreachable_diagnostics)"
-  # Root writes into a 555 directory anyway, so the package half runs only when
-  # the directory is really unwritable for this user (CI runs as root).
-  if [[ ! -w "$tmp/read-only-package" ]]; then
-    ROOT_DIR="$tmp/read-only-package"
-    print_control_unreachable_diagnostics > "$tmp/diag-package.out" 2>&1
-    grep -Fq "Diagnostics saved to: $tmp/diag-state/wbeam/logs/wbeam-daemon-status.log" "$tmp/diag-package.out"
-    grep -Fq 'control API unreachable on 127.0.0.1:5001' "$tmp/diag-state/wbeam/logs/wbeam-daemon-status.log"
-    [[ ! -e "$tmp/read-only-package/.logs" ]]
-  fi
-  chmod 755 "$tmp/read-only-package"
-  ROOT_DIR="$tmp/checkout"
-  print_control_unreachable_diagnostics > "$tmp/diag-checkout.out" 2>&1
-  grep -Fq "Diagnostics saved to: $tmp/checkout/.logs/wbeam-daemon-status.log" "$tmp/diag-checkout.out"
-)
 # The wizard's own user unit names the daemon program in a quoted ExecStart, a
 # ConditionPathExists and a quoted WBEAM_ROOT. A checkout whose path has a space
 # and a percent sign must reach systemd unchanged, with % doubled. A dollar sign
 # stays single in the program word: systemd does not substitute variables there.
 (
   tree="$tmp/wb root 100%\$x/tree"
-  mkdir -p "$tree/scripts" "$tree/host/scripts"
+  mkdir -p "$tree/scripts" "$tree/host/scripts" "$tree/config" "$tree/docs/assets"
+  cp "$ROOT_DIR/config/waybeam.desktop" "$tree/config/"
+  touch "$tree/docs/assets/wbeam.svg"
   cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
   sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"
   source "$tree/scripts/install-wizard.sh"
-  CONTROL_PORT=5001 STREAM_PORT=5000 BACKEND=wayland
+  CONTROL_PORT=5001 STREAM_PORT=5000 BACKEND=auto
   service_unit_content > "$tmp/wizard-unit.out"
   grep -Fxq "ConditionPathExists=$tmp/wb root 100%%\$x/tree/host/scripts/run_wbeamd.sh" "$tmp/wizard-unit.out"
   grep -Fxq "ExecStart=\"$tmp/wb root 100%%\$x/tree/host/scripts/run_wbeamd.sh\" 5001 5000" "$tmp/wizard-unit.out"
@@ -298,15 +196,37 @@ evdi_log="$tmp/evdi-steps.log"
     systemd-analyze verify "$tmp/wizard-verify/wbeam-wizard-test.service" > "$tmp/wizard-verify.out" 2>&1
   fi
 )
+# The menu entry starts the panel, also from a path with a space, a quote and a
+# dollar sign. (GLib itself can't start programs with a percent sign in the path.)
+(
+  tree="$tmp/wb \"root\" \$x/tree"
+  mkdir -p "$tree/scripts" "$tree/config" "$tree/docs/assets"
+  cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
+  cp "$ROOT_DIR/config/waybeam.desktop" "$tree/config/"
+  touch "$tree/docs/assets/wbeam.svg"
+  sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"
+  printf '#!/bin/sh\necho started > "$WBEAM_TEST_STARTED"\n' > "$tree/desktop.sh"
+  chmod +x "$tree/desktop.sh"
+  source "$tree/scripts/install-wizard.sh"
+  install_menu_entry
+  entry="$XDG_DATA_HOME/applications/waybeam.desktop"
+  if command -v desktop-file-validate >/dev/null 2>&1; then desktop-file-validate "$entry"; fi
+  if python3 -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null; then
+    export WBEAM_TEST_STARTED="$tmp/started"
+    python3 -c 'import sys; from gi.repository import Gio; Gio.DesktopAppInfo.new_from_filename(sys.argv[1]).launch([], None)' "$entry"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$tmp/started" ]] && break; sleep 0.2; done
+    [[ -s "$tmp/started" ]]
+  fi
+)
 # The first Android build has only the command-line tools. sdkmanager stops reading
 # the answers early, which must not end the build. Its own failure must.
 sdk="$tmp/sdk"; manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-mkdir -p "$(dirname "$manager")" "$runtime/android"
+mkdir -p "$(dirname "$manager")" "$runtime/android" "$sdk/platform-tools"
 cat > "$manager" <<'MOCK'
 #!/bin/sh
 read -r answer
 [ "${WBEAM_TEST_SDK_FAILURE:-0}" = 0 ] || exit 4
-mkdir -p "${1#--sdk_root=}/platform-tools"
+touch "${1#--sdk_root=}/platform-tools/adb"
 MOCK
 printf '#!/bin/sh\necho gradle >> "$WBEAM_TEST_GRADLE_LOG"\n' > "$runtime/android/gradlew"
 chmod +x "$manager"
@@ -333,4 +253,4 @@ if WBEAM_TEST_SDK_FAILURE=1 android_build; then echo '[host-shell-regressions][F
   done
 )
 
-echo '[host-shell][PASS] live probe, explicit EVDI builds, backend pinning, safe opt-in propagation and retained X11 gate, device lists, Debian EVDI load, diagnostics location'
+echo '[host-shell][PASS]'

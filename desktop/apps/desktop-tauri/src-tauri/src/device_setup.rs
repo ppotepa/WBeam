@@ -36,22 +36,22 @@ fn last_line(text: &str) -> &str {
 }
 
 fn explain_install_failure(output: &str) -> String {
-    let hint = if output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+    let code = if output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
         || output.contains("INCONSISTENT_CERTIFICATES")
     {
-        "The device has a WayBeam app with a different signature. Uninstall it on the device, then install again."
+        "@install-signature"
     } else if output.contains("INSTALL_FAILED_USER_RESTRICTED") {
-        "The device blocked the installation. In Developer options, allow Install via USB, then try again."
+        "@install-blocked"
     } else if output.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
-        "There is not enough free space on the device."
+        "@install-space"
     } else if output.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
-        "The device has a newer version of the app. Update WayBeam on this computer, or uninstall the app on the device."
+        "@install-newer"
     } else if output.contains("INSTALL_FAILED_OLDER_SDK") {
-        "This Android version is too old for the app."
+        "@install-old-android"
     } else {
-        return format!("The app could not be installed: {}", last_line(output));
+        return format!("@install-failed|{}", last_line(output));
     };
-    hint.to_string()
+    code.to_string()
 }
 
 #[tauri::command]
@@ -67,9 +67,7 @@ pub(crate) async fn device_install_app(serial: String) -> Result<String, String>
 
 fn install_app_blocking(serial: &str) -> Result<String, String> {
     let root = crate::repo_root();
-    let package = find_app_package(&root).ok_or_else(|| {
-        "There is no app package on this computer. In a source checkout, run ./waybeam android build first.".to_string()
-    })?;
+    let package = find_app_package(&root).ok_or_else(|| "@no-package".to_string())?;
     crate::ui_service_log("device_install_app", "begin", &format!("serial={serial}"));
     let output = command_output_timeout(
         Command::new("adb").args(["-s", serial, "install", "-r"]).arg(&package),
@@ -90,9 +88,9 @@ fn install_app_blocking(serial: &str) -> Result<String, String> {
     let installed = adb_apk_version(serial);
     match host_build_revision_from_health() {
         // Without this the panel would offer the same update again and again.
-        Some(expected) if !installed.is_empty() && installed != expected => Err(format!(
-            "The app was installed, but it is version {installed} and the service needs {expected}. In a source checkout, run ./waybeam android build, then update again."
-        )),
+        Some(expected) if !installed.is_empty() && installed != expected => {
+            Err(format!("@install-mismatch|{installed}, {expected}"))
+        }
         _ => Ok(installed),
     }
 }
@@ -109,7 +107,7 @@ fn combined_output(output: &std::process::Output) -> String {
 /// start with a dash or carry anything but a host name or IPv4 address.
 fn validated_address(raw: &str) -> Result<String, String> {
     let value = raw.trim();
-    let invalid = || "Enter the address as shown on the device, for example 192.168.1.20:41234.".to_string();
+    let invalid = || "@bad-address".to_string();
     let (host, port) = value.rsplit_once(':').ok_or_else(invalid)?;
     let edge_ok = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     let host_ok = host.len() <= 253
@@ -131,7 +129,7 @@ fn validated_pairing_code(raw: &str) -> Result<String, String> {
     if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
         Ok(code.to_string())
     } else {
-        Err("The pairing code has six digits.".to_string())
+        Err("@bad-code".to_string())
     }
 }
 
@@ -148,29 +146,29 @@ fn pair_result(text: &str) -> Result<(), String> {
         return Ok(());
     }
     if lower.contains("unknown command") {
-        return Err("The adb on this computer is too old to pair over Wi-Fi. Install Android platform-tools 30 or newer.".to_string());
+        return Err("@adb-too-old".to_string());
     }
     if lower.contains("wrong password") || lower.contains("pairing code") {
-        return Err("The device refused the code. Codes expire when you leave that screen, so open it again and use the new one.".to_string());
+        return Err("@pair-refused".to_string());
     }
     if no_answer(&lower) {
-        return Err("The device did not answer. Check the address, and use the port shown next to the pairing code.".to_string());
+        return Err("@pair-silent".to_string());
     }
-    Err(format!("Pairing did not work: {}", last_line(text)))
+    Err(format!("@pair-failed|{}", last_line(text)))
 }
 
 fn connect_result(text: &str) -> Result<(), String> {
     let lower = text.to_ascii_lowercase();
     if lower.contains("failed to authenticate") || lower.contains("unauthorized") {
-        return Err("The device does not trust this computer yet. Pair it first.".to_string());
+        return Err("@connect-untrusted".to_string());
     }
     if no_answer(&lower) {
-        return Err("The device did not answer. Check that Wireless debugging is on and use the port from its main screen.".to_string());
+        return Err("@connect-silent".to_string());
     }
     if lower.contains("connected to") {
         return Ok(());
     }
-    Err(format!("The connection did not work: {}", last_line(text)))
+    Err(format!("@connect-failed|{}", last_line(text)))
 }
 
 fn log_result(action: &str, result: &Result<(), String>) {
@@ -214,6 +212,144 @@ pub(crate) async fn adb_connect_device(address: String) -> Result<String, String
     .map_err(|e| format!("Connection worker failed: {e}"))?
 }
 
+/// What adb finds on the local network.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(crate) struct WirelessService {
+    name: String,
+    /// "connect", "pairing" or "legacy" (the older, unencrypted `adb tcpip`).
+    kind: &'static str,
+    address: String,
+}
+
+// Lines of name, service type and address. A second device of the same name
+// gets " (2)", so the name may hold a space.
+fn parse_services(text: &str) -> Vec<WirelessService> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts: Vec<&str> = line.split_whitespace().collect();
+            let address = validated_address(parts.pop()?).ok()?;
+            let kind = match parts.pop()?.trim_end_matches('.') {
+                "_adb-tls-connect._tcp" => "connect",
+                "_adb-tls-pairing._tcp" => "pairing",
+                "_adb._tcp" => "legacy",
+                _ => return None,
+            };
+            let name = parts.join(" ");
+            (!name.is_empty()).then_some(WirelessService { name, kind, address })
+        })
+        .collect()
+}
+
+fn services_result(success: bool, text: &str) -> Result<Vec<WirelessService>, String> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("unknown command") || lower.contains("mdns daemon unavailable") {
+        return Err("@adb-too-old".to_string());
+    }
+    if !success {
+        return Err(format!("@adb|{}", last_line(text)));
+    }
+    Ok(parse_services(text))
+}
+
+#[tauri::command]
+pub(crate) async fn adb_mdns_services() -> Result<Vec<WirelessService>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let output = command_output_timeout(
+            Command::new("adb").args(["mdns", "services"]),
+            CONNECT_TIMEOUT,
+            "adb mdns",
+        )?;
+        services_result(output.status.success(), &combined_output(&output))
+    })
+    .await
+    .map_err(|e| format!("Search worker failed: {e}"))?
+}
+
+/// What the device scans with "Pair device with QR code": it then offers a
+/// pairing service of this name, which takes this password.
+#[derive(serde::Serialize)]
+pub(crate) struct PairingQr {
+    name: String,
+    password: String,
+    size: i32,
+    /// The dark squares, as the path of an SVG picture.
+    path: String,
+}
+
+fn random_word(length: usize) -> std::io::Result<String> {
+    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut bytes = vec![0u8; length];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes.iter().map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()])).collect())
+}
+
+fn qr_text(name: &str, password: &str) -> String {
+    format!("WIFI:T:ADB;S:{name};P:{password};;")
+}
+
+#[tauri::command]
+pub(crate) fn pairing_qr() -> Result<PairingQr, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("@pair-failed|{e}");
+    let name = format!("waybeam-{}", random_word(6).map_err(|e| failed(&e))?);
+    let password = random_word(12).map_err(|e| failed(&e))?;
+    let code = qrcodegen::QrCode::encode_text(&qr_text(&name, &password), qrcodegen::QrCodeEcc::Medium)
+        .map_err(|e| failed(&e))?;
+    let size = code.size();
+    let path = (0..size)
+        .flat_map(|y| (0..size).map(move |x| (x, y)))
+        .filter(|(x, y)| code.get_module(*x, *y))
+        .map(|(x, y)| format!("M{x} {y}h1v1h-1z"))
+        .collect();
+    Ok(PairingQr { name, password, size, path })
+}
+
+/// Pairs with the password of the QR code. It goes through adb's input,
+/// because every user of this computer can read the arguments of a process.
+#[tauri::command]
+pub(crate) async fn adb_pair_qr(address: String, password: String) -> Result<(), String> {
+    let address = validated_address(&address)?;
+    if !(8..=32).contains(&password.len()) || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("@bad-code".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let failed = |e: std::io::Error| format!("@pair-failed|{e}");
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
+        std::io::Write::write_all(&mut ours, format!("{password}\n").as_bytes()).map_err(failed)?;
+        drop(ours);
+        let mut command = Command::new("adb");
+        command.args(["pair", &address]).stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+        let output = command_output_timeout(&mut command, PAIR_TIMEOUT, "adb pair")?;
+        invalidate_devices_cache();
+        let result = pair_result(&combined_output(&output).replace(&password, "***"));
+        log_result("adb_pair_qr", &result);
+        result
+    })
+    .await
+    .map_err(|e| format!("Pairing worker failed: {e}"))?
+}
+
+// A network device's serial is its address or its mDNS name.
+fn validated_wireless_serial(serial: &str) -> Result<&str, String> {
+    let by_name = !serial.starts_with('-') && (serial.ends_with("._adb-tls-connect._tcp") || serial.ends_with("._adb._tcp"));
+    if by_name || validated_address(serial).is_ok() {
+        Ok(serial)
+    } else {
+        Err("@bad-address".to_string())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn adb_disconnect_device(serial: String) -> Result<(), String> {
+    validated_wireless_serial(&serial)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        command_output_timeout(Command::new("adb").args(["disconnect", &serial]), CONNECT_TIMEOUT, "adb disconnect")?;
+        invalidate_devices_cache();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Connection worker failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,20 +378,52 @@ mod tests {
     fn adb_text_decides_the_result() {
         assert!(pair_result("Successfully paired to 192.168.1.20:37123 [guid=adb-X]").is_ok());
         assert!(pair_result("Failed: Wrong password or connection was dropped.").is_err());
-        assert!(pair_result("adb: unknown command pair").unwrap_err().contains("too old"));
+        assert_eq!(pair_result("adb: unknown command pair").unwrap_err(), "@adb-too-old");
         assert!(connect_result("connected to 192.168.1.20:41234").is_ok());
         assert!(connect_result("already connected to 192.168.1.20:41234").is_ok());
         assert!(connect_result("failed to connect to '192.168.1.20:41234': Connection refused").is_err());
-        assert!(connect_result("failed to authenticate to 192.168.1.20:41234").unwrap_err().contains("Pair it first"));
+        assert_eq!(connect_result("failed to authenticate to 192.168.1.20:41234").unwrap_err(), "@connect-untrusted");
         assert!(connect_result("").is_err());
+    }
+
+    #[test]
+    fn devices_on_the_network_are_read_from_what_adb_lists() {
+        let text = "List of discovered mdns services\nadb-TESTPAD1-a\t_adb-tls-connect._tcp\t192.0.2.20:37123\nadb-TESTPAD1-a (2)\t_adb-tls-pairing._tcp.\t192.0.2.20:41234\nold\t_adb._tcp\t192.0.2.21:5555\nprinter\t_ipp._tcp\t192.0.2.30:631\n";
+        let found: Vec<_> = services_result(true, text).unwrap().into_iter().map(|s| (s.name, s.kind)).collect();
+        assert_eq!(
+            found,
+            [("adb-TESTPAD1-a".to_string(), "connect"), ("adb-TESTPAD1-a (2)".to_string(), "pairing"), ("old".to_string(), "legacy")]
+        );
+        assert_eq!(services_result(false, "adb: unknown command mdns").unwrap_err(), "@adb-too-old");
+        assert_eq!(services_result(true, "ERROR: mdns daemon unavailable").unwrap_err(), "@adb-too-old");
+    }
+
+    #[test]
+    fn the_qr_code_carries_a_new_name_and_password_every_time() {
+        let (first, second) = (pairing_qr().unwrap(), pairing_qr().unwrap());
+        assert!(first.name.starts_with("waybeam-") && first.name != second.name);
+        assert!(first.password.len() >= 10 && first.password != second.password);
+        assert_eq!(qr_text("waybeam-a1", "secret99"), "WIFI:T:ADB;S:waybeam-a1;P:secret99;;");
+        // A QR picture has 21 squares or more on each side, and some are dark.
+        assert!(first.size >= 21 && first.path.starts_with("M0 0h1v1h-1z"));
+    }
+
+    #[test]
+    fn only_network_devices_are_disconnected() {
+        for good in ["192.0.2.20:5555", "adb-TESTPAD1 (2)._adb-tls-connect._tcp"] {
+            assert!(validated_wireless_serial(good).is_ok(), "{good}");
+        }
+        for bad in ["TESTPAD1", "-a._adb._tcp", ""] {
+            assert!(validated_wireless_serial(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
     fn install_failures_say_what_to_do() {
         let text = "Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]";
-        assert!(explain_install_failure(text).contains("Uninstall it on the device"));
-        assert!(explain_install_failure("Failure [INSTALL_FAILED_USER_RESTRICTED]").contains("Install via USB"));
-        assert!(explain_install_failure("adb: device offline\n").contains("adb: device offline"));
+        assert_eq!(explain_install_failure(text), "@install-signature");
+        assert_eq!(explain_install_failure("Failure [INSTALL_FAILED_USER_RESTRICTED]"), "@install-blocked");
+        assert_eq!(explain_install_failure("adb: device offline\n"), "@install-failed|adb: device offline");
     }
 
     #[test]

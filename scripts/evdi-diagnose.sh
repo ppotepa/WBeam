@@ -19,26 +19,11 @@ diagnostic_pass() { printf '[PASS] %s\n' "$*"; }
 diagnostic_warn() { WARNINGS=$((WARNINGS + 1)); printf '[WARN] %s\n' "$*"; }
 diagnostic_fail() { ERRORS=$((ERRORS + 1)); printf '[FAIL] %s\n' "$*"; }
 
-evdi_diagnostic_hint() {
-  [[ "$FIX_RECOMMENDATIONS" -eq 1 ]] || return 0
-  case "$1" in
-    libevdi-elf-inspector-missing)
-      echo '  Install binutils (readelf or objdump) to verify the actual library ABI.' ;;
-    libevdi-abi-mismatch:*|libevdi-runtime-library:*)
-      echo '  Install the libevdi package matching this streamer. Do not redirect .so.0 to .so.1 or vice versa.' ;;
-    streamer-binary-missing|streamer-without-evdi)
-      echo '  Build the EVDI streamer with ./waybeam host build, or install the matching distribution package.' ;;
-    streamer-linker-check-unavailable)
-      echo '  Install the libc runtime diagnostic tools providing ldd.' ;;
-    *) echo '  Inspect the selected streamer and its dynamic dependencies; run ldd on that binary.' ;;
-  esac
-}
-
 evdi_diagnose_main() {
   local VERBOSE=0 FIX_RECOMMENDATIONS=0 ERRORS=0 WARNINGS=0
   local distro=unknown kernel user module_loaded=0 module_present=0
-  local log_path reason linkable card accessible=0 key_status config_path
-  local -a cards=() runtime_issues=()
+  local log_path reason library card accessible=0 key_status config_path
+  local -a cards=()
   while (($#)); do
     case "$1" in
       --verbose|-v) VERBOSE=1; shift ;;
@@ -102,20 +87,18 @@ evdi_diagnose_main() {
   fi
 
   echo
-  echo '2. Selected streamer and userspace ABI'
-  printf '[INFO] Streamer: %s\n' "$(evdi_selected_streamer "$ROOT_DIR")"
-  mapfile -t runtime_issues < <(evdi_streamer_runtime_issues "$ROOT_DIR")
-  if [[ "${#runtime_issues[@]}" -eq 0 ]]; then
-    diagnostic_pass 'Selected streamer resolves its required libevdi SONAME and matching ELF metadata'
+  echo '2. Library'
+  if library="$(evdi_find_runtime_library)"; then
+    diagnostic_pass "libevdi: $library"
   else
-    for reason in "${runtime_issues[@]}"; do
-      diagnostic_fail "$reason"
-      evdi_diagnostic_hint "$reason"
-    done
+    diagnostic_fail 'libevdi is missing'
+    if [[ "$FIX_RECOMMENDATIONS" -eq 1 ]]; then
+      echo '  Install libevdi1 (Debian 12: libevdi0), on Fedora the DisplayLink package.'
+    fi
   fi
 
   echo
-  echo '3. Source-build diagnostics (not installed-runtime requirements)'
+  echo '3. Building the module'
   if [[ -e "/lib/modules/$kernel/build/Makefile" ]]; then
     diagnostic_pass "Matching kernel headers: /lib/modules/$kernel/build"
   else
@@ -123,12 +106,6 @@ evdi_diagnose_main() {
     if [[ "$FIX_RECOMMENDATIONS" -eq 1 ]]; then
       echo '  Install headers/devel for the running kernel, or boot the kernel matching your installed headers.'
     fi
-  fi
-  linkable="$(evdi_find_linkable_library || true)"
-  if [[ -n "$linkable" ]]; then
-    diagnostic_pass "Source-linker library: $linkable"
-  else
-    diagnostic_warn 'Unversioned libevdi.so is absent; source builds need its development package or WBEAM_EVDI_LIB_DIR'
   fi
   # A historical compiler failure must not invalidate an already-loaded module.
   if [[ "$module_loaded" -eq 0 && "$module_present" -eq 0 ]]; then

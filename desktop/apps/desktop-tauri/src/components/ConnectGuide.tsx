@@ -3,13 +3,14 @@ import Cable from "lucide-solid/icons/cable";
 import Wifi from "lucide-solid/icons/wifi";
 import type { UnreadyDevice } from "../types";
 import { unreadyDeviceHint } from "../managers/deviceView";
+import { t } from "../i18n";
 
 export function UnreadyDevices(props: { readonly devices: readonly UnreadyDevice[] }) {
   return (
     <For each={props.devices}>
       {(device) => (
         <div class="notice warn" role="status">
-          <strong>A device is connected but not ready</strong>
+          <strong>{t("guide.unready")}</strong>
           <p>{unreadyDeviceHint(device.state)}</p>
           <p class="serial">{device.serial}</p>
         </div>
@@ -22,26 +23,26 @@ export function UnreadyDevices(props: { readonly devices: readonly UnreadyDevice
 export function ConnectGuide(props: { readonly onWireless: () => void; readonly waiting: boolean }) {
   return (
     <section class="guide" aria-labelledby="guide-title">
-      <h2 id="guide-title">Connect an Android device</h2>
+      <h2 id="guide-title">{t("guide.title")}</h2>
       <Show when={props.waiting}>
-        <p class="hint">It appears here by itself, usually within a few seconds.</p>
+        <p class="hint">{t("guide.appears")}</p>
       </Show>
       <details class="guide-method" open name="connect-method">
-        <summary><Cable size={18} /> With a USB cable</summary>
+        <summary data-show={t("guide.show")} data-hide={t("guide.hide")}><Cable size={18} /> {t("guide.usb")}</summary>
         <ol>
-          <li>On the device, open Settings, then About. Tap Build number seven times to unlock Developer options.</li>
-          <li>In Developer options, turn on USB debugging.</li>
-          <li>Plug the device into this computer and tap Allow on its screen.</li>
+          <li>{t("guide.usb1")}</li>
+          <li>{t("guide.usb2")}</li>
+          <li>{t("guide.usb3")}</li>
         </ol>
       </details>
       <details class="guide-method" name="connect-method">
-        <summary><Wifi size={18} /> Over Wi-Fi</summary>
+        <summary data-show={t("guide.show")} data-hide={t("guide.hide")}><Wifi size={18} /> {t("guide.wifi")}</summary>
         <ol>
-          <li>Connect the device and this computer to the same network. The device needs Android 11 or newer.</li>
-          <li>Unlock Developer options: Settings, About, tap Build number seven times.</li>
-          <li>In Developer options, open Wireless debugging and turn it on.</li>
+          <li>{t("guide.wifi1")}</li>
+          <li>{t("guide.wifi2")}</li>
+          <li>{t("guide.wifi3")}</li>
         </ol>
-        <button class="btn" onClick={() => props.onWireless()}>Enter the Wi-Fi address</button>
+        <button class="btn" onClick={() => props.onWireless()}>{t("guide.wifiButton")}</button>
       </details>
     </section>
   );

@@ -1,6 +1,5 @@
 package com.wbeam.stream;
 
-import android.media.MediaCodec;
 import android.util.Log;
 import android.view.Surface;
 
@@ -8,7 +7,7 @@ import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
-import com.wbeam.input.TouchSender;
+import com.wbeam.input.MessageSender;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,11 +18,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Connects to the host's WBTP/1 TCP stream on port 5000, decodes H.264 via
+ * Connects to the host's WBTP stream on port 5000, decodes H.264 or H.265 via
  * MediaCodec, and renders to a Surface. Automatically reconnects on disconnection.
- *
- * Protocol: 22-byte WBTP/1 frame header (big-endian) followed by H.264 access unit.
- * Header layout: magic(4) ver(1) flags(1) seq(4) capture_ts_us(8) payload_len(4)
+ * See {@link WbtpProtocol}.
  */
 public final class H264TcpPlayer {
 
@@ -39,32 +36,19 @@ public final class H264TcpPlayer {
     /** Final state: the info text is the codec name and no further status follows. */
     public  static final String STATE_UNSUPPORTED_CODEC = "unsupported-codec";
 
-    // ── WBTP/1 framing constants ──────────────────────────────────────────────
-    private static final int  FRAME_MAGIC             = 0x57425450; // "WBTP"
-    private static final int  FRAME_FLAG_KEYFRAME     = 0x02;
-    private static final int  FRAME_HEADER_SIZE       = 22;
     // 2 MB: headroom for bursty IDR frames at 25 Mbps+ over USB tether
     private static final int  SOCKET_RECV_BUFFER_SIZE = 2 * 1024 * 1024;
     private static final int  FRAME_PAYLOAD_INITIAL_CAP = 8 * 1024 * 1024;
-    private static final int  FRAME_PAYLOAD_HARD_CAP  = 32 * 1024 * 1024;
-    private static final int  FRAME_RESYNC_SCAN_LIMIT = 64 * 1024;
-    private static final int  PNG_BUFFER_MIN_FRAMES   = 2;
-    private static final int  PNG_BUFFER_MAX_FRAMES   = 12;
-    private static final int  HELLO_MAGIC             = 0x57425331; // "WBS1"
-    private static final int  HELLO_HEADER_SIZE       = 16;
-    private static final byte HELLO_VERSION           = 0x02;
-    /** HELLO byte[5] codec flag set by host when stream is HEVC/H.265. */
-    private static final byte HELLO_CODEC_HEVC        = 0x01;
-    /** HELLO byte[5] codec flag set by host when stream payload is PNG frames. */
-    private static final byte HELLO_CODEC_PNG         = 0x02;
-    private static final byte HELLO_TOUCH             = 0x04;
+    /** Used only when the HELLO names no size or rate. */
+    private static final int  DEFAULT_WIDTH           = 1920;
+    private static final int  DEFAULT_HEIGHT          = 1080;
+    private static final int  DEFAULT_FPS             = 60;
+    /** HELLO flags. */
+    private static final int  HELLO_CODEC_HEVC        = 0x01;
+    private static final int  HELLO_INPUT             = 0x04;
+    private static final int  HELLO_AUTH              = 0x08;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
-    private static final int  HELLO_MODE_QUALITY      = 0x30;
-
-    // ── Decode pipeline limits ────────────────────────────────────────────────
-    private static final int  DECODE_QUEUE_MAX_FRAMES = 2;
-    private static final int  RENDER_QUEUE_MAX_FRAMES = 2;
 
     // ── Black-screen watchdog, see NoPresentWatchdog ──────────────────────────
     private static final long NO_PRESENT_FLUSH_MS      = 1_500L;
@@ -76,19 +60,21 @@ public final class H264TcpPlayer {
     private final int            port = HostApiClient.getSessionIdentity().streamSocketPort(isLoopback(HOST));
     private final Surface        surface;
     private final StatusListener statusListener;
-    private final int            decodeWidth;
-    private final int            decodeHeight;
-    private final long           frameUs;
-    private final int            frameBufferBudgetFrames;
 
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
     private volatile boolean unsupportedCodec;
+    /** Set after the decoder failed, in case the low latency request was the reason. */
+    private boolean plainDecoder;
     private final DecoderFailures decoderFailures = new DecoderFailures();
     private volatile long    lastPresentAtMs;
     private Thread           thread;
     private volatile Socket  socket;
-    private volatile TouchSender touchSender;
+    private volatile MessageSender sender;
+    private volatile boolean touchAllowed;
+    /** The size of the picture area, guarded by this. */
+    private int              viewWidth;
+    private int              viewHeight;
     private static final Set<Long> SIGNED_SESSIONS = Collections.synchronizedSet(new HashSet<Long>());
     private long reconnects    = 0L;
     private long droppedTotal  = 0L;
@@ -100,23 +86,9 @@ public final class H264TcpPlayer {
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
-    public H264TcpPlayer(
-            Surface surface,
-            StatusListener statusListener,
-            int decodeWidth,
-            int decodeHeight,
-            long frameUs
-    ) {
+    public H264TcpPlayer(Surface surface, StatusListener statusListener) {
         this.surface        = surface;
         this.statusListener = statusListener;
-        this.decodeWidth    = decodeWidth;
-        this.decodeHeight   = decodeHeight;
-        this.frameUs        = frameUs;
-        this.frameBufferBudgetFrames = StreamBufferMath.computeFrameBufferBudget(
-                frameUs,
-                PNG_BUFFER_MIN_FRAMES,
-                PNG_BUFFER_MAX_FRAMES
-        );
     }
 
     private static String resolveHost() {
@@ -136,9 +108,7 @@ public final class H264TcpPlayer {
     public void start() {
         if (running) return;
         running = true;
-        Log.i(TAG, String.format(Locale.US,
-                "start stream endpoint=tcp://%s:%d decode=%dx%d frameUs=%d",
-                HOST, port, decodeWidth, decodeHeight, frameUs));
+        Log.i(TAG, "start stream endpoint=tcp://" + HOST + ":" + port);
         thread = new Thread(this::runLoop, "wbeam-h264-player");
         thread.start();
     }
@@ -202,82 +172,27 @@ public final class H264TcpPlayer {
         new StreamReconnectLoop(config).run();
     }
 
-    @SuppressWarnings("java:S3358")
-    private void framedDecodeLoop(InputStream input, MediaCodec[] codecRef) throws IOException {
-        byte[] helloBuf = new byte[WbtpProtocol.HELLO_BUF_SIZE];
-        byte[] hdrBuf = new byte[FRAME_HEADER_SIZE];
-        byte[] payloadBuf = new byte[FRAME_PAYLOAD_INITIAL_CAP];
-
-        WbtpProtocol.Hello hello = WbtpProtocol.readHello(
-                input,
-                helloBuf,
-                HELLO_MAGIC,
-                HELLO_VERSION,
-                HELLO_HEADER_SIZE
-        );
-        final int helloFlags = hello.flags;
-        final boolean isPng = (helloFlags & HELLO_CODEC_PNG) != 0;
-        final boolean isUltraMode = (helloFlags & HELLO_MODE_MASK) == HELLO_MODE_ULTRA;
-        long streamSessionId = hello.sessionId;
-        String modeLabel;
-        int streamMode = helloFlags & HELLO_MODE_MASK;
-        if (streamMode == HELLO_MODE_ULTRA) {
-            modeLabel = "ultra";
-        } else if (streamMode == HELLO_MODE_QUALITY) {
-            modeLabel = "quality";
-        } else {
-            modeLabel = "stable";
-        }
-        boolean isHevc = !isPng && (helloFlags & HELLO_CODEC_HEVC) != 0;
-        String codecLabel;
-        if (isPng) {
-            codecLabel = "PNG";
-        } else if (isHevc) {
-            codecLabel = "HEVC";
-        } else {
-            codecLabel = "AVC";
-        }
-        // Use authoritative geometry from Hello v2; fall back to UI-side config for v1 servers.
-        int resolvedWidth = resolveDimension(hello.width, decodeWidth);
-        int resolvedHeight = resolveDimension(hello.height, decodeHeight);
+    private void framedDecodeLoop(InputStream input) throws IOException, UnsupportedCodecException {
+        WbtpProtocol.Hello hello = WbtpProtocol.readHello(input);
+        FramedVideoDecodeLoop.Video video = new FramedVideoDecodeLoop.Video(
+                (hello.flags & HELLO_CODEC_HEVC) != 0,
+                (hello.flags & HELLO_MODE_MASK) == HELLO_MODE_ULTRA,
+                hello.width > 0 ? hello.width : DEFAULT_WIDTH,
+                hello.height > 0 ? hello.height : DEFAULT_HEIGHT,
+                hello.fps > 0 ? hello.fps : DEFAULT_FPS);
         Log.i(TAG, String.format(Locale.US,
-                "WBTP hello session=0x%016x codec=%s mode=%s geometry=%dx%d%s",
-                streamSessionId, codecLabel, modeLabel,
-                resolvedWidth, resolvedHeight,
-                (hello.width > 0) ? "" : " (fallback)"));
-        statusListener.onVideoSize(resolvedWidth, resolvedHeight);
-        if ((helloFlags & HELLO_TOUCH) != 0) {
-            startTouch(streamSessionId);
-        }
-
-        if (isPng) {
-            framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode);
-            return;
-        }
-
-        PlayerRuntimeState runtimeState = new PlayerRuntimeState();
+                "WBTP hello session=0x%016x codec=%s flags=0x%02x geometry=%dx%d fps=%d",
+                hello.sessionId, video.hevc ? "HEVC" : "AVC", hello.flags,
+                video.width, video.height, video.fps));
+        statusListener.onVideoSize(video.width, video.height);
+        startMessages(hello.flags, hello.sessionId);
 
         FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
                 surface,
                 statusListener,
-                runtimeState,
-                frameUs,
-                resolvedWidth,
-                resolvedHeight,
-                HELLO_CODEC_HEVC,
-                HELLO_CODEC_PNG,
-                HELLO_MODE_MASK,
-                HELLO_MODE_ULTRA,
-                HELLO_MODE_QUALITY,
-                DECODE_QUEUE_MAX_FRAMES,
-                RENDER_QUEUE_MAX_FRAMES,
-                FRAME_HEADER_SIZE,
-                FRAME_MAGIC,
-                FRAME_RESYNC_SCAN_LIMIT,
-                FRAME_FLAG_KEYFRAME,
-                FRAME_PAYLOAD_INITIAL_CAP,
-                FRAME_PAYLOAD_HARD_CAP,
+                new PlayerRuntimeState(),
+                video,
                 new NoPresentWatchdog(
                         NO_PRESENT_FLUSH_MS,
                         NO_PRESENT_RECONNECT_MS,
@@ -288,10 +203,11 @@ public final class H264TcpPlayer {
                 STATE_STREAMING
         );
         try {
-            decodeLoop.run(input, socket, codecRef, helloFlags, streamSessionId, hdrBuf, payloadBuf);
+            decodeLoop.run(input, socket, !plainDecoder, new byte[FRAME_PAYLOAD_INITIAL_CAP]);
         } catch (IOException | IllegalStateException e) {
+            plainDecoder |= e instanceof DecoderException || e instanceof IllegalStateException;
             UnsupportedCodecException giveUp =
-                    decoderFailures.onConnectionFailed(e, isHevc, resolvedWidth, resolvedHeight);
+                    decoderFailures.onConnectionFailed(e, video.hevc, video.width, video.height);
             if (giveUp != null) {
                 Log.e(TAG, "the decoder failed again and again", e);
                 throw giveUp;
@@ -300,37 +216,8 @@ public final class H264TcpPlayer {
         }
     }
 
-    private static int resolveDimension(int helloDimension, int fallbackDimension) {
-        if (helloDimension > 0) {
-            return helloDimension;
-        }
-        return fallbackDimension;
-    }
-
-    private void framedDecodeLoopPng(InputStream input, byte[] hdrBuf, byte[] payloadBuf, boolean isUltraMode) throws IOException {
-        PlayerRuntimeState runtimeState = new PlayerRuntimeState();
-        FramedPngLoop.Config config = new FramedPngLoop.Config(
-                TAG,
-                surface,
-                statusListener,
-                runtimeState,
-                frameUs,
-                FRAME_HEADER_SIZE,
-                FRAME_MAGIC,
-                FRAME_RESYNC_SCAN_LIMIT,
-                FRAME_FLAG_KEYFRAME,
-                FRAME_PAYLOAD_HARD_CAP,
-                NO_PRESENT_HARD_RESET_MS,
-                STATE_CONNECTING,
-                STATE_STREAMING,
-                frameBufferBudgetFrames
-        );
-        new FramedPngLoop(config).run(input, hdrBuf, payloadBuf, isUltraMode);
-    }
-
     private final class PlayerRuntimeState implements
             StreamReconnectLoop.RuntimeState,
-            FramedPngLoop.RuntimeState,
             FramedVideoDecodeLoop.RuntimeState {
 
         @Override
@@ -356,11 +243,6 @@ public final class H264TcpPlayer {
         @Override
         public void addTooLateTotal(long delta) {
             tooLateTotal += delta;
-        }
-
-        @Override
-        public long getReconnects() {
-            return reconnects;
         }
 
         @Override
@@ -416,9 +298,13 @@ public final class H264TcpPlayer {
         }
 
         @Override
-        public void onFramePresented(long nowMs) {
+        public void onFramePresented(long nowMs, long seq) {
             lastPresentAtMs = nowMs;
             decoderFailures.onPicture();
+            MessageSender current = sender;
+            if (current != null) {
+                current.shown(seq);
+            }
         }
 
         @Override
@@ -427,34 +313,52 @@ public final class H264TcpPlayer {
         }
     }
 
-    /** Not over the network, where nothing protects the connection. The computer refuses it too. */
-    private void startTouch(long sessionId) throws IOException {
-        String key = HostApiClient.getSessionIdentity().getTouchKey();
-        Socket current = socket;
-        if (key.isEmpty() || current == null || !isLoopback(HOST)) {
+    /** Without a computer that asks for the key, nothing is sent. */
+    private void startMessages(int helloFlags, long sessionId) throws IOException {
+        if ((helloFlags & (HELLO_AUTH | HELLO_INPUT)) == 0) {
             return;
         }
+        String key = HostApiClient.getSessionIdentity().getKey();
+        Socket current = socket;
         // The computer picks a new number for each connection. A repeated one comes from
         // somebody in between who collects several signatures for the same place.
-        if (!SIGNED_SESSIONS.add(sessionId)) {
-            Log.w(TAG, "touch stays off: session id seen before");
+        if (key.isEmpty() || current == null || !SIGNED_SESSIONS.add(sessionId)) {
+            if ((helloFlags & HELLO_AUTH) != 0) {
+                throw new IOException("the computer asks for a key that this app cannot give;"
+                        + " press Start on the computer");
+            }
             return;
         }
-        TouchSender sender = new TouchSender(current.getOutputStream(), key, sessionId);
-        sender.start();
-        touchSender = sender;
+        MessageSender next = new MessageSender(current.getOutputStream(), key, sessionId);
+        synchronized (this) {
+            sender = next;
+            next.view(viewWidth, viewHeight);
+        }
+        // Touches not over the network, where nothing protects the connection.
+        touchAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
+        next.start();
+    }
+
+    /** The pixels that the picture can fill now. */
+    synchronized void setViewSize(int width, int height) {
+        viewWidth = width;
+        viewHeight = height;
+        if (sender != null) {
+            sender.view(width, height);
+        }
     }
 
     /** Takes the touches on the picture; null when they do not go to the computer. */
-    public TouchSender touchSender() {
-        return touchSender;
+    public MessageSender touchSender() {
+        return touchAllowed ? sender : null;
     }
 
     private void closeSocket() {
-        TouchSender sender = touchSender;
-        touchSender = null;
-        if (sender != null) {
-            sender.close();
+        MessageSender old = sender;
+        sender = null;
+        touchAllowed = false;
+        if (old != null) {
+            old.close();
         }
         Socket current = socket;
         socket = null;

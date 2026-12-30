@@ -1,4 +1,5 @@
 import { createMemo, createSignal } from "solid-js";
+import { language, t } from "../i18n";
 import { HostApiManager } from "./hostApiManager";
 import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
@@ -121,7 +122,7 @@ export function createSessionManager(api: HostApiManager) {
     } catch (err) {
       // A late failed request must not replace a newer valid service status.
       if (requestId === serviceStatusRequestId) {
-        setServiceRefreshError(`Service refresh failed: ${actionErrorMessage(err)}`);
+        setServiceRefreshError(t("error.serviceRefresh", { detail: actionErrorMessage(err) }));
       }
       return false;
     }
@@ -219,7 +220,7 @@ export function createSessionManager(api: HostApiManager) {
       if (requestId !== devicesRequestId) return false;
       // A transient ADB/API failure must not wipe a previously observed device
       // list or a user-action error. Keep the last successful snapshot marked stale.
-      setDevicesRefreshError(`Device refresh failed: ${actionErrorMessage(err)}`);
+      setDevicesRefreshError(t("error.deviceRefresh", { detail: actionErrorMessage(err) }));
       setDeviceSnapshotStale(true);
       devicesPollIntervalMs = Math.min(DEVICES_POLL_MAX_MS, devicesPollIntervalMs + 5000);
       nextDevicesPollAt = Date.now() + devicesPollIntervalMs;
@@ -268,7 +269,7 @@ export function createSessionManager(api: HostApiManager) {
       noteSlowStarts();
       await loadStreamStats();
       if (serviceChanged || probeChanged || devicesChanged) {
-        setUpdatedAt(new Date().toLocaleTimeString());
+        setUpdatedAt(new Date().toLocaleTimeString(language()));
       }
     },
     (busy, interactive) => {
@@ -301,7 +302,7 @@ export function createSessionManager(api: HostApiManager) {
     try {
       applyServiceActionResult(await api.serviceAction(action));
     } catch (err) {
-      setError(String(err));
+      setError(actionErrorMessage(err));
       await loadServiceStatus();
     } finally {
       await loadHostProbe();
@@ -325,7 +326,7 @@ export function createSessionManager(api: HostApiManager) {
       await api.serviceAction("service_start");
       await refreshSnapshot();
     } catch (err) {
-      setError(String(err));
+      setError(actionErrorMessage(err));
       await loadServiceStatus();
     } finally {
       await loadHostProbe();
@@ -340,7 +341,7 @@ export function createSessionManager(api: HostApiManager) {
     const { serial } = device;
     const key = `${serial}:${action}`;
     if (deviceActionBusy().some((entry) => entry.startsWith(`${serial}:`))) {
-      return { ok: false, serial, action, state: "failed", error: "Device action already in progress" };
+      return { ok: false, serial, action, state: "failed", error: t("block.actionRunning") };
     }
     setDeviceActionBusy((prev) => [...prev, key]);
     setDeviceActionError(serial, "");
@@ -349,7 +350,7 @@ export function createSessionManager(api: HostApiManager) {
       await work();
       // Until the new state is here, the card would offer the button that was just used.
       await Promise.all([loadServiceStatus(), loadHostProbe(), loadDevices(false, true)]);
-      setUpdatedAt(new Date().toLocaleTimeString());
+      setUpdatedAt(new Date().toLocaleTimeString(language()));
       return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
       const message = actionErrorMessage(err);

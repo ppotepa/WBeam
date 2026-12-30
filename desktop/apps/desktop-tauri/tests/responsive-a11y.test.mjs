@@ -48,12 +48,8 @@ test("keyboard focus is visible and animation can be reduced", () => {
   assert.match(css, /prefers-reduced-motion/);
   // Several cards can be on screen, so each start button names its device.
   const card = read("../src/components/DeviceCard.tsx");
-  assert.match(card, /aria-label=\{`Extend desktop to \$\{props\.device\.model\}`\}/);
-  assert.match(card, /aria-label=\{`Mirror a screen on \$\{props\.device\.model\}`\}/);
-});
-
-test("the touch hint names the control that is really used", () => {
-  assert.match(app, /if \(touch && extendBackend === "evdi"\) hints\.push\("Touching the device controls this computer\."\);\s+else if \(touch && canMirror\(\)\) hints\.push\("When you mirror, touching the device controls this computer\."\);/);
+  assert.match(card, /aria-label=\{t\("card\.extendTo", \{ name: props\.device\.model \}\)\}/);
+  assert.match(card, /aria-label=\{t\("card\.mirrorOn", \{ name: props\.device\.model \}\)\}/);
 });
 
 test("only the state title announces itself, not the figures that change every second", () => {
@@ -65,5 +61,17 @@ test("only the state title announces itself, not the figures that change every s
 test("the wireless Connect button sits outside the body and submits its form", () => {
   const wireless = read("../src/components/WirelessDialog.tsx");
   assert.match(wireless, /<form id="wireless-connect" onSubmit=\{connect\}>/);
-  assert.match(wireless, /<button class="btn primary" type="submit" form="wireless-connect"/);
+  assert.match(wireless, /<button\s+class="btn primary" type="submit" form="wireless-connect"/);
+});
+
+
+test("a failed or incomplete step of the Wi-Fi window is read with its fields", () => {
+  const wireless = read("../src/components/WirelessDialog.tsx");
+  for (const step of ["pair", "connect"]) {
+    assert.match(wireless, new RegExp(`id="${step}-error" role="alert"`));
+    assert.match(wireless, new RegExp(`id="${step}-missing"`));
+  }
+  // Both pairing fields, the address to connect to, and both buttons.
+  assert.equal(wireless.match(/aria-describedby=\{described\("pair"/g).length, 3);
+  assert.equal(wireless.match(/aria-describedby=\{described\("connect"/g).length, 2);
 });

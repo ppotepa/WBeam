@@ -4,7 +4,7 @@
 //! frames each buffer, and writes it over TCP.
 
 use std::io::{self, ErrorKind, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
@@ -21,11 +21,14 @@ use rand::Rng;
 
 use crate::cli::ResolvedConfig;
 use crate::cli::StreamMode;
-use crate::input::TouchInput;
-use crate::packetize::{build_header, build_hello, send_all_vectored};
+use crate::input::{session, TouchInput};
+use crate::packetize::{build_aux_header, build_header, build_hello, send_all_vectored};
 use crate::pipeline::request_keyframe;
 
-use super::HELLO_CODEC_PNG;
+use super::aux_queue::AuxQueue;
+use super::handshake::{Client, Door, Listener, HELLO_AUTH};
+use super::latency::lock;
+use super::link::Link;
 
 /// How long a frame that is partly on the wire may take to finish. Dropping
 /// the rest is no option: the client would read the next frame's header as
@@ -43,6 +46,8 @@ struct CachedKeyframe {
 
 struct EncodedFrame {
     pts_us: u64,
+    /// Unknown for a frame that was not seen going in.
+    captured: Option<Instant>,
     is_key: bool,
     buffer: Arc<gst::Buffer>,
 }
@@ -138,7 +143,6 @@ struct SenderRuntime {
     stream_mode: StreamMode,
     codec_flags: u8,
     fps: u32,
-    is_png_stream: bool,
     frame_budget_ms: u64,
     pull_timeout_ms: u64,
     disconnect_on_timeout: bool,
@@ -151,19 +155,12 @@ struct SenderRuntime {
 impl SenderRuntime {
     fn new(fps: u32, cfg: &ResolvedConfig, stream_mode: StreamMode, codec_flags: u8) -> Self {
         let fps = fps.max(1);
-        let is_png_stream = (codec_flags & HELLO_CODEC_PNG) != 0;
         let frame_budget_ms = ((1_000u64 + (fps as u64 - 1)) / fps as u64).max(1);
         let pull_timeout_ms = if cfg.pull_timeout_ms > 0 {
             cfg.pull_timeout_ms as u64
         } else {
             match stream_mode {
-                StreamMode::Ultra => {
-                    if is_png_stream {
-                        frame_budget_ms.clamp(10, 80)
-                    } else {
-                        frame_budget_ms.clamp(2, 20)
-                    }
-                }
+                StreamMode::Ultra => frame_budget_ms.clamp(2, 20),
                 StreamMode::Stable => frame_budget_ms.clamp(10, 50),
                 StreamMode::Quality => frame_budget_ms.clamp(20, 120),
             }
@@ -173,7 +170,6 @@ impl SenderRuntime {
             stream_mode,
             codec_flags,
             fps,
-            is_png_stream,
             frame_budget_ms,
             pull_timeout_ms,
             disconnect_on_timeout: cfg.disconnect_on_timeout,
@@ -192,19 +188,9 @@ impl SenderRuntime {
             return Some(configured_ms as u64);
         }
         match self.stream_mode {
-            StreamMode::Ultra => Some(if self.is_png_stream {
-                self.frame_budget_ms.clamp(80, 500)
-            } else {
-                (self.frame_budget_ms.saturating_mul(2)).clamp(20, 80)
-            }),
+            StreamMode::Ultra => Some((self.frame_budget_ms.saturating_mul(2)).clamp(20, 80)),
             StreamMode::Stable => Some((self.frame_budget_ms.saturating_mul(4)).clamp(40, 200)),
-            StreamMode::Quality => {
-                if self.is_png_stream {
-                    Some((self.frame_budget_ms.saturating_mul(4)).clamp(80, 500))
-                } else {
-                    None
-                }
-            }
+            StreamMode::Quality => None,
         }
     }
 }
@@ -277,7 +263,7 @@ impl SessionStats {
 
 enum ConnectionOutcome {
     Retry,
-    Connected(TcpStream),
+    Connected(TcpStream, SocketAddr),
     Failed(io::Error),
 }
 
@@ -399,18 +385,23 @@ impl SenderRuntime {
 
 fn producer_frame(
     sample: gst::Sample,
-    codec_flags: u8,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
+    link: &Link,
 ) -> Option<EncodedFrame> {
     let buf = sample.buffer()?;
+    // Encoders may shift the timestamps, but not the time in the pipeline.
+    let running_time = sample
+        .segment()
+        .and_then(|segment| segment.downcast_ref::<gst::ClockTime>())
+        .and_then(|segment| segment.to_running_time(buf.pts()));
+    let captured = running_time.and_then(|time| link.captures.of(time.nseconds()));
     let pts_us = buf.pts().map(|t| t.useconds()).unwrap_or_else(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros() as u64)
             .unwrap_or(0)
     });
-    let is_key =
-        (codec_flags & HELLO_CODEC_PNG) != 0 || !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
+    let is_key = !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
     let buffer = Arc::new(buf.to_owned());
     if is_key {
         if let Ok(mut guard) = last_keyframe.lock() {
@@ -422,6 +413,7 @@ fn producer_frame(
     }
     Some(EncodedFrame {
         pts_us,
+        captured,
         is_key,
         buffer,
     })
@@ -490,6 +482,7 @@ fn spawn_producer(
     tx: mpsc::SyncSender<EncodedFrame>,
     last_keyframe: Arc<Mutex<Option<CachedKeyframe>>>,
     queue_stats: QueueStats,
+    link: Arc<Link>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let queue_mode = runtime.queue_mode();
@@ -497,7 +490,7 @@ fn spawn_producer(
             let Some(sample) = appsink.try_pull_sample(runtime.pull_timeout()) else {
                 continue;
             };
-            let Some(frame) = producer_frame(sample, runtime.codec_flags, &last_keyframe) else {
+            let Some(frame) = producer_frame(sample, &last_keyframe, &link) else {
                 continue;
             };
             let queued = enqueue_frame(&tx, frame, queue_mode, &stop, &queue_stats);
@@ -556,7 +549,8 @@ fn accept_client(
     configured_write_timeout_ms: u32,
     stop: &Arc<AtomicBool>,
 ) -> ConnectionOutcome {
-    match wait_for_connection(listener, stop, Duration::from_millis(100)) {
+    // Short, so that a client that just proved its key does not wait.
+    match wait_for_connection(listener, stop, Duration::from_millis(20)) {
         Ok(true) => {}
         Ok(false) => return ConnectionOutcome::Retry,
         Err(err) => return ConnectionOutcome::Failed(err),
@@ -585,11 +579,7 @@ fn accept_client(
                     .write_timeout_ms(configured_write_timeout_ms)
                     .map(Duration::from_millis),
             );
-            (runtime.announce)(&format!(
-                "WBEAM_EVENT:{{\"event\":\"client_connected\",\"addr\":\"{addr}\"}}"
-            ));
-            println!("[wbeam-framed] client connected: {addr}");
-            ConnectionOutcome::Connected(stream)
+            ConnectionOutcome::Connected(stream, addr)
         }
         Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => ConnectionOutcome::Retry,
         Err(err) => ConnectionOutcome::Failed(err),
@@ -753,12 +743,22 @@ fn send_frame(
     }
 }
 
+/// Send the next frame that is no picture. Why the client is dropped, if it is.
+fn send_aux(conn: &mut TcpStream, aux: &AuxQueue) -> Option<String> {
+    let payload = aux.pop()?;
+    match write_frame(conn, &build_aux_header(payload.len()), &payload) {
+        // Late sound and an old clipboard are of no use, so one that the
+        // client did not take is simply lost.
+        WriteOutcome::Complete | WriteOutcome::NothingSent => None,
+        WriteOutcome::Failed(err) => Some(err.to_string()),
+    }
+}
+
 /// Serves one client until it is gone or the stream ends, and tells the daemon
 /// about it. The daemon counts the time without a client, so this is the one
 /// place every way out goes through.
 fn run_client_session(
-    conn: TcpStream,
-    session_id: u64,
+    client: Client,
     runtime: SenderRuntime,
     request_keyframe: &dyn Fn() -> bool,
     rx: &mpsc::Receiver<EncodedFrame>,
@@ -766,10 +766,10 @@ fn run_client_session(
     stop: &Arc<AtomicBool>,
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
+    link: &Link,
 ) {
     let reason = stream_to_client(
-        conn,
-        session_id,
+        client,
         runtime,
         request_keyframe,
         rx,
@@ -777,6 +777,7 @@ fn run_client_session(
         stop,
         fps_counter,
         queue_stats,
+        link,
     );
     println!("[wbeam-framed] client disconnected: {reason}");
     (runtime.announce)(&format!(
@@ -784,10 +785,15 @@ fn run_client_session(
     ));
 }
 
+impl SenderRuntime {
+    fn hello(&self, session_id: u64, flags: u8) -> [u8; 24] {
+        build_hello(session_id, self.codec_flags | flags, self.width, self.height, self.fps)
+    }
+}
+
 /// Returns why it stopped.
 fn stream_to_client(
-    mut conn: TcpStream,
-    session_id: u64,
+    client: Client,
     runtime: SenderRuntime,
     request_keyframe: &dyn Fn() -> bool,
     rx: &mpsc::Receiver<EncodedFrame>,
@@ -795,23 +801,29 @@ fn stream_to_client(
     stop: &Arc<AtomicBool>,
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
+    link: &Link,
 ) -> String {
-    let hello = build_hello(
+    let Client {
+        mut conn,
         session_id,
-        runtime.codec_flags,
-        runtime.width,
-        runtime.height,
-        runtime.fps,
-    );
-    if let Err(e) = conn.write_all(&hello) {
-        return format!("HELLO handshake failed: {e}");
+        greeted,
+        latency,
+        ..
+    } = client;
+    if !greeted {
+        if let Err(e) = conn.write_all(&runtime.hello(session_id, 0)) {
+            return format!("HELLO handshake failed: {e}");
+        }
     }
     println!("[wbeam-framed] session_id=0x{session_id:016x}");
 
     drain_ultra_reconnect_queue(runtime, rx, queue_stats);
+    // Sound and text of before this client are stale.
+    link.aux.clear();
 
     // The cached keyframe shows a picture at once. The frames that follow
-    // depend on frames this client never got, so have the next one start afresh.
+    // depend on frames this client never got, so have the next one start afresh
+    // and send nothing before it: full pictures can be seconds apart.
     let mut seq = 0u32;
     if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq) {
         return err.to_string();
@@ -821,9 +833,15 @@ fn stream_to_client(
     request_keyframe();
     let mut repair = KeyframeRepair::new(Instant::now());
     let mut stats = SessionStats::new();
+    let mut awaits_keyframe = true;
 
     while !stop.load(Ordering::Acquire) {
-        let Some(frame_result) = recv_frame(rx, queue_stats, runtime.pull_timeout_ms) else {
+        if let Some(line) = lock(&latency).report(Instant::now()) {
+            (runtime.announce)(&line);
+        }
+        // Something else waiting must not wait for the next picture.
+        let wait_ms = if link.aux.is_empty() { runtime.pull_timeout_ms } else { 0 };
+        let Some(frame_result) = recv_frame(rx, queue_stats, wait_ms) else {
             return "no more frames".into();
         };
         let Some(frame) = frame_result else {
@@ -834,13 +852,34 @@ fn stream_to_client(
                 request_keyframe();
             }
             stats.maybe_emit(fps_counter, queue_stats, seq);
+            if let Some(reason) = send_aux(&mut conn, &link.aux) {
+                return reason;
+            }
             continue;
         };
+        awaits_keyframe &= !frame.is_key;
+        if awaits_keyframe {
+            // Ask again if the request got lost.
+            if repair.update(true, Instant::now()) {
+                request_keyframe();
+            }
+            continue;
+        }
+        let (number, captured) = (seq, frame.captured);
         let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
-            FrameSendOutcome::Sent => false,
+            FrameSendOutcome::Sent => {
+                if let Some(captured) = captured {
+                    lock(&latency).sent(number, captured);
+                }
+                false
+            }
             FrameSendOutcome::Continue => true,
             FrameSendOutcome::Disconnect(reason) => return reason,
         };
+        // One at most, so that pictures are not held back by more than that.
+        if let Some(reason) = send_aux(&mut conn, &link.aux) {
+            return reason;
+        }
         if repair.update(queue_stats.take_lost() || lost, Instant::now()) {
             request_keyframe();
         }
@@ -860,35 +899,75 @@ fn run_accept_loop(
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
     touch: Option<&TouchInput>,
+    // Read for each client: the panel makes a new key for each start.
+    key: &dyn Fn() -> Option<String>,
+    link: &Link,
 ) {
     let mut accept_log = LogThrottle::default();
+    let mut door = Door::new();
+    let mut warned = false;
     while !stop.load(Ordering::Acquire) {
-        let conn = match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
-            ConnectionOutcome::Connected(conn) => conn,
-            ConnectionOutcome::Retry => continue,
+        match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
+            ConnectionOutcome::Connected(conn, address) => match key() {
+                Some(key) => door.admit(conn, address, &key, |session_id| {
+                    runtime.hello(session_id, HELLO_AUTH).to_vec()
+                }),
+                None => {
+                    if !std::mem::replace(&mut warned, true) {
+                        println!("[wbeam-framed] WARN: the panel gave no key, so any program that reaches this port gets the picture");
+                    }
+                    let client = Client::new(conn, address, rand::thread_rng().gen());
+                    serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link);
+                }
+            },
+            ConnectionOutcome::Retry => {}
             ConnectionOutcome::Failed(err) => {
                 if accept_log.is_due(Instant::now()) {
                     eprintln!("[wbeam-framed] cannot take a client, trying again: {err}");
                 }
                 thread::sleep(ACCEPT_RETRY_PAUSE);
-                continue;
             }
-        };
-        // Also keeps touches of one connection from being valid on another.
-        let session_id: u64 = rand::thread_rng().gen();
-        let _touches = touch.and_then(|touch| touch.serve(&conn, session_id));
-        run_client_session(
-            conn,
-            session_id,
-            runtime,
-            request_keyframe,
-            rx,
-            last_keyframe,
-            stop,
-            fps_counter,
-            queue_stats,
-        );
+        }
+        if let Some(client) = door.next() {
+            serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link);
+        }
     }
+}
+
+/// Announce the client and stream to it until it is gone.
+fn serve_client(
+    mut client: Client,
+    runtime: SenderRuntime,
+    request_keyframe: &dyn Fn() -> bool,
+    rx: &mpsc::Receiver<EncodedFrame>,
+    last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
+    stop: &Arc<AtomicBool>,
+    fps_counter: &Arc<AtomicU64>,
+    queue_stats: &QueueStats,
+    touch: Option<&TouchInput>,
+    link: &Link,
+) {
+    let address = client.address;
+    (runtime.announce)(&format!(
+        "WBEAM_EVENT:{{\"event\":\"client_connected\",\"addr\":\"{address}\"}}"
+    ));
+    println!("[wbeam-framed] client connected: {address}");
+    // Reads what the client sends until the session is over.
+    let _reader = client.decoder.take().map(|decoder| match touch {
+        Some(touch) => (touch.serve(&client.conn, decoder), None),
+        None => (None, Listener::new(&client.conn, decoder)),
+    });
+    run_client_session(
+        client,
+        runtime,
+        request_keyframe,
+        rx,
+        last_keyframe,
+        stop,
+        fps_counter,
+        queue_stats,
+        link,
+    );
 }
 
 // ── Sender thread ─────────────────────────────────────────────────────────────
@@ -909,6 +988,7 @@ pub fn spawn_sender(
     fps_counter: Arc<AtomicU64>,
     codec_flags: u8,
     touch: Option<TouchInput>,
+    link: Arc<Link>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let queue_capacity = sender_queue_capacity(stream_mode);
@@ -917,8 +997,10 @@ pub fn spawn_sender(
         let queue_stats = QueueStats::new();
         let runtime = SenderRuntime::new(fps, &cfg, stream_mode, codec_flags);
 
+        let mut port = 0;
         if let Ok(address) = listener.local_addr() {
             println!("[wbeam-framed] listening on {address}");
+            port = address.port();
         }
         let encoder_side = appsink.clone();
         let producer_handle = spawn_producer(
@@ -928,6 +1010,7 @@ pub fn spawn_sender(
             tx,
             last_keyframe.clone(),
             queue_stats.clone(),
+            Arc::clone(&link),
         );
 
         // Acquire pairs with the Release store on the shutdown writer; cheaper
@@ -943,6 +1026,8 @@ pub fn spawn_sender(
             &fps_counter,
             &queue_stats,
             touch.as_ref(),
+            &|| session::read(port).and_then(|session| session.key),
+            &link,
         );
 
         stop.store(true, Ordering::Release);
@@ -953,6 +1038,8 @@ pub fn spawn_sender(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::wire::tests::Signer;
+    use crate::transport::aux_queue::AUX_CLIPBOARD;
     use std::sync::Once;
 
     static GST_INIT: Once = Once::new();
@@ -999,6 +1086,7 @@ mod tests {
     fn frame(is_key: bool, fill: u8, len: usize) -> EncodedFrame {
         EncodedFrame {
             pts_us: 0,
+            captured: None,
             is_key,
             buffer: Arc::new(gst::Buffer::from_slice(vec![fill; len])),
         }
@@ -1032,7 +1120,6 @@ mod tests {
             stream_mode: StreamMode::Ultra,
             codec_flags: 0,
             fps: 60,
-            is_png_stream: false,
             frame_budget_ms: 17,
             pull_timeout_ms: 20,
             disconnect_on_timeout: false,
@@ -1086,8 +1173,7 @@ mod tests {
         request_keyframe: &dyn Fn() -> bool,
     ) {
         run_client_session(
-            host,
-            1,
+            Client::new(host, "127.0.0.1:1".parse().unwrap(), 1),
             runtime,
             request_keyframe,
             rx,
@@ -1095,6 +1181,7 @@ mod tests {
             &Arc::new(AtomicBool::new(stop)),
             &Arc::new(AtomicU64::new(0)),
             &QueueStats::new(),
+            &Link::default(),
         );
     }
 
@@ -1117,6 +1204,8 @@ mod tests {
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
                 None,
+                &|| None,
+                &Link::default(),
             );
             announced()
         });
@@ -1149,7 +1238,7 @@ mod tests {
             true
         };
         let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
-        tx.send(frame(false, 1, 1_000)).unwrap();
+        tx.send(frame(true, 1, 1_000)).unwrap();
         // So that a frame that was sent after all ends the session too.
         drop(tx);
         // Not Ultra, which throws away what was queued before the client came.
@@ -1208,6 +1297,8 @@ mod tests {
                     &Arc::new(AtomicU64::new(0)),
                     &QueueStats::new(),
                     None,
+                    &|| None,
+                    &Link::default(),
                 );
             });
             thread::sleep(Duration::from_millis(300));
@@ -1347,7 +1438,7 @@ mod tests {
             };
             let started_at = Instant::now();
             run_client_session(
-                host, 1,
+                Client::new(host, "127.0.0.1:1".parse().unwrap(), 1),
                 test_runtime(),
                 &request,
                 &rx,
@@ -1355,12 +1446,134 @@ mod tests {
                 &stop,
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
+                &Link::default(),
             );
             assert!(started_at.elapsed() < Duration::from_secs(2));
             let (seq, is_key, payload) = reader.join().unwrap();
             assert_eq!((seq, is_key, payload.len()), (0, true, 5_000));
             assert_eq!(keyframe_requests.load(Ordering::Relaxed), client_number);
         }
+    }
+
+    /// HELLO, then the proof if a `key` is given. Returns the flags of HELLO.
+    fn greet(client: &mut TcpStream, key: Option<&str>) -> u8 {
+        use std::io::Read;
+        let mut hello = [0u8; 24];
+        client.read_exact(&mut hello).unwrap();
+        assert_eq!(&hello[..5], b"WBS1\x03");
+        if let Some(key) = key {
+            let session_id = u64::from_be_bytes(hello[8..16].try_into().unwrap());
+            client.write_all(&Signer::new(key, session_id).seal(&[0, 0, 1, 3])).unwrap();
+        }
+        hello[5]
+    }
+
+    #[test]
+    fn a_client_without_the_key_gets_no_picture_and_keeps_nobody_out() {
+        use std::io::Read;
+        init_gst();
+        const KEY: &str = "00112233445566778899aabbccddeeff";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let connect = move || {
+            let client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+            client
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        let link = Arc::new(Link::default());
+        let served = Arc::clone(&link);
+        let sender = thread::spawn(move || {
+            let last_keyframe = Arc::new(Mutex::new(Some(CachedKeyframe {
+                pts_us: 0,
+                buffer: frame(true, 7, 500).buffer,
+            })));
+            // As if a frame came from the encoder whenever one is asked for.
+            let request = move || {
+                let sent = EncodedFrame { captured: Some(Instant::now()), ..frame(true, 8, 500) };
+                tx.try_send(sent).is_ok()
+            };
+            run_accept_loop(
+                &listener,
+                test_runtime(),
+                &request,
+                1_000,
+                &rx,
+                &last_keyframe,
+                &stopped,
+                &Arc::new(AtomicU64::new(0)),
+                &QueueStats::new(),
+                None,
+                &|| Some(KEY.to_string()),
+                &served,
+            );
+            announced()
+        });
+
+        let connected_at = Instant::now();
+        let mut silent = connect();
+        assert_eq!(greet(&mut silent, None) & HELLO_AUTH, HELLO_AUTH);
+        let mut wrong = connect();
+        greet(&mut wrong, Some(&KEY.replace("00", "01")));
+        assert_eq!(wrong.read(&mut [0u8; 64]).unwrap(), 0, "a picture for a wrong key");
+
+        let mut client = connect();
+        greet(&mut client, Some(KEY));
+        let (seq, _, payload) = read_frame(&mut client);
+        assert!(connected_at.elapsed() < Duration::from_secs(3), "the silent one held it up");
+        assert_eq!((seq, payload[0]), (0, 7));
+        link.aux.push(AUX_CLIPBOARD, b"text");
+        // A picture and the text, in either order; the text is not counted.
+        let mut aux = None;
+        let mut next = 1;
+        while aux.is_none() || next < 2 {
+            let mut header = [0u8; 22];
+            client.read_exact(&mut header).unwrap();
+            let mut payload = vec![0u8; u32::from_be_bytes(header[18..22].try_into().unwrap()) as usize];
+            client.read_exact(&mut payload).unwrap();
+            if header[5] == 0x08 {
+                assert_eq!(header[6..10], [0; 4]);
+                aux = Some(payload);
+            } else {
+                assert_eq!(u32::from_be_bytes(header[6..10].try_into().unwrap()), next);
+                next += 1;
+            }
+        }
+        assert_eq!(aux.unwrap(), b"\x01text");
+
+        // The silent one is closed in the end.
+        assert_eq!(silent.read(&mut [0u8; 64]).unwrap(), 0);
+        assert!(connected_at.elapsed() >= Duration::from_secs(4));
+        stop.store(true, Ordering::Release);
+        drop(client);
+        let lines = sender.join().unwrap();
+        assert_eq!(lines, ["client_connected", "client_disconnected"], "only the one with the key counts");
+    }
+
+    #[test]
+    fn a_new_client_gets_no_picture_that_builds_on_one_it_never_saw() {
+        init_gst();
+        let (host, mut client) = narrow_connection();
+        let reader = thread::spawn(move || {
+            use std::io::Read;
+            client.read_exact(&mut [0u8; 24]).unwrap();
+            [read_frame(&mut client), read_frame(&mut client)]
+        });
+        let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        // Stable keeps what is queued: two changes of an old picture, then a
+        // full one and a change of it.
+        for (is_key, fill) in [(false, 1), (false, 2), (true, 3), (false, 4)] {
+            tx.send(frame(is_key, fill, 100)).unwrap();
+        }
+        drop(tx);
+        let runtime = SenderRuntime { stream_mode: StreamMode::Stable, ..test_runtime() };
+        serve(host, runtime, &rx, false, &|| true);
+        let [first, second] = reader.join().unwrap();
+        assert_eq!((first.0, first.1, first.2[0]), (0, true, 3));
+        assert_eq!((second.0, second.1, second.2[0]), (1, false, 4));
     }
 
     #[test]
@@ -1385,6 +1598,8 @@ mod tests {
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
                 None,
+                &|| None,
+                &Link::default(),
             );
         });
         thread::sleep(Duration::from_millis(300));
@@ -1412,11 +1627,13 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let frame = EncodedFrame {
             pts_us: 1,
+            captured: None,
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![1u8, 2, 3])),
         };
         let another = EncodedFrame {
             pts_us: 2,
+            captured: None,
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![4u8, 5, 6])),
         };
@@ -1449,11 +1666,13 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let first = EncodedFrame {
             pts_us: 1,
+            captured: None,
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![1u8])),
         };
         let second = EncodedFrame {
             pts_us: 2,
+            captured: None,
             is_key: false,
             buffer: Arc::new(gst::Buffer::from_slice(vec![2u8])),
         };

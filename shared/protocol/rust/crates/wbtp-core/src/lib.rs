@@ -42,6 +42,8 @@ impl Flags {
     pub const KEYFRAME: u8 = 0b0000_0010;
     /// Sender signals graceful end-of-stream.
     pub const END_OF_STREAM: u8 = 0b0000_0100;
+    /// No picture: the payload is a kind byte and data.
+    pub const AUX: u8 = 0b0000_1000;
 
     pub fn has_checksum(self) -> bool {
         self.0 & Self::HAS_CHECKSUM != 0

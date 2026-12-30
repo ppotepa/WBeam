@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import Loader2 from "lucide-solid/icons/loader-2";
 import MonitorUp from "lucide-solid/icons/monitor-up";
 import Plus from "lucide-solid/icons/plus";
@@ -13,18 +12,24 @@ import { OptionsDialog } from "./components/OptionsDialog";
 import { ServiceControls } from "./components/ServiceControls";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { WirelessDialog } from "./components/WirelessDialog";
+import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
-import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./managers/backendPolicy";
+import {
+  driverWanted, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+} from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
 import { HostApiManager } from "./managers/hostApiManager";
 import { createPollingLoop } from "./managers/pollingLoop";
 import { createSessionLauncher } from "./managers/sessionLauncher";
+import { loadFlag, saveFlag } from "./managers/panelSettings";
 import { createSessionManager } from "./managers/sessionManager";
 import {
-  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, touchProblem, type SessionOptions,
+  anyStartsByItself, isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint,
+  startsByItself, type SessionOptions,
 } from "./managers/sessionOptions";
-import { safeUiText } from "./managers/uiText";
+import { createStreamWatch } from "./managers/streamWatch";
+import { forgetDevice, loadKnownDevices, rememberDevices, type KnownDevice } from "./managers/wifiMemory";
 import type { DeviceBasic, SessionUse } from "./types";
 
 const POLL_MS = 1200;
@@ -36,13 +41,18 @@ export default function App() {
   const evdi = createEvdiSetup(api, {
     onInstalled: () => void session.refreshSnapshot({ silent: true, forceDevices: true }),
   });
-  const [hostName, setHostName] = createSignal("this computer");
+  const [hostName, setHostName] = createSignal("");
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [wirelessOpen, setWirelessOpen] = createSignal(false);
   const [optionsFor, setOptionsFor] = createSignal<string | null>(null);
   const [options, setOptions] = createSignal<Record<string, SessionOptions>>({});
   const [startingAll, setStartingAll] = createSignal(false);
   const [startAllNote, setStartAllNote] = createSignal("");
+  const [background, setBackground] = createSignal(loadFlag("background"));
+  const watch = createStreamWatch();
+  const [known, setKnown] = createSignal(loadKnownDevices());
+  const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
+  const [newRelease, setNewRelease] = createSignal("");
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -93,21 +103,42 @@ export default function App() {
     });
   }
 
-  function startHint(device: DeviceBasic, extendBackend: SupportedCaptureBackend | null): string {
-    const hints: string[] = [];
-    if (extendBackend === "wayland_portal") hints.push("Your desktop asks for permission before it starts.");
-    if (extendBackend === null && canExtend()) hints.push("The way of extending chosen in Options can't add a display here.");
-    const touch = optionsOf(device.serial).touch && !touchProblem(device, session.hostProbe());
-    if (touch && extendBackend === "evdi") hints.push("Touching the device controls this computer.");
-    else if (touch && canMirror()) hints.push("When you mirror, touching the device controls this computer.");
-    return hints.join(" ");
+  function keepOptions(key: string, next: SessionOptions): void {
+    setOptions((prev) => ({ ...prev, [key]: next }));
+    saveSessionOptions(key, next);
   }
 
   function saveOptions(serial: string, next: SessionOptions): void {
-    const key = optionsKey(serial);
-    setOptions((prev) => ({ ...prev, [key]: next }));
-    saveSessionOptions(key, next);
+    // "Start when it is connected" begins with the next connection.
+    const device = findDevice(serial);
+    if (device) watch.started(device.deviceId);
+    keepOptions(optionsKey(serial), next);
     setOptionsFor(null);
+  }
+
+  function rememberUse(serial: string, lastUse: SessionUse): void {
+    if (optionsOf(serial).lastUse !== lastUse) keepOptions(optionsKey(serial), { ...optionsOf(serial), lastUse });
+  }
+
+  async function start(serial: string, use: SessionUse): Promise<void> {
+    const device = findDevice(serial);
+    if (device) watch.started(device.deviceId);
+    const result = await launcher.start(serial, use, optionsOf(serial));
+    if (result.ok) rememberUse(serial, use);
+    else await api.notify(t("notify.failed", { name: device?.model ?? serial }), result.error ?? "");
+  }
+
+  function stop(device: DeviceBasic): void {
+    watch.stopped(device.deviceId);
+    void session.disconnectDevice(device);
+  }
+
+  async function keepRunning(on: boolean): Promise<void> {
+    saveFlag("background", on);
+    setBackground(on);
+    await api.setBackground(on);
+    // Starting at login would only open a window nobody asked for.
+    if (!on) await api.setStartAtLogin(false);
   }
 
   // Installing and starting is one decision for the user.
@@ -121,28 +152,94 @@ export default function App() {
     if (startingAll()) return;
     setStartingAll(true);
     setStartAllNote("");
+    const targets = eligible();
+    for (const device of targets) watch.started(device.deviceId);
     try {
       const result = await launcher.startAll(optionsOf);
+      if (result.started > 0) for (const device of targets) rememberUse(device.serial, "extend");
       if (result.reason) setStartAllNote(result.reason);
       else if (result.failed + result.skipped > 0) {
-        setStartAllNote(`${result.started} started, ${result.failed} failed, ${result.skipped} skipped. The cards below show why.`);
+        setStartAllNote(t("app.startAllResult", { started: result.started, failed: result.failed, skipped: result.skipped }));
       }
     } finally {
       setStartingAll(false);
     }
   }
 
-  async function wireless(work: () => Promise<string>): Promise<string> {
+  async function wireless<T>(work: () => Promise<T>): Promise<T> {
     const answer = await work();
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     return answer;
   }
 
+  createEffect(() => {
+    const devices = session.devices();
+    if (session.deviceSnapshotStale() || session.deviceActionBusy().length > 0) return;
+    const seen = watch.look(
+      devices,
+      (device) => startsByItself(optionsOf(device.serial)),
+      (device) => session.hostProbe().reachable && launcher.canStart(device, "extend", optionsOf(device.serial)),
+    );
+    for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
+    for (const device of seen.prepare) void api.preparePorts(device);
+    if (seen.start) void start(seen.start.serial, "extend");
+  });
+
+  createEffect(() => setKnown(rememberDevices(session.devices())));
+
+  async function forget(device: KnownDevice): Promise<void> {
+    // Still connected, it would be remembered again at once.
+    const connected = session.devices().find((item) => item.deviceId === device.id && item.serial === device.serial);
+    if (connected) await wireless(() => api.disconnectWireless(connected.serial));
+    setKnown(forgetDevice(device.id));
+  }
+
+  function tellReleases(on: boolean): void {
+    saveFlag("releaseCheck", on);
+    setReleaseCheck(on);
+  }
+
+  // Asked when the user wants to know, and again when Settings open; the
+  // native side asks GitHub only once a day.
+  createEffect(() => {
+    settingsOpen();
+    if (!releaseCheck()) setNewRelease("");
+    else void api.newerRelease().then(setNewRelease);
+  });
+
+  // What only the panel knows. The file is in English, for whoever reads it.
+  function writeReport(): Promise<string> {
+    const probe = session.hostProbe();
+    const errors = [
+      session.error(), session.refreshError(), evdi.doctor()?.message ?? "",
+      ...Object.values(session.deviceActionErrors()),
+      ...Object.values(session.streamStats()).map((stats) => stats?.lastError ?? ""),
+    ].filter(Boolean);
+    const details = [
+      `expected app version ${session.hostVersion()}`,
+      `service version ${session.daemonVersion()}`,
+      `ways to capture ${probe.availableBackends.join(", ")}`,
+      `devices ${session.devices().map((d) => `${d.model} (API ${d.apiLevel}, app ${d.apkVersion}, ${d.streamState})`).join("; ")}`,
+      "last errors:",
+      ...errors,
+    ].join("\n");
+    const hide = [
+      ...session.devices().flatMap((d) => [d.serial, d.deviceId]),
+      ...session.unreadyDevices().map((d) => d.serial),
+      ...known().flatMap((d) => [d.serial, d.id]),
+    ];
+    return api.writeProblemReport(details, hide);
+  }
+
+  // Screen readers choose their voice by this.
+  createEffect(() => { document.documentElement.lang = language(); });
+
   onMount(() => {
     let disposed = false;
     const poller = createPollingLoop({
       delayMs: POLL_MS,
-      shouldPoll: () => !document.hidden
+      // A hidden window keeps looking when something waits for it.
+      shouldPoll: () => (!document.hidden || background() || anyStartsByItself())
         && session.deviceActionBusy().length === 0
         && !session.refreshInFlight(),
       work: () => session.refreshSnapshot({ silent: true, forceDevices: false }),
@@ -163,14 +260,14 @@ export default function App() {
       evdi.dispose();
     });
 
+    void api.setBackground(background()).catch((err) => console.warn(err));
     void (async () => {
       try {
         const name = await api.getHostName();
         if (disposed) return;
         if (name) setHostName(name);
-        await getCurrentWindow().setTitle(`${APP_NAME} - ${name}`);
       } catch {
-        // The window title is optional.
+        // The subtitle then leaves the computer's name out.
       }
       if (disposed) return;
       await session.refreshSnapshot();
@@ -183,47 +280,47 @@ export default function App() {
       <header class="app-head">
         <div>
           <h1>{APP_NAME}</h1>
-          <p>Android devices as displays for {hostName()}</p>
+          <p>{hostName() ? t("app.subtitle", { host: hostName() }) : t("app.subtitleUnknown")}</p>
         </div>
         <button
           class="btn quiet icon" onClick={() => void session.refreshSnapshot()} disabled={session.refreshing()}
-          aria-label="Refresh" title="Refresh"
+          aria-label={t("app.refresh")} title={t("app.refresh")}
         >
           <RefreshCw size={18} class={session.refreshing() ? "spinning" : ""} />
         </button>
-        <button class="btn quiet icon" onClick={() => setSettingsOpen(true)} aria-label="Settings" title="Settings">
+        <button class="btn quiet icon" onClick={() => setSettingsOpen(true)} aria-label={t("app.settings")} title={t("app.settings")}>
           <Settings size={18} />
         </button>
       </header>
 
       <div class="content">
         <Show when={session.error()}>
-          <p class="notice bad" role="alert">{safeUiText(session.error())}</p>
+          <p class="notice bad" role="alert">{session.error()}</p>
         </Show>
         <Show when={session.refreshError()}>
           <div class="notice warn" role="status">
-            <strong>The list below may be out of date</strong>
-            <p>{safeUiText(session.refreshError())}</p>
+            <strong>{t("app.listStale")}</strong>
+            <p>{session.refreshError()}</p>
           </div>
         </Show>
 
         <Show
           when={!session.loading()}
-          fallback={<p class="loading" role="status"><Loader2 size={18} class="spinning" /> Looking for devices</p>}
+          fallback={<p class="loading" role="status"><Loader2 size={18} class="spinning" /> {t("app.looking")}</p>}
         >
           <Show when={!session.service().active}>
             <section class="setup" aria-labelledby="service-title">
               <h2 id="service-title">
-                {session.service().installed ? `${APP_NAME} is switched off` : `Set up ${APP_NAME} on this computer`}
+                {t(session.service().installed ? "app.switchedOff" : "app.setUp")}
               </h2>
               <Show
                 when={session.service().available}
-                fallback={<p>This session has no systemd user services, so the {APP_NAME} service can't run here.</p>}
+                fallback={<p>{t("app.noSystemd")}</p>}
               >
-                <p>A background service sends your screen to your devices. It runs only for your user account.</p>
+                <p>{t("app.serviceWhat")}</p>
                 <button class="btn primary wide" disabled={session.serviceBusy()} onClick={() => void turnServiceOn()}>
                   <Show when={session.serviceBusy()} fallback={<Power size={17} />}><Loader2 size={17} class="spinning" /></Show>
-                  {session.service().installed ? "Turn on" : "Install and turn on"}
+                  {t(session.service().installed ? "app.turnOn" : "app.installAndTurnOn")}
                 </button>
               </Show>
             </section>
@@ -231,25 +328,28 @@ export default function App() {
 
           <Show when={upgradeAvailable()}>
             <section class="setup" aria-labelledby="upgrade-title">
-              <h2 id="upgrade-title">The service needs an update</h2>
-              <p>It is from a different version ({session.daemonVersion()}) than this app ({session.hostVersion()}). Updating stops all pictures for a moment.</p>
+              <h2 id="upgrade-title">{t("app.upgradeTitle")}</h2>
+              <p>{t("app.upgradeText", { service: session.daemonVersion(), panel: session.hostVersion() })}</p>
               <button class="btn primary wide" disabled={session.serviceBusy()} onClick={() => void session.upgradeService()}>
                 <Show when={session.serviceBusy()}><Loader2 size={17} class="spinning" /></Show>
-                Update service
+                {t("app.upgrade")}
               </button>
             </section>
           </Show>
 
-          <Show when={session.service().active && session.hostProbe().reachable && !canExtend()}>
+          <Show when={session.service().active && session.hostProbe().reachable && !session.hostProbe().supported}>
+            <section class="setup" aria-labelledby="session-title">
+              <h2 id="session-title">{t("app.sessionTitle")}</h2>
+              <p>{t("app.sessionText")}</p>
+            </section>
+          </Show>
+
+          <Show when={session.service().active && session.hostProbe().reachable && session.hostProbe().supported && !canExtend()}>
             <section class="setup" aria-labelledby="capture-title">
-              <h2 id="capture-title">Set up the virtual display</h2>
-              <p>
-                {canMirror()
-                  ? `This desktop can only mirror a screen. To add one, ${APP_NAME} needs its display driver (EVDI).`
-                  : `This desktop session can't share its screen, so ${APP_NAME} needs its display driver (EVDI).`}
-              </p>
+              <h2 id="capture-title">{t("app.captureTitle")}</h2>
+              <p>{t(canMirror() ? "app.captureMirrorOnly" : "app.captureNone")}</p>
               <button class="btn primary wide" onClick={() => setSettingsOpen(true)}>
-                <MonitorUp size={17} /> Set up the driver
+                <MonitorUp size={17} /> {t("app.captureSetUp")}
               </button>
             </section>
           </Show>
@@ -263,23 +363,22 @@ export default function App() {
             <Show when={eligible().length > 1}>
               <Show
                 when={!manyBlocked()}
-                fallback={<p class="hint">To use several devices at once, set up the virtual display driver in Settings.</p>}
+                fallback={<p class="hint">{t("app.manyBlocked")}</p>}
               >
                 <button class="btn wide" disabled={startingAll()} onClick={() => void extendToAll()}>
                   <Show when={startingAll()} fallback={<MonitorUp size={17} />}><Loader2 size={17} class="spinning" /></Show>
-                  Extend to {eligible().length} devices at once
+                  {t("app.extendAll", { count: eligible().length })}
                 </button>
               </Show>
             </Show>
-            <Show when={startAllNote()}><p class="notice warn" role="status">{safeUiText(startAllNote())}</p></Show>
+            <Show when={startAllNote()}><p class="notice warn" role="status">{startAllNote()}</p></Show>
 
-            <ul class="devices" aria-label="Connected devices">
+            <ul class="devices" aria-label={t("app.devices")}>
               <For each={serials()}>
                 {(serial) => (
                   <Show when={findDevice(serial)}>
                     {(device) => {
                       const extendBackend = () => resolveUseBackend("extend", optionsOf(serial), session.hostProbe());
-                      const start = (use: SessionUse) => void launcher.start(serial, use, optionsOf(serial));
                       return (
                         <DeviceCard
                           device={device()}
@@ -287,11 +386,11 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
-                          startHint={startHint(device(), extendBackend())}
+                          startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
                           onInstall={() => void session.installApp(device())}
-                          onStart={start}
-                          onStop={() => void session.disconnectDevice(device())}
+                          onStart={(use) => void start(serial, use)}
+                          onStop={() => stop(device())}
                           onOptions={() => setOptionsFor(serial)}
                         />
                       );
@@ -300,7 +399,7 @@ export default function App() {
                 )}
               </For>
             </ul>
-            <button class="btn quiet add" onClick={() => setWirelessOpen(true)}><Plus size={17} /> Add a device over Wi-Fi</button>
+            <button class="btn quiet add" onClick={() => setWirelessOpen(true)}><Plus size={17} /> {t("app.addWireless")}</button>
           </Show>
         </Show>
       </div>
@@ -314,7 +413,6 @@ export default function App() {
                 initial={optionsOf(serial)}
                 probe={session.hostProbe()}
                 inUse={isSessionActive(device().streamState)}
-                loadProfiles={(backend) => api.listTrainedProfiles(backend)}
                 onSave={(next) => saveOptions(serial, next)}
                 onClose={() => setOptionsFor(null)}
               />
@@ -324,6 +422,12 @@ export default function App() {
       </Show>
       <Show when={wirelessOpen()}>
         <WirelessDialog
+          devices={session.devices()}
+          known={known()}
+          onSearch={() => api.findWireless()}
+          onQr={() => api.pairingQr()}
+          onPairQr={(address, password) => wireless(() => api.pairQr(address, password))}
+          onForget={forget}
           onPair={(address, code) => wireless(() => api.pairDevice(address, code))}
           onConnect={(address) => wireless(() => api.connectWireless(address))}
           onClose={() => setWirelessOpen(false)}
@@ -338,6 +442,15 @@ export default function App() {
             await session.refreshSnapshot({ silent: true, forceDevices: false });
           }}
           streamsActive={streamsActive()}
+          driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== null}
+          onReport={writeReport}
+          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases }}
+          background={{
+            on: background(),
+            keepRunning,
+            startsAtLogin: () => api.startAtLogin(),
+            startAtLogin: (on) => api.setStartAtLogin(on),
+          }}
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}
           serviceVersion={session.daemonVersion()}

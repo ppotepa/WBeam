@@ -15,12 +15,12 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 use wbeamd_api::{
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
     HostProbeResponse, KpiSnapshot, MetricsResponse, MetricsSnapshot, PresetsResponse,
-    StatusResponse, TuningStatusPatch, ValidationError, VirtualDisplayDoctorResponse,
+    StatusResponse, ValidationError, VirtualDisplayDoctorResponse,
     VirtualDisplayProbeResponse,
 };
 
@@ -59,11 +59,10 @@ const DEVICE_GONE_AFTER: Duration = Duration::from_secs(15);
 /// How often adb is asked about the device of a stream without a client.
 const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
-const INSTALLED_STREAMER_BIN: &str = "/usr/local/bin/wbeamd-streamer";
 const EVDI_FEATURE_MISSING_MARKER: &str =
     "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi";
 
-// The release package mounts its root under /usr/share/wbeam (read-only for
+// The release package mounts its root under /usr/lib/waybeam (read-only for
 // the user service). Effective runtime snapshots must live beside the daemon
 // tracing logs in user state, not under the package tree. The resolver is pure
 // so source and installed behavior can be unit-tested without environment I/O.
@@ -165,7 +164,6 @@ fn parse_effective_runtime_line(line: &str, reason: &str) -> Option<EffectiveRun
         bitrate_kbps: parser.parse_u32("bitrate_kbps", 0),
         cursor_mode: parser.parse_string("cursor_mode", "unknown"),
         gop: parser.parse_u32("gop", 0),
-        intra_only: parser.parse_bool("intra_only"),
         stream_mode: parser.parse_string("stream_mode", "unknown"),
         queue_max_buffers: parser.parse_u32("queue_max_buffers", 0),
         queue_max_time_ms: parser.parse_u32("queue_max_time_ms", 0),
@@ -327,63 +325,6 @@ fn wbeam_setting_u64(settings: &HashMap<String, String>, key: &str, default: u64
         .unwrap_or(default)
 }
 
-// NOSONAR S3776 - Xauthority discovery must probe multiple fallbacks
-fn resolve_xauthority_for_capture() -> Option<PathBuf> {
-    let uid = std::env::var("UID")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("EUID").ok())
-        .unwrap_or_else(|| "1000".to_string());
-    if let Ok(path) = std::env::var("XAUTHORITY") {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-
-    if let Some(last) = newest_xauth_in_dir(Path::new("/tmp")) {
-        return Some(last);
-    }
-
-    let run_dir = PathBuf::from(format!("/run/user/{uid}"));
-    if let Some(last) = newest_xauth_in_dir(&run_dir) {
-        return Some(last);
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join(".Xauthority");
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-fn newest_xauth_in_dir(dir: &Path) -> Option<PathBuf> {
-    if !dir.exists() {
-        return None;
-    }
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("xauth_"))
-                    .unwrap_or(false)
-        })
-        .collect();
-    candidates.sort_by_key(|p| {
-        std::fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-    });
-    candidates.pop()
-}
-
 /// `$XDG_RUNTIME_DIR`, which only this user can read.
 fn user_runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -391,10 +332,25 @@ fn user_runtime_dir() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute() && dir.is_dir())
 }
 
+/// Where WayBeam keeps what has to survive a logout.
+fn user_state_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    };
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+        .map(|dir| dir.join("wbeam"))
+}
+
 /// Create the token file so that only this user can read what the streamer
 /// writes into it: whoever has the token can record the screen unasked. An
 /// empty file counts as no token; `forget` drops a stored one.
 fn prepare_restore_token_file(path: &Path, forget: bool) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     if forget {
         match std::fs::remove_file(path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
@@ -567,19 +523,12 @@ impl Default for LaunchRequest {
 }
 
 impl LaunchRequest {
-    fn is_benchmark(&self) -> bool {
-        self.display_mode.eq_ignore_ascii_case("benchmark_game")
-    }
-
     fn mode(&self) -> display_backends::DisplayMode {
-        if self.is_benchmark() {
-            return display_backends::DisplayMode::Duplicate;
-        }
         display_backends::normalize_requested_mode(Some(&self.display_mode))
     }
 
     fn is_landscape_only(&self, capture_backend: &str) -> bool {
-        !self.is_benchmark() && (self.mode().is_virtual() || capture_backend == "evdi")
+        self.mode().is_virtual() || capture_backend == "evdi"
     }
 }
 
@@ -607,7 +556,9 @@ impl StartOverrides {
         };
         let mut launch = current.clone();
         if let Some(mode) = given(&self.display_mode) {
-            launch.display_mode = DaemonCore::normalize_display_mode(Some(&mode)).to_string();
+            launch.display_mode = display_backends::normalize_requested_mode(Some(&mode))
+                .as_str()
+                .to_string();
         }
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
@@ -652,7 +603,7 @@ pub enum CoreError {
     LockHeld(String),
     #[error("io error: {0}")]
     Io(String),
-    #[error("unsupported host mode: {0}")]
+    #[error("{0}")]
     UnsupportedHost(String),
     #[error("session was closed by a stop request")]
     SessionClosed,
@@ -699,7 +650,6 @@ struct Inner {
     stream_error: Option<String>,
     /// Automatic restarts since the last user request or stable stream.
     auto_restarts: u32,
-    display_runtime: Option<display_backends::RuntimeHandle>,
     pending_runtime_snapshot_reason: String,
 }
 
@@ -741,7 +691,6 @@ impl Inner {
             launch: LaunchRequest::default(),
             stream_error: None,
             auto_restarts: 0,
-            display_runtime: None,
             pending_runtime_snapshot_reason: "init".to_string(),
         }
     }
@@ -758,7 +707,6 @@ impl Inner {
     fn awaits_client(&self) -> bool {
         matches!(self.state.as_str(), STATE_STREAMING | STATE_RECONNECTING)
             && !self.client_connected
-            && !self.launch.is_benchmark()
     }
 
     fn reset_adaptation(&mut self) {
@@ -833,28 +781,14 @@ pub struct DaemonCore {
 }
 
 impl DaemonCore {
-    fn normalize_display_mode(mode: Option<&str>) -> &'static str {
-        if mode
-            .map(|v| {
-                let normalized = v.trim();
-                normalized.eq_ignore_ascii_case("benchmark_game")
-                    || normalized.eq_ignore_ascii_case("benchmark")
-            })
-            .unwrap_or(false)
-        {
-            return "benchmark_game";
-        }
-        display_backends::normalize_requested_mode(mode).as_str()
-    }
-
     /// `Ok(None)` is automatic selection.
     fn parse_capture_backend(raw: &str) -> Result<Option<&'static str>, ValidationError> {
         let name = raw.trim();
         match name.to_lowercase().as_str() {
             "auto" => Ok(None),
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
-            "x11" | "x11_gst" | "x11-gst" => Ok(Some("x11_gst")),
             "evdi" => Ok(Some("evdi")),
+            "gnome" => Ok(Some("gnome")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -865,7 +799,7 @@ impl DaemonCore {
         overrides: &StartOverrides,
     ) -> Result<String, CoreError> {
         let launch = overrides.apply_to(&self.inner.lock().await.launch)?;
-        Ok(self.resolve_start_capture_backend(launch.capture_backend.as_deref()))
+        Ok(self.resolve_start_capture_backend(&launch))
     }
 
     pub async fn launch_request(&self) -> LaunchRequest {
@@ -889,16 +823,6 @@ impl DaemonCore {
     async fn until_closed(&self) {
         // The sender lives as long as `self`, so this cannot fail.
         let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
-    }
-
-    async fn stop_virtual_display_if_any(&self) {
-        let runtime = {
-            let mut inner = self.inner.lock().await;
-            inner.display_runtime.take()
-        };
-        if let Some(handle) = runtime {
-            display_backends::stop_runtime(handle).await;
-        }
     }
 
     pub fn acquire_lock(path: &Path) -> Result<InstanceLock, CoreError> {
@@ -1080,6 +1004,10 @@ impl DaemonCore {
         }
     }
 
+    pub fn stream_port(&self) -> u16 {
+        self.stream_port
+    }
+
     pub async fn health(&self) -> HealthResponse {
         let inner = self.inner.lock().await;
         HealthResponse {
@@ -1147,11 +1075,7 @@ impl DaemonCore {
                 true,
             )
         } else {
-            (
-                false,
-                "Virtual monitor mode is unavailable in current host session.".to_string(),
-                false,
-            )
+            (false, probe.install_hint.clone(), false)
         };
 
         VirtualDisplayDoctorResponse {
@@ -1317,13 +1241,12 @@ impl DaemonCore {
     fn is_same_launch(&self, a: &LaunchRequest, b: &LaunchRequest) -> bool {
         a.display_mode == b.display_mode
             && a.explicit_size == b.explicit_size
-            && self.resolve_start_capture_backend(a.capture_backend.as_deref())
-                == self.resolve_start_capture_backend(b.capture_backend.as_deref())
+            && self.resolve_start_capture_backend(a) == self.resolve_start_capture_backend(b)
     }
 
     /// Turn a portrait size around before validation clamps its height.
     fn oriented_patch(&self, mut patch: ConfigPatch, launch: &LaunchRequest) -> ConfigPatch {
-        let backend = self.resolve_start_capture_backend(launch.capture_backend.as_deref());
+        let backend = self.resolve_start_capture_backend(launch);
         if launch.is_landscape_only(&backend) {
             patch.size = patch.size.map(|size| landscape_size(&size).unwrap_or(size));
         }
@@ -1397,57 +1320,6 @@ impl DaemonCore {
         let cfg = validate_config_with_presets(patch, &current, &presets)?;
         config_store::persist_config(&path, &cfg).map_err(CoreError::Io)?;
         Ok(cfg)
-    }
-
-    pub async fn update_tuning_status(&self, patch: TuningStatusPatch) -> StatusResponse {
-        let mut inner = self.inner.lock().await;
-
-        if patch.clear.unwrap_or(false) {
-            inner.metrics.tuning = None;
-            return StatusResponse {
-                base: self.base_from_inner(&inner),
-                ok: true,
-            };
-        }
-
-        let mut tuning = inner.metrics.tuning.clone().unwrap_or_default();
-        if let Some(active) = patch.active {
-            tuning.active = active;
-        }
-        if let Some(codec) = patch.codec {
-            tuning.codec = codec.trim().to_string();
-        }
-        if let Some(phase) = patch.phase {
-            tuning.phase = phase.trim().to_string();
-        }
-        if let Some(generation) = patch.generation {
-            tuning.generation = generation;
-        }
-        if let Some(total_generations) = patch.total_generations {
-            tuning.total_generations = total_generations;
-        }
-        if let Some(child) = patch.child {
-            tuning.child = child;
-        }
-        if let Some(children_per_generation) = patch.children_per_generation {
-            tuning.children_per_generation = children_per_generation;
-        }
-        if let Some(score) = patch.score {
-            tuning.score = score;
-        }
-        if let Some(best_score) = patch.best_score {
-            tuning.best_score = best_score;
-        }
-        if let Some(note) = patch.note {
-            tuning.note = note.trim().to_string();
-        }
-        tuning.updated_unix_ms = now_unix_ms().min(u128::from(u64::MAX)) as u64;
-        inner.metrics.tuning = Some(tuning);
-
-        StatusResponse {
-            base: self.base_from_inner(&inner),
-            ok: true,
-        }
     }
 
     fn log_client_metrics(client: &ClientMetricsRequest) {
@@ -1821,7 +1693,6 @@ impl DaemonCore {
         if let Some(pid) = pid {
             proc::terminate_pid(pid).await;
         }
-        self.stop_virtual_display_if_any().await;
 
         let mut inner = self.inner.lock().await;
         if close {
@@ -1831,7 +1702,6 @@ impl DaemonCore {
         inner.state = STATE_IDLE.to_string();
         inner.auto_restarts = 0;
         inner.launch.explicit_size = None;
-        inner.metrics.tuning = None;
         inner.last_error.clear();
         self.status_from_inner(&inner)
     }
@@ -1872,30 +1742,34 @@ impl DaemonCore {
 
     async fn ensure_start_supported(
         &self,
-        benchmark_mode: bool,
         capture_backend: &str,
+        mode: display_backends::DisplayMode,
     ) -> Result<(), CoreError> {
-        if benchmark_mode {
-            return Ok(());
-        }
-        // Never let a missing/invalid backend silently fall back to legacy
-        // X11. Require the *selected* EVDI or Portal backend to be present.
-        if !matches!(capture_backend, "evdi" | "wayland_portal")
-            || !self.host.get().supports_capture_backend(capture_backend)
+        // Never fall back silently: the *selected* backend has to be present.
+        let host = self.host.get();
+        let reason = if host.session == host_probe::SessionKind::X11 {
+            host.unsupported_reason()
+        } else if !matches!(capture_backend, "gnome" | "evdi" | "wayland_portal")
+            || !host.supports_capture_backend(capture_backend)
         {
-            let reason = format!(
-                "capture backend '{capture_backend}' is unsupported or unavailable; \
-                 use an available EVDI or Wayland Portal backend"
-            );
-            let mut inner = self.inner.lock().await;
-            // A refused request leaves a running stream alone.
-            if inner.current_pid.is_none() {
-                inner.state = STATE_IDLE.to_string();
-                inner.last_error = reason.clone();
-            }
-            return Err(CoreError::UnsupportedHost(reason));
+            format!(
+                "The capture backend '{capture_backend}' is not available on this computer. \
+                 Choose Automatic in the device's options and start again."
+            )
+        } else if capture_backend == "gnome" && mode != display_backends::DisplayMode::VirtualMonitor {
+            "GNOME's own display can only extend the desktop. Choose Extend, or leave the \
+             capture backend on Automatic."
+                .to_string()
+        } else {
+            return Ok(());
+        };
+        let mut inner = self.inner.lock().await;
+        // A refused request leaves a running stream alone.
+        if inner.current_pid.is_none() {
+            inner.state = STATE_IDLE.to_string();
+            inner.last_error = reason.clone();
         }
-        Ok(())
+        Err(CoreError::UnsupportedHost(reason))
     }
 
     async fn resolve_launch_size(
@@ -1956,13 +1830,11 @@ impl DaemonCore {
     }
 
     fn spawn_reverse_refresh(&self) {
-        let root = self.root.clone();
         let stream_port = self.stream_port;
         let control_port = self.control_port;
         let target_serial = self.target_serial.clone();
         tokio::spawn(async move {
             adb::ensure_usb_reverse(
-                &root,
                 stream_port,
                 control_port,
                 "start",
@@ -1987,9 +1859,6 @@ impl DaemonCore {
                 inner.baseline_config = cfg.clone();
                 inner.reset_adaptation();
                 inner.auto_restarts = 0;
-            }
-            if reason == StartReason::StartRequest {
-                inner.metrics.tuning = None;
             }
             if reason.is_user_request() {
                 inner.device_missing_since = None;
@@ -2022,23 +1891,14 @@ impl DaemonCore {
                 fps: cfg.fps,
                 bitrate_kbps: cfg.bitrate_kbps,
                 cursor_mode: cfg.cursor_mode.clone(),
-                gop: if cfg.intra_only {
-                    1
-                } else {
-                    (cfg.fps / 8).max(6)
-                },
-                intra_only: cfg.intra_only,
+                gop: (cfg.fps / 8).max(6),
                 stream_mode: "unknown".to_string(),
                 queue_max_buffers: 0,
                 queue_max_time_ms: 0,
                 appsink_max_buffers: 0,
                 appsink_drop: false,
                 appsink_sync: false,
-                capture_backend: if launch.is_benchmark() {
-                    "benchmark_game".to_string()
-                } else {
-                    capture_backend.to_string()
-                },
+                capture_backend: capture_backend.to_string(),
                 parse_mode: "unknown".to_string(),
                 timeout_pull_ms: 0,
                 timeout_write_ms: 0,
@@ -2076,38 +1936,25 @@ impl DaemonCore {
         // owning the same port never grants permission to terminate a process.
     }
 
+    /// The streamer of an installed package is in `<root>/bin`, the one of a
+    /// source checkout in its build directory.
     fn rust_streamer_bin_path(&self) -> Result<PathBuf, CoreError> {
-        if !wbeam_setting_bool(&self.settings, "WBEAM_USE_RUST_STREAMER", true) {
-            warn!("WBEAM_USE_RUST_STREAMER=false is no longer supported; using Rust streamer");
+        let installed = self.root.join("bin/wbeamd-streamer");
+        let built = self.root.join("host/rust/target/release/wbeamd-streamer");
+        let streamer = match wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN") {
+            Some(path) => PathBuf::from(path),
+            None if installed.exists() => installed.clone(),
+            None => built.clone(),
+        };
+        if streamer.exists() {
+            return Ok(streamer);
         }
-        let default_streamer_bin = self.root.join("host/rust/target/release/wbeamd-streamer");
-        let installed_streamer_bin = PathBuf::from(INSTALLED_STREAMER_BIN);
-        let rust_streamer_bin = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                if default_streamer_bin.exists() {
-                    default_streamer_bin.clone()
-                } else if installed_streamer_bin.exists() {
-                    installed_streamer_bin.clone()
-                } else {
-                    default_streamer_bin.clone()
-                }
-            });
-        if rust_streamer_bin.exists() {
-            return Ok(rust_streamer_bin);
-        }
-
-        error!(
-            requested_path = %rust_streamer_bin.display(),
-            default_path = %default_streamer_bin.display(),
-            installed_path = %installed_streamer_bin.display(),
-            "rust streamer binary not found – run `./wbeam host build` to build it"
-        );
         Err(CoreError::Spawn(format!(
-            "rust streamer binary not found: {} (checked {} and {}; run `./wbeam host build`)",
-            rust_streamer_bin.display(),
-            default_streamer_bin.display(),
-            installed_streamer_bin.display()
+            "The WayBeam streamer was not found at {} (looked in {} and {}). \
+             Install WayBeam again, or in a source checkout run `./waybeam host build`.",
+            streamer.display(),
+            installed.display(),
+            built.display()
         )))
     }
 
@@ -2209,69 +2056,22 @@ impl DaemonCore {
         Ok(())
     }
 
-    fn resolve_start_capture_backend(&self, capture_backend_override: Option<&str>) -> String {
-        let host_probe = self.host.get();
-        let probed_backend = host_probe.capture_mode_name();
-        let env_capture_backend = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
+    /// The backend the user named, in the start or with WBEAM_CAPTURE_BACKEND,
+    /// or else the best one of this computer for the mode.
+    fn resolve_start_capture_backend(&self, launch: &LaunchRequest) -> String {
+        let host = self.host.get();
+        // GNOME's own display can only extend the desktop.
+        let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
                 .flatten()
         };
-        known(capture_backend_override)
-            .or_else(|| known(env_capture_backend.as_deref()))
-            .unwrap_or(probed_backend)
+        let setting = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
+        known(launch.capture_backend.as_deref())
+            .or_else(|| known(setting.as_deref()).filter(|name| extends || *name != "gnome"))
+            .or_else(|| (extends && host.supports_capture_backend("gnome")).then_some("gnome"))
+            .unwrap_or(host.capture_mode_name())
             .to_string()
-    }
-
-    async fn activate_start_display(
-        &self,
-        requested_mode: display_backends::DisplayMode,
-        launch_size: &str,
-        capture_backend: &str,
-        benchmark_mode: bool,
-    ) -> Result<display_backends::Activation, CoreError> {
-        let serial_hint = self.target_serial.as_deref().unwrap_or("default");
-        self.stop_virtual_display_if_any().await;
-        let activation = if benchmark_mode || capture_backend == "evdi" {
-            // EVDI allocates DRM devices directly in the streamer. An X11
-            // session must never enter the legacy XRandR virtual display
-            // activation path merely because EVDI is explicitly selected.
-            display_backends::Activation::default()
-        } else {
-            display_backends::activate_start(
-                &self.host.get(),
-                requested_mode,
-                serial_hint,
-                launch_size,
-            )
-            .map_err(|err| match err {
-                display_backends::ActivationError::Unsupported(msg) => CoreError::UnsupportedHost(msg),
-                display_backends::ActivationError::Failed(msg) => CoreError::Spawn(msg),
-            })?
-        };
-
-        info!(
-            serial = serial_hint,
-            requested_mode = requested_mode.as_str(),
-            benchmark_mode,
-            capture_backend,
-            x11_display = activation.display_override.as_deref().unwrap_or("-"),
-            x11_region = activation
-                .capture_region
-                .map(|(x, y, w, h)| format!("{x},{y} {w}x{h}"))
-                .unwrap_or_else(|| "-".to_string()),
-            virtual_x11 = activation.using_virtual_x11,
-            runtime_handle = activation.runtime_handle.is_some(),
-            "display backend activation"
-        );
-        Ok(activation)
-    }
-
-    async fn store_display_runtime(&self, runtime_handle: Option<display_backends::RuntimeHandle>) {
-        if let Some(runtime_handle) = runtime_handle {
-            let mut inner = self.inner.lock().await;
-            inner.display_runtime = Some(runtime_handle);
-        }
     }
 
     /// File for the portal token that lets a restart skip the consent dialog.
@@ -2291,10 +2091,11 @@ impl DaemonCore {
             })
             .collect::<String>();
         let source = if virtual_source { "virtual" } else { "monitor" };
-        user_runtime_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
+        user_state_dir()
+            .or_else(user_runtime_dir)
+            .unwrap_or_else(|| self.root.join("host/rust/config"))
             .join(format!(
-                "wbeam-portal-restore-token-{session_suffix}-{}-{source}",
+                "portal-restore-token-{session_suffix}-{}-{source}",
                 self.stream_port
             ))
     }
@@ -2305,20 +2106,16 @@ impl DaemonCore {
         cfg: &ActiveConfig,
         launch_size: &str,
         dpi: Option<u32>,
-        benchmark_mode: bool,
         capture_backend: &str,
         wayland_virtual_source: bool,
         restore_token_file: &Path,
-        x11_display_override: Option<&str>,
-        x11_capture_region: Option<(i32, i32, u32, u32)>,
-        using_virtual_x11: bool,
     ) -> Command {
         let mut cmd = Command::new(rust_streamer_bin);
         cmd.arg("--capture-backend")
             .arg(match capture_backend {
-                "x11_gst" => "x11",
                 "wayland_portal" => "wayland-portal",
                 "evdi" => "evdi",
+                "gnome" => "gnome",
                 _ => "auto",
             })
             .arg("--port")
@@ -2342,67 +2139,15 @@ impl DaemonCore {
                 "virtual"
             } else {
                 "monitor"
-            })
-            .arg("--debug-dir")
-            .arg("/tmp/wbeam-frames")
-            .arg("--debug-fps")
-            .arg(cfg.debug_fps.to_string());
+            });
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
-        if benchmark_mode {
-            cmd.arg("--benchmark-game");
-        }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
-        if cfg.intra_only {
-            cmd.arg("--intra-only");
-        }
-        self.apply_start_x11_environment(
-            &mut cmd,
-            benchmark_mode,
-            capture_backend,
-            x11_display_override,
-            x11_capture_region,
-            using_virtual_x11,
-        );
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
-    }
-
-    fn apply_start_x11_environment(
-        &self,
-        cmd: &mut Command,
-        benchmark_mode: bool,
-        capture_backend: &str,
-        x11_display_override: Option<&str>,
-        x11_capture_region: Option<(i32, i32, u32, u32)>,
-        using_virtual_x11: bool,
-    ) {
-        if benchmark_mode || capture_backend != "x11_gst" {
-            return;
-        }
-
-        if let Some(display) = x11_display_override {
-            cmd.env("DISPLAY", display);
-        }
-        if let Some((x, y, w, h)) = x11_capture_region {
-            cmd.env("WBEAM_X11_CAPTURE_X", x.to_string());
-            cmd.env("WBEAM_X11_CAPTURE_Y", y.to_string());
-            cmd.env("WBEAM_X11_CAPTURE_W", w.to_string());
-            cmd.env("WBEAM_X11_CAPTURE_H", h.to_string());
-        } else {
-            cmd.env_remove("WBEAM_X11_CAPTURE_X");
-            cmd.env_remove("WBEAM_X11_CAPTURE_Y");
-            cmd.env_remove("WBEAM_X11_CAPTURE_W");
-            cmd.env_remove("WBEAM_X11_CAPTURE_H");
-        }
-        if using_virtual_x11 {
-            cmd.env_remove("XAUTHORITY");
-        } else if let Some(xauth) = resolve_xauthority_for_capture() {
-            cmd.env("XAUTHORITY", xauth);
-        }
     }
 
     async fn spawn_stream_child(&self, run_id: u64, mut cmd: Command) -> Result<(), CoreError> {
@@ -2502,11 +2247,9 @@ impl DaemonCore {
         reason: StartReason,
         ticket: u64,
     ) -> Result<(), CoreError> {
-        let benchmark_mode = launch.is_benchmark();
         let requested_mode = launch.mode();
-        let capture_backend =
-            self.resolve_start_capture_backend(launch.capture_backend.as_deref());
-        self.ensure_start_supported(benchmark_mode, &capture_backend)
+        let capture_backend = self.resolve_start_capture_backend(&launch);
+        self.ensure_start_supported(&capture_backend, requested_mode)
             .await?;
         {
             // adb can take seconds; callers polling meanwhile must not see IDLE.
@@ -2553,29 +2296,9 @@ impl DaemonCore {
             "starting streamer process"
         );
         let wayland_virtual_source =
-            !benchmark_mode && capture_backend == "wayland_portal" && requested_mode.is_virtual();
-        let activation = match self
-            .activate_start_display(
-                requested_mode,
-                &launch_size,
-                &capture_backend,
-                benchmark_mode,
-            )
-            .await
-        {
-            Ok(activation) => activation,
-            Err(err) => {
-                self.mark_start_failed(err.to_string()).await;
-                return Err(err);
-            }
-        };
-        let x11_display_override = activation.display_override.clone();
-        let x11_capture_region = activation.capture_region;
-        let using_virtual_x11 = activation.using_virtual_x11;
-        self.store_display_runtime(activation.runtime_handle).await;
-
+            capture_backend == "wayland_portal" && requested_mode.is_virtual();
         let restore_token_file = self.restore_token_file(wayland_virtual_source);
-        if capture_backend == "wayland_portal" && !benchmark_mode {
+        if capture_backend == "wayland_portal" {
             // Who asks for a mirror may want another screen than last time.
             // Automatic restarts and changed settings keep the choice.
             let choose_again = reason == StartReason::StartRequest && !wayland_virtual_source;
@@ -2588,13 +2311,9 @@ impl DaemonCore {
             &cfg,
             &launch_size,
             dpi,
-            benchmark_mode,
             &capture_backend,
             wayland_virtual_source,
             &restore_token_file,
-            x11_display_override.as_deref(),
-            x11_capture_region,
-            using_virtual_x11,
         );
         self.spawn_stream_child(run_id, cmd).await
     }
@@ -2876,9 +2595,7 @@ impl DaemonCore {
 
     fn is_streaming_started_line(line: &str) -> bool {
         line.contains("Streaming Wayland screencast")
-            || line.contains("Streaming X11 screencast")
             || line.contains("Streaming EVDI capture")
-            || line.contains("Streaming benchmark game source")
     }
 
     fn mark_streaming_started(inner: &mut Inner) {
@@ -2938,7 +2655,6 @@ impl DaemonCore {
         };
         if renew {
             adb::ensure_usb_reverse(
-                &self.root,
                 self.stream_port,
                 self.control_port,
                 "awaiting_client",
@@ -3011,7 +2727,6 @@ impl DaemonCore {
 
         if let Some(reason) = refresh_reverse_reason {
             adb::ensure_usb_reverse(
-                &self.root,
                 self.stream_port,
                 self.control_port,
                 reason,
@@ -3050,7 +2765,8 @@ impl DaemonCore {
                 }
             })
             .collect::<String>();
-        Some(base.join(format!("{serial}-{}.jsonl", self.stream_port)))
+        let day = telemetry::utc_day(SystemTime::now());
+        Some(base.join(format!("{serial}-{}-{day}.jsonl", self.stream_port)))
     }
 
     fn persist_effective_runtime_snapshot(&self, run_id: u64, snapshot: &EffectiveRuntimeConfig) {
@@ -3065,8 +2781,13 @@ impl DaemonCore {
                 warn!(error = %err, path = %path.display(), "effective runtime: mkdir failed");
                 return;
             }
+            telemetry::remove_week_old(parent, SystemTime::now(), |name| name.ends_with(".jsonl"));
         }
-        let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let Ok(mut file) = options.open(&path) else {
             warn!(path = %path.display(), "effective runtime: open jsonl failed");
             return;
         };
@@ -3385,7 +3106,7 @@ mod tests {
 
     #[test]
     fn test_parse_effective_runtime_line_without_hashmap_parser() {
-        let line = "[wbeam-effective] requested_encoder=nvenc264 resolved_backend=wayland_portal raw_format=NV12 size=1920 height=1080 fps=60 bitrate_kbps=12000 cursor_mode=embedded gop=8 intra_only=true stream_mode=ultra queue_max_buffers=6 queue_max_time_ms=10 appsink_max_buffers=3 appsink_drop=yes appsink_sync=off capture_backend=wayland_portal parse_mode=h264_au timeout_pull_ms=12 timeout_write_ms=34 timeout_disconnect=1 videorate_drop_only=false pipewire_keepalive_ms=250";
+        let line = "[wbeam-effective] requested_encoder=nvenc264 resolved_backend=wayland_portal raw_format=NV12 size=1920 height=1080 fps=60 bitrate_kbps=12000 cursor_mode=embedded gop=8 stream_mode=ultra queue_max_buffers=6 queue_max_time_ms=10 appsink_max_buffers=3 appsink_drop=yes appsink_sync=off capture_backend=wayland_portal parse_mode=h264_au timeout_pull_ms=12 timeout_write_ms=34 timeout_disconnect=1 videorate_drop_only=false pipewire_keepalive_ms=250";
         let parsed = parse_effective_runtime_line(line, "runtime_refresh").expect("parsed");
         assert_eq!(parsed.requested_encoder, "nvenc264");
         assert_eq!(parsed.resolved_backend, "wayland_portal");
@@ -3395,7 +3116,6 @@ mod tests {
         assert_eq!(parsed.bitrate_kbps, 12000);
         assert_eq!(parsed.cursor_mode, "embedded");
         assert_eq!(parsed.gop, 8);
-        assert!(parsed.intra_only);
         assert_eq!(parsed.stream_mode, "ultra");
         assert_eq!(parsed.queue_max_buffers, 6);
         assert_eq!(parsed.queue_max_time_ms, 10);
@@ -3606,7 +3326,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_use_xdg_state_not_package_root() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         assert_eq!(
             resolve_effective_runtime_log_dir(
                 root,
@@ -3620,7 +3340,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_fall_back_to_home_for_bad_xdg() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         for xdg in [None, Some(Path::new("relative")), Some(Path::new(""))] {
             assert_eq!(
                 resolve_effective_runtime_log_dir(
@@ -3636,7 +3356,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_do_not_fall_back_to_read_only_root() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         assert_eq!(resolve_effective_runtime_log_dir(root, true, None, None), None);
         assert_eq!(
             resolve_effective_runtime_log_dir(root, true, None, Some(Path::new("relative/home"))),

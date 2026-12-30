@@ -1,0 +1,107 @@
+# Work on WayBeam
+
+## Build and start
+
+`./install-waybeam` brings the packages, builds everything and starts the service. After a change:
+
+| Changed | Command |
+| --- | --- |
+| Service or streamer (`host/rust`) | `./waybeam host build && systemctl --user restart wbeam-daemon.service` |
+| Panel (`desktop/apps/desktop-tauri`) | `./desktop.sh`, or `./desktop.sh --dev` to reload the page while you edit |
+| App (`android`) | `./waybeam android deploy-all` |
+
+All parts have to come from the same version. `./waybeam version doctor` compares them.
+
+## Tests
+
+```bash
+scripts/check.sh                 # everything that GitHub checks
+scripts/check.sh host panel      # only these: scripts, panel, host, native, app
+```
+
+A change of behaviour needs a test that fails without it. Tests must not need a device, a desktop or the network.
+
+## The parts
+
+```mermaid
+flowchart LR
+    Panel["Panel<br>Tauri, SolidJS"] -->|"HTTP, port 5001"| Service["wbeamd-server"]
+    Service -->|"starts, one for each device"| Streamer["wbeamd-streamer"]
+    Desktop["GNOME, portal or EVDI"] -->|"pictures"| Streamer
+    Streamer <-->|"port 5000 and up, through adb"| App["Android app"]
+```
+
+| Place | What it does |
+| --- | --- |
+| `host/rust/crates/wbeamd-server` | HTTP API, one session for each device, main screen on KDE |
+| `host/rust/crates/wbeamd-core` | Life of a session: start, watch, repair, stop, data rate |
+| `host/rust/crates/wbeamd-api` | Requests, answers and their limits |
+| `host/rust/crates/wbeamd-streamer` | Takes the picture, encodes and sends it; gives touch, pen, keys and mouse to the desktop |
+| `shared/protocol` | The frames on the wire |
+| `desktop/apps/desktop-tauri/src` | The panel. `domain/` decides, `components/` draws |
+| `desktop/apps/desktop-tauri/src-tauri` | Its Rust side: adb, service, requests |
+| `android/app` | The app: receives, decodes, sends input |
+| `wbeam`, `scripts/` | Command line, installer, packages |
+
+**Settings.** An environment variable goes before `~/.config/wbeam/wbeam.conf`, and that goes before
+`config/wbeam.conf`. Packages live in `/usr/lib/waybeam`, which has the same layout as a checkout, with the programs
+in `bin/`. Names that computers read keep the old short name `wbeam`.
+
+## Between the parts
+
+App, panel and service always have the same version, so nothing old has to be understood.
+
+### Session file
+
+The panel writes `$XDG_RUNTIME_DIR/wbeam-session-<stream port>` before a start, readable only by the user, with
+`name=value` lines: `display_id`, `key` (32 hex digits), and `touch`, `main_screen`, `clipboard`, `audio` as 0 or 1.
+The app gets the same key when the panel opens it.
+
+### HTTP API
+
+The service writes a new secret to `$XDG_RUNTIME_DIR/wbeam-api-header` at each start, as a complete header:
+
+```bash
+curl -H @"$XDG_RUNTIME_DIR/wbeam-api-header" http://127.0.0.1:5001/v1/status
+```
+
+`/health` works without it. With the key of its own session the app may read the status, report how it plays, and
+stop. Requests from web pages are refused. The routes are in `wbeamd-server/src/server/routes.rs`.
+
+### Picture connection
+
+The app connects through `adb reverse`. The streamer sends a HELLO with the size, the format and flags: 0x01 H.265,
+0x04 input allowed, 0x08 the app must prove the key, 0x40 audio, 0x80 clipboard. Frames follow as described in
+`shared/protocol`. A frame with the flag 0x08 is no picture: its first byte says clipboard text (1) or audio (2,
+a time in ms and one Opus packet of 20 ms).
+
+The app sends messages signed with the key, all numbers big endian:
+
+| Type | Content |
+| --- | --- |
+| 0 proof of the key | version u8 = 3 |
+| 1 touch, 2 cancel | see `input/wire.rs` |
+| 3 pen | time u32, flags u8 (1 near, 2 down, 4 eraser, 8 and 16 buttons), x u16, y u16, pressure u16, tilt x i8, tilt y i8 |
+| 4 key | Linux key code u16, down u8 |
+| 5 text | UTF-8 from an on-screen keyboard |
+| 6 mouse | x u16, y u16, buttons u8, wheel y i16, wheel x i16 (120 is one step) |
+| 7 clipboard | UTF-8, up to 60000 bytes |
+| 8 view | width u16, height u16: the pixels that the app can fill now |
+| 9 shown | number of the frame that was just drawn |
+
+Positions go from 0 to 65535 across the picture.
+
+### Service and streamer
+
+The service writes lines such as `bitrate 20000` to the streamer's input. The streamer prints lines that begin with
+`WBEAM_EVENT:` and contain JSON.
+
+## Where the picture comes from
+
+| Name | Way | Extend | Touch |
+| --- | --- | --- | --- |
+| `gnome` | GNOME's own interface for screen sharing | GNOME 43 and newer | through the same session |
+| `wayland_portal` | ScreenCast portal, asks the user | KDE Plasma 6 | with `/dev/uinput` |
+| `evdi` | Display driver, see [DRIVER.md](DRIVER.md) | everywhere | with `/dev/uinput` |
+
+Automatic takes the first one that the computer has.

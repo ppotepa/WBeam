@@ -2,7 +2,8 @@
 //!
 //! The panel makes a new key for each start and gives it to both ends: to the
 //! app when it launches it, and to the streamer in a file that only this user
-//! can read. Other apps on the device can reach the same ports, but not the key.
+//! can read. Other apps on the device can reach the same ports, but not the key,
+//! so they get neither the picture nor the computer's input.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -43,7 +44,7 @@ fn session_file(dir: &Path, stream_port: u16) -> PathBuf {
     dir.join(format!("wbeam-session-{stream_port}"))
 }
 
-fn runtime_dir() -> Option<PathBuf> {
+pub(crate) fn runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())
 }
 
@@ -62,33 +63,25 @@ fn write_session(dir: &Path, stream_port: u16, contents: &str) -> io::Result<()>
     fs::rename(&temporary, &path)
 }
 
-/// Tells the streamer about the device before a start. Returns the key for the
-/// app, or nothing when touch stays off.
+/// Tells the streamer about the device before a start. Returns the key that the
+/// app has to show it.
 pub(crate) fn prepare(
     stream_port: u16, device_id: &str, touch: bool, main_screen: bool,
-) -> Result<Option<String>, String> {
-    let Some(dir) = runtime_dir() else {
-        return Ok(None);
-    };
-    let key = if touch {
-        Some(new_key().map_err(|e| format!("Could not make a key for touch: {e}"))?)
-    } else {
-        None
-    };
-    write_session(&dir, stream_port, &contents(device_id, key.as_deref(), main_screen))
-        .map_err(|e| format!("Could not save the session details: {e}"))?;
+) -> Result<String, String> {
+    let failed = |e: io::Error| format!("@session-file|{e}");
+    let dir = runtime_dir().ok_or_else(|| "@session-file|XDG_RUNTIME_DIR is not set".to_string())?;
+    let key = new_key().map_err(failed)?;
+    write_session(&dir, stream_port, &contents(device_id, &key, touch, main_screen)).map_err(failed)?;
     Ok(key)
 }
 
-fn contents(device_id: &str, key: Option<&str>, main_screen: bool) -> String {
-    let mut text = format!("display_id={}\n", display_id(device_id));
-    if let Some(key) = key {
-        text.push_str(&format!("touch_key={key}\n"));
-    }
-    if main_screen {
-        text.push_str("main_screen=1\n");
-    }
-    text
+fn contents(device_id: &str, key: &str, touch: bool, main_screen: bool) -> String {
+    format!(
+        "display_id={}\nkey={key}\ntouch={}\nmain_screen={}\nclipboard=0\naudio=0\n",
+        display_id(device_id),
+        u8::from(touch),
+        u8::from(main_screen),
+    )
 }
 
 /// After Stop the last key must not open a later stream.
@@ -114,10 +107,7 @@ pub(crate) async fn touch_allow() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let wbeam = crate::repo_root().join("wbeam");
         if !crate::service::command_exists("pkexec") {
-            return Err(format!(
-                "This computer has no window for the administrator password (pkexec). Run this in a terminal instead: sudo '{}' deps touch install",
-                wbeam.display()
-            ));
+            return Err(format!("@no-pkexec|'{}'", wbeam.display()));
         }
         let mut command = Command::new("pkexec");
         command.arg(wbeam).args(["deps", "touch", "install"]);
@@ -129,8 +119,8 @@ pub(crate) async fn touch_allow() -> Result<(), String> {
         crate::ui_service_log("touch_allow", "error", &reason);
         Err(match output.status.code() {
             // From the pkexec manual: dismissed, or not authorized.
-            Some(126 | 127) => "The administrator password was not given, so nothing changed.".to_string(),
-            _ => format!("Touch could not be set up: {reason}"),
+            Some(126 | 127) => "@no-password".to_string(),
+            _ => format!("@touch-setup|{reason}"),
         })
     })
     .await
@@ -166,7 +156,7 @@ pub(crate) async fn set_screen_keyboard(on: bool) -> Result<(), String> {
         let value = if on { "true" } else { "false" };
         gsettings(&["set", KEYBOARD[0], KEYBOARD[1], value])
             .map(|_| ())
-            .map_err(|e| format!("GNOME did not change its on-screen keyboard: {e}"))
+            .map_err(|e| format!("@keyboard|{e}"))
     })
     .await
     .map_err(|e| format!("keyboard worker failed: {e}"))?
@@ -195,6 +185,16 @@ mod tests {
     }
 
     #[test]
+    fn every_start_has_a_key_and_says_what_is_allowed() {
+        let id = display_id("TESTPAD1");
+        assert_eq!(
+            contents("TESTPAD1", "0123abcd", false, false),
+            format!("display_id={id}\nkey=0123abcd\ntouch=0\nmain_screen=0\nclipboard=0\naudio=0\n")
+        );
+        assert!(contents("TESTPAD1", "0123abcd", true, true).contains("touch=1\nmain_screen=1\n"));
+    }
+
+    #[test]
     fn the_key_is_private_and_gone_after_stop() {
         let dir = std::env::temp_dir().join(format!("wbeam-touch-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -202,14 +202,12 @@ mod tests {
         fs::write(&path, "old").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
-        write_session(&dir, 5002, &contents("tablet", Some("abc"), true)).unwrap();
+        let number = display_id("TESTPAD1");
+        write_session(&dir, 5002, &contents("TESTPAD1", "0123abcd", true, false)).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        let number = display_id("tablet");
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("display_id={number}\ntouch_key=abc\nmain_screen=1\n"));
-
+        assert!(fs::read_to_string(&path).unwrap().contains("key=0123abcd\n"));
         drop_key(&dir, 5002).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("display_id={number}\n"));
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

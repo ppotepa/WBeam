@@ -10,7 +10,7 @@ pub(super) fn source_hint_caps() -> gst::Caps {
 
 pub(super) fn raw_caps(cfg: &ResolvedConfig, runtime: &PipelineRuntime) -> gst::Caps {
     let mut caps = gst::Caps::builder("video/x-raw")
-        .field("format", runtime.raw_format)
+        .field("format", runtime.encoder.raw_format())
         .field("width", cfg.width as i32)
         .field("height", cfg.height as i32)
         // The client shows square pixels. Without this, videoscale squashes a
@@ -24,19 +24,8 @@ pub(super) fn raw_caps(cfg: &ResolvedConfig, runtime: &PipelineRuntime) -> gst::
 }
 
 pub(super) fn sink_caps(runtime: &PipelineRuntime, framed: bool) -> gst::Caps {
-    if runtime.mode_png {
-        gst::Caps::builder("image/png").build()
-    } else {
-        gst::Caps::builder(runtime.sink_media_type())
-            .field("stream-format", "byte-stream")
-            .field("alignment", if framed { "au" } else { "nal" })
-            .build()
-    }
-}
-
-pub(super) fn debug_caps(debug_fps: u32) -> gst::Caps {
-    gst::Caps::builder("video/x-raw")
-        .field("format", "I420")
-        .field("framerate", gst::Fraction::new(debug_fps as i32, 1))
+    gst::Caps::builder(runtime.sink_media_type())
+        .field("stream-format", "byte-stream")
+        .field("alignment", if framed { "au" } else { "nal" })
         .build()
 }

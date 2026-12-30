@@ -1,3 +1,4 @@
+import { language, t, type Key } from "../i18n";
 import type { DeviceBasic, SessionUse, StreamStats } from "../types";
 import type { SupportedCaptureBackend } from "./backendPolicy";
 import { plainError } from "./uiText";
@@ -42,8 +43,6 @@ export type DeviceViewInput = {
 // A fresh stream needs a moment before silence means anything.
 export const FIRST_PICTURE_GRACE_SEC = 10;
 
-const PORTAL_PROMPT = "Your desktop asks which screen to share. Confirm it in that window.";
-
 export function isStreaming(state: string): boolean {
   return state === "STREAMING";
 }
@@ -53,32 +52,24 @@ export function isSessionActive(state: string): boolean {
 }
 
 function liveTitle(use: SessionUse | null | undefined): string {
-  if (use === "extend") return "Extra display is on";
-  if (use === "mirror") return "Mirroring a screen";
-  return "Showing your screen";
+  if (use === "extend") return t("state.liveExtend");
+  if (use === "mirror") return t("state.liveMirror");
+  return t("state.live");
+}
+
+function view(stage: DeviceStage, tone: DeviceView["tone"], title: Key, detail = ""): DeviceView {
+  return { stage, tone, title: t(title), detail };
 }
 
 function liveView(stats: StreamStats | null | undefined, use: SessionUse | null | undefined): DeviceView {
   if (!stats || (stats.uptimeSec < FIRST_PICTURE_GRACE_SEC && !stats.clientReporting)) {
-    return { stage: "live", tone: "ok", title: "Connected", detail: "Waiting for the first picture." };
+    return view("live", "ok", "state.connected", t("state.firstPicture"));
   }
   // Frames are only counted for a connected device.
   if (stats.clientConnected !== false && stats.framesSent === 0 && !(stats.presentFps > 0)) {
-    return {
-      stage: "no-picture",
-      tone: "warn",
-      title: "Connected, but there is no picture",
-      detail: "Open Display settings on this computer and check that the WayBeam display is turned on.",
-    };
+    return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
   }
-  if (!stats.clientReporting) {
-    return {
-      stage: "no-picture",
-      tone: "warn",
-      title: "The device is not showing the picture",
-      detail: "Wake and unlock the device, then open the WayBeam app. If it is already open, stop and start again.",
-    };
-  }
+  if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
   return { stage: "live", tone: "ok", title: liveTitle(use), detail: formatStreamStats(stats) };
 }
 
@@ -87,11 +78,12 @@ export function formatStreamStats(stats: StreamStats): string {
   const size = /^(\d+)x(\d+)$/.exec(stats.size);
   if (size) parts.push(`${size[1]} × ${size[2]}`);
   // A still screen sends almost nothing. "0 fps" would read as a fault.
-  parts.push(stats.presentFps >= 1 ? `${Math.round(stats.presentFps)} fps` : "screen is still");
+  parts.push(stats.presentFps >= 1 ? `${Math.round(stats.presentFps)} fps` : t("stats.still"));
   if (!stats.bitrateEstimated && stats.bitrateKbps >= 50) {
-    parts.push(`${(stats.bitrateKbps / 1000).toFixed(1)} Mbps`);
+    const rate = (stats.bitrateKbps / 1000).toLocaleString(language(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    parts.push(`${rate} Mbit/s`);
   }
-  if (stats.latencyMs !== null && stats.latencyMs > 0) parts.push(`${Math.round(stats.latencyMs)} ms delay`);
+  if (stats.latencyMs !== null && stats.latencyMs > 0) parts.push(t("stats.delay", { ms: Math.round(stats.latencyMs) }));
   return parts.join(", ");
 }
 
@@ -99,26 +91,14 @@ export function formatStreamStats(stats: StreamStats): string {
 // main action for each stage.
 export function describeDevice(input: DeviceViewInput): DeviceView {
   const { device, pending } = input;
-  if (pending === "install") {
-    return {
-      stage: "working", tone: "busy", title: "Installing the app",
-      detail: "Keep the device unlocked. It may ask you to allow the installation.",
-    };
-  }
+  if (pending === "install") return view("working", "busy", "state.installing", t("state.installingDetail"));
   if (pending === "connect") {
-    return {
-      stage: "working", tone: "busy", title: "Starting",
-      detail: input.startingBackend === "wayland_portal" ? PORTAL_PROMPT : "Preparing the display.",
-    };
+    const detail = input.startingBackend === "wayland_portal" ? t("state.portalPrompt") : t("state.preparing");
+    return view("working", "busy", "state.starting", detail);
   }
-  if (pending === "disconnect") return { stage: "working", tone: "busy", title: "Stopping", detail: "" };
+  if (pending === "disconnect") return view("working", "busy", "state.stopping");
 
-  if (!input.serviceActive) {
-    return {
-      stage: "waiting-service", tone: "neutral", title: "Waiting for the service",
-      detail: "Turn it on above first.",
-    };
-  }
+  if (!input.serviceActive) return view("waiting-service", "neutral", "state.waitService", t("state.waitServiceDetail"));
 
   switch (device.streamState) {
     case "STREAMING":
@@ -126,59 +106,31 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
     case "STARTING":
     case "CONNECTING":
       if (input.slowStart && input.startingBackend !== "wayland_portal") {
-        return {
-          stage: "starting", tone: "warn", title: "Still no picture",
-          detail: "Open Display settings on this computer and check that the WayBeam display is turned on. "
-            + "If it is, cancel and choose a smaller size in Options.",
-        };
+        return view("starting", "warn", "state.stillNoPicture", t("state.stillNoPictureDetail"));
       }
-      return {
-        stage: "starting", tone: "busy", title: "Starting",
-        detail: input.startingBackend === "wayland_portal"
-          ? PORTAL_PROMPT
-          : "Waiting for the first picture. Wake and unlock the device if its screen is off.",
-      };
+      return view("starting", "busy", "state.starting",
+        input.startingBackend === "wayland_portal" ? t("state.portalPrompt") : t("state.wakeDevice"));
     case "RECONNECTING":
-      return { stage: "starting", tone: "busy", title: "Reconnecting", detail: "The connection dropped. Trying again." };
+      return view("starting", "busy", "state.reconnecting", t("state.reconnectingDetail"));
     case "STOPPING":
-      return { stage: "working", tone: "busy", title: "Stopping", detail: "" };
+      return view("working", "busy", "state.stopping");
     default:
       break;
   }
 
-  if (!device.apkInstalled) {
-    return {
-      stage: "needs-app", tone: "warn", title: "The app is not on this device yet",
-      detail: "WayBeam can install it for you.",
-    };
-  }
-  if (!input.daemonVersion) {
-    return {
-      stage: "waiting-service", tone: "neutral", title: "The service is not answering",
-      detail: "It may still be starting. If this stays, restart it in Settings.",
-    };
-  }
+  if (!device.apkInstalled) return view("needs-app", "warn", "state.needsApp", t("state.needsAppDetail"));
+  if (!input.daemonVersion) return view("waiting-service", "neutral", "state.serviceSilent", t("state.serviceSilentDetail"));
   if (!device.apkMatchesDaemon) {
-    return {
-      stage: "needs-update", tone: "warn", title: "The app needs an update",
-      detail: `Device: ${device.apkVersion || "unknown"}. This computer: ${input.daemonVersion}.`,
-    };
+    return view("needs-update", "warn", "state.needsUpdate",
+      t("state.versions", { device: device.apkVersion || t("state.unknownVersion"), computer: input.daemonVersion }));
   }
-  if (!input.backend) {
-    return {
-      stage: "no-capture", tone: "warn", title: "This computer can't create a display yet",
-      detail: "Finish the setup above first.",
-    };
-  }
+  if (!input.backend) return view("no-capture", "warn", "state.noCapture", t("state.noCaptureDetail"));
   const failure = plainError(input.stats?.lastError ?? "");
   if (device.streamState === "ERROR" || failure) {
-    return {
-      stage: "failed", tone: "bad",
-      title: device.streamState === "ERROR" ? "The picture stopped" : "It could not start",
-      detail: failure || "Start it again. If it keeps stopping, try a lower quality in Options.",
-    };
+    return view("failed", "bad", device.streamState === "ERROR" ? "state.stopped" : "state.failed",
+      failure || t("state.failedDetail"));
   }
-  return { stage: "ready", tone: "ok", title: "Ready", detail: "" };
+  return view("ready", "ok", "state.ready");
 }
 
 export type ConnectBlockInput = {
@@ -194,16 +146,16 @@ export type ConnectBlockInput = {
 // these cases, but the state can change between drawing and clicking.
 export function connectBlockReason(input: ConnectBlockInput): string {
   const { device, backend, busyActions } = input;
-  if (busyActions.some((entry) => entry.startsWith(`${device.serial}:`))) return "This device is already busy.";
-  if (!input.serviceActive) return "The WayBeam service is not running.";
-  if (!input.daemonVersion) return "The WayBeam service is not answering.";
-  if (!device.apkInstalled) return "The WayBeam app is not installed on this device.";
-  if (!device.apkMatchesDaemon) return "The app on the device needs an update first.";
-  if (isSessionActive(device.streamState)) return "This device is already in use.";
-  if (!backend) return "This way of showing the screen is not available on this computer.";
+  if (busyActions.some((entry) => entry.startsWith(`${device.serial}:`))) return t("block.busy");
+  if (!input.serviceActive) return t("block.serviceOff");
+  if (!input.daemonVersion) return t("block.serviceSilent");
+  if (!device.apkInstalled) return t("block.noApp");
+  if (!device.apkMatchesDaemon) return t("block.oldApp");
+  if (isSessionActive(device.streamState)) return t("block.inUse");
+  if (!backend) return t("block.noBackend");
   if (backend === "wayland_portal"
     && busyActions.some((entry) => entry.endsWith(":connect") && !entry.startsWith(`${device.serial}:`))) {
-    return "Finish starting the other device first.";
+    return t("block.otherStarting");
   }
   return "";
 }
@@ -213,12 +165,8 @@ export function isWirelessSerial(serial: string): boolean {
 }
 
 export function unreadyDeviceHint(state: string): string {
-  if (state === "unauthorized" || state === "authorizing") {
-    return "Unlock the device and tap Allow in the USB debugging message.";
-  }
-  if (state === "offline") return "The device does not respond. Reconnect the cable or turn Wireless debugging off and on.";
-  if (state.startsWith("no permissions")) {
-    return "This computer has no permission to use the device. Install the Android udev rules, then reconnect it.";
-  }
-  return `The device is not ready (${state}).`;
+  if (state === "unauthorized" || state === "authorizing") return t("unready.unauthorized");
+  if (state === "offline") return t("unready.offline");
+  if (state.startsWith("no permissions")) return t("unready.noPermissions");
+  return t("unready.other", { state });
 }

@@ -4,17 +4,13 @@ public final class BuildRevisionGuard {
     private BuildRevisionGuard() {
     }
 
+    /** False while the computer is away or has not named its version yet. */
     public static boolean isMismatch(
             boolean daemonReachable,
-            boolean handshakeResolved,
-            String apiImpl,
             String daemonBuildRevision,
             String appBuildRevision
     ) {
-        if (!daemonReachable || !handshakeResolved) {
-            return false;
-        }
-        if ("local".equalsIgnoreCase(apiImpl)) {
+        if (!daemonReachable) {
             return false;
         }
         String hostRev = normalizeRevision(daemonBuildRevision);

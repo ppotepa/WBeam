@@ -6,8 +6,7 @@ cd "$ROOT_DIR"
 manifest="$(mktemp)"
 trap 'rm -f "$manifest"' EXIT
 git ls-files --cached --others --exclude-standard -z -- '*.sh' \
-  wbeam waybeam install-wbeam install-waybeam devtool wbgui \
-  redeploy-local start-remote runas-remote > "$manifest"
+  wbeam waybeam install-wbeam install-waybeam > "$manifest"
 failed=0
 count=0
 while IFS= read -r -d '' script; do
@@ -29,7 +28,7 @@ while IFS= read -r script; do
   echo "[syntax] $script is run directly but is not executable: git update-index --chmod=+x $script" >&2
   failed=1
 done < <(git grep -hoE "$start\"?(\\\$\\{?ROOT_DIR\\}?|\\.)/[A-Za-z0-9_./-]+" -- '*.sh' '*.yml' \
-  wbeam waybeam install-wbeam install-waybeam devtool redeploy-local |
+  wbeam waybeam install-wbeam install-waybeam |
   sed -E 's/^.*(ROOT_DIR\}?|[ "]\.|^\.)\///' | sort -u)
 (( failed == 0 )) || exit 1
 printf '[syntax] %d shell entrypoints parsed successfully\n' "$count"

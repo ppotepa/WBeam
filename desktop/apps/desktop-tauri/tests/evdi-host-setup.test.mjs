@@ -10,12 +10,12 @@ const client = readFileSync(new URL("../src/managers/hostApiManager.ts", import.
 test("driver setup is reachable and blocked while streams run", () => {
   const app = read("../src/App.tsx");
   const settings = read("../src/components/SettingsDialog.tsx");
-  assert.match(app, /aria-label="Settings"/);
+  assert.match(app, /aria-label=\{t\("app\.settings"\)\}/);
   assert.match(app, /streamsActive=\{streamsActive\(\)\}/);
   assert.match(settings, /disabled=\{props\.setup\.installing\(\) \|\| !doctor\(\)\?\.actionable \|\| props\.streamsActive\}/);
 });
 
-test("native EVDI check bypasses the legacy X11 virtual doctor", () => {
+test("the driver check of the panel is the EVDI one", () => {
   assert.match(main, /evdi_deps_check,/);
   assert.match(native, /async fn evdi_deps_check\(/);
   assert.match(native, /virtual-deps-check\.sh/);
