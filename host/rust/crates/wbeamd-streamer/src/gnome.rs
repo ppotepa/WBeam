@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -504,8 +503,6 @@ pub(crate) struct Follow {
     /// Where to keep the place of a display that GNOME can't remember.
     pub memory: Option<PathBuf>,
     pub found: Option<Found>,
-    /// Ends the watch, when its session gives way to a new one.
-    pub stop: Arc<AtomicBool>,
 }
 
 /// Keeps the placement of the display up to date until the program ends.
@@ -523,9 +520,6 @@ pub(crate) fn follow(mut job: Follow) -> SharedPlacement {
             let result = runtime.block_on(watch(&mut job, &mut attempts, &shared));
             // Touches wait until GNOME answers again.
             set(&shared, None);
-            if job.stop.load(Ordering::Acquire) {
-                break;
-            }
             let error = result.err().map(|err| format!("{err:#}")).unwrap_or_default();
             if error != last_error {
                 eprintln!("[wbeam-display] {error}");
@@ -606,7 +600,7 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                         restored = Some(screen.pixels);
                         if restore(&proxy, &layout, monitor, memory).await {
                             // The next change shows the result.
-                            if !changed(&mut changes, &job.stop).await {
+                            if changes.next().await.is_none() {
                                 return Ok(());
                             }
                             continue;
@@ -632,20 +626,8 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                 }
             }
         }
-        if !changed(&mut changes, &job.stop).await {
+        if changes.next().await.is_none() {
             return Ok(());
-        }
-    }
-}
-
-/// Waits for the next change of the displays. False: nothing more to watch.
-async fn changed<S: StreamExt + Unpin>(changes: &mut S, stop: &AtomicBool) -> bool {
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        if let Ok(change) = tokio::time::timeout(Duration::from_secs(1), changes.next()).await {
-            return change.is_some();
         }
     }
 }
