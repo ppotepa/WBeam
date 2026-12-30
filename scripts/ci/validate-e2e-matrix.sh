@@ -34,7 +34,6 @@ echo "[matrix] check canonical executables"
 require_exec "./wbeam"
 require_exec "./desktop.sh"
 require_exec "./host/scripts/run_wbeamd.sh"
-require_exec "./host/scripts/run_wbeamd_debug.sh"
 
 echo "[matrix] check canonical workflow files"
 require_file "./desktop/apps/desktop-tauri/package.json"
@@ -48,8 +47,7 @@ echo "[matrix] syntax checks"
 bash -n \
   ./wbeam \
   ./desktop.sh \
-  ./host/scripts/run_wbeamd.sh \
-  ./host/scripts/run_wbeamd_debug.sh
+  ./host/scripts/run_wbeamd.sh
 
 echo "[matrix] cli smoke"
 ./wbeam --help >/dev/null

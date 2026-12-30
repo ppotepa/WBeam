@@ -1,0 +1,20 @@
+name: Something does not work
+description: The picture, touch, the installation or anything else
+body:
+  - type: textarea
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Report
+      description: >
+        In WayBeam open Settings and choose "Save a report", then drop the file here.
+        Names, addresses and serial numbers are already replaced in it. Have a look at it before you send it.
+  - type: input
+    attributes:
+      label: Your system and device
+      placeholder: Fedora 43 with GNOME, Galaxy Tab S8 over USB
+    validations:
+      required: true

@@ -1,0 +1,25 @@
+# Security
+
+Please report a vulnerability privately: on GitHub open the **Security** tab of this repository and choose
+**Report a vulnerability**. Do not open a public issue for it. Only the newest release gets fixes.
+
+## What protects you
+
+- The service listens only on this computer (127.0.0.1). A device reaches it through `adb`, which you allowed on the
+  device.
+- Every request to the service needs a secret that only your user account can read. Other accounts, web pages and
+  other apps on the device are refused.
+- Each picture has its own key. The panel gives it to the WayBeam app when it starts the picture, and the service
+  sends no picture and accepts no touch or key press without it.
+- Touch, keys and the clipboard are off until you allow them for a device.
+- Nothing is sent to anybody. The check for new versions is off until you switch it on; it then asks GitHub for the
+  list of releases.
+
+## What does not
+
+- Programs that run under your own account can do what you can do, also with WayBeam.
+- USB debugging gives a computer that you allowed full access to the device. Allow it only for your own computers and
+  switch it off when you do not need it.
+- `waybeam deps touch install` lets every program of your account imitate a touch screen or a keyboard. On GNOME 43
+  and newer WayBeam does not need it.
+- Pictures travel through the connection of `adb`. Wireless debugging encrypts it; the older `adb tcpip` does not.

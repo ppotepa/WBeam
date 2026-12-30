@@ -13,13 +13,7 @@ printf 'fatal error: linux/version.h: No such file or directory\n' > "$tmp/heade
 printf 'error: undefined function evdi_foo\n' > "$tmp/generic.log"
 [[ "$(evdi_build_failure_reason "$tmp/generic.log")" == "dkms-build-failed-other" ]]
 [[ "$(evdi_build_failure_reason "$tmp/missing.log")" == "dkms-log-not-readable" ]]
-if WBEAM_EVDI_LIB_DIR="$tmp" evdi_find_linkable_library >/dev/null; then
-  echo "[evdi] ERROR: accepted missing linker library" >&2
-  exit 1
-fi
-touch "$tmp/libevdi.so"
-WBEAM_EVDI_LIB_DIR="$tmp" evdi_find_linkable_library | grep -qx "$tmp/libevdi.so"
-echo "[evdi][PASS] DKMS diagnostic classification and library override"
+echo "[evdi][PASS] DKMS diagnostic classification"
 
 # The user-facing report consumes shared runtime checks, distinguishes build-only
 # warnings, and must never compile/open a DRM device as a side effect of --fix.
@@ -59,24 +53,18 @@ export PATH="$tmp/mock-bin:$PATH"
 evdi_find_drm_devices() {
   [[ "${WBEAM_TEST_DIAGNOSTIC_NO_DRM:-0}" == 1 ]] || printf '/dev/null\n'
 }
-evdi_streamer_runtime_issues() {
-  if [[ "${WBEAM_TEST_DIAGNOSTIC_ABI_ERROR:-0}" == 1 ]]; then
-    printf 'libevdi-abi-mismatch:libevdi.so.0\n'
-  fi
-}
-evdi_find_linkable_library() { return 1; }
+evdi_find_runtime_library() { [[ "${WBEAM_TEST_DIAGNOSTIC_NO_LIBRARY:-0}" == 0 ]] && printf '/lib/libevdi.so.1\n'; }
 evdi_diagnose_main --verbose --fix > "$tmp/report.log"
 grep -Fq '0 runtime error(s)' "$tmp/report.log"
 grep -Fq 'Kernel headers for 999.0.0-waybeam-fixture are absent' "$tmp/report.log"
-grep -Fq 'Unversioned libevdi.so is absent' "$tmp/report.log"
 [[ ! -e "$WBEAM_TEST_DIAGNOSTIC_MUTATIONS" ]]
 status=0
 WBEAM_TEST_DIAGNOSTIC_NO_DRM=1 evdi_diagnose_main --fix > "$tmp/no-device.log" || status=$?
 [[ "$status" -gt 0 ]]
 grep -Fq 'No EVDI DRM device exists' "$tmp/no-device.log"
 status=0
-WBEAM_TEST_DIAGNOSTIC_ABI_ERROR=1 evdi_diagnose_main --fix > "$tmp/abi-error.log" || status=$?
+WBEAM_TEST_DIAGNOSTIC_NO_LIBRARY=1 evdi_diagnose_main --fix > "$tmp/no-library.log" || status=$?
 [[ "$status" -gt 0 ]]
-grep -Fq 'libevdi-abi-mismatch:libevdi.so.0' "$tmp/abi-error.log"
+grep -Fq 'libevdi is missing' "$tmp/no-library.log"
 [[ ! -e "$WBEAM_TEST_DIAGNOSTIC_MUTATIONS" ]]
 echo '[evdi][PASS] detailed report remains read-only and separates runtime failures from source-build warnings'
