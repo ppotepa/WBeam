@@ -48,7 +48,6 @@ fn frame_budget_ms(fps_target: u32) -> f64 {
 /// Returns `true` when the client is showing signs of decode / render
 /// pressure that warrant a quality reduction.
 pub fn is_high_pressure(fps_target: u32, client: &ClientMetricsRequest) -> bool {
-    let png_profile = fps_target <= 20;
     let target = fps_target.max(24) as f64;
     let budget_ms = frame_budget_ms(fps_target);
     let frametime_ms = if client.present_fps > 0.0 {
@@ -56,15 +55,6 @@ pub fn is_high_pressure(fps_target: u32, client: &ClientMetricsRequest) -> bool 
     } else {
         0.0
     };
-    if png_profile {
-        return client.decode_time_ms_p95 > 8.5
-            || client.render_time_ms_p95 > 5.0
-            || client.transport_queue_depth >= 2
-            || client.decode_queue_depth >= 1
-            || client.render_queue_depth >= 1
-            || client.too_late_frames > 0
-            || client.present_fps < target * 0.95;
-    }
     client.decode_time_ms_p95 > budget_ms * 0.55
         || client.render_time_ms_p95 > budget_ms * 0.35
         || client.transport_queue_depth >= 3
@@ -78,7 +68,6 @@ pub fn is_high_pressure(fps_target: u32, client: &ClientMetricsRequest) -> bool 
 /// Returns `true` when the client is comfortably below all pressure thresholds
 /// and a quality step-up is safe to attempt.
 pub fn is_low_pressure(fps_target: u32, client: &ClientMetricsRequest) -> bool {
-    let png_profile = fps_target <= 20;
     let target = fps_target.max(24) as f64;
     let budget_ms = frame_budget_ms(fps_target);
     let frametime_ms = if client.present_fps > 0.0 {
@@ -86,15 +75,6 @@ pub fn is_low_pressure(fps_target: u32, client: &ClientMetricsRequest) -> bool {
     } else {
         0.0
     };
-    if png_profile {
-        return client.decode_time_ms_p95 > 0.0
-            && client.decode_time_ms_p95 < 4.8
-            && client.render_time_ms_p95 < 2.5
-            && client.transport_queue_depth == 0
-            && client.decode_queue_depth == 0
-            && client.render_queue_depth == 0
-            && client.present_fps >= target * 0.99;
-    }
     client.decode_time_ms_p95 > 0.0
         && client.decode_time_ms_p95 < budget_ms * 0.30
         && client.render_time_ms_p95 < budget_ms * 0.20
@@ -133,14 +113,12 @@ pub fn adaptation_reason(client: &ClientMetricsRequest, high: bool, low: bool) -
 /// `level` (0 = full quality, 1–3 = progressively degraded).
 pub fn config_for_level(base: &ActiveConfig, level: u8) -> ActiveConfig {
     let mut cfg = base.clone();
-    let png_profile = base.encoder == "rawpng";
     let adaptive_profile = is_adaptive_profile(&base.profile);
 
-    let (scale_pct, fps_pct, bitrate_pct) =
-        quality_profile_for_level(level, png_profile, adaptive_profile);
+    let (scale_pct, fps_pct, bitrate_pct) = quality_profile_for_level(level, adaptive_profile);
     cfg.size = scaled_size_or_original(&cfg.size, scale_pct);
-    cfg.fps = scaled_fps(base.fps, fps_pct, png_profile);
-    cfg.bitrate_kbps = scaled_bitrate(base.bitrate_kbps, bitrate_pct, png_profile, &cfg.encoder);
+    cfg.fps = scaled_fps(base.fps, fps_pct);
+    cfg.bitrate_kbps = scaled_bitrate(base.bitrate_kbps, bitrate_pct, &cfg.encoder);
     cfg
 }
 
@@ -159,45 +137,31 @@ fn scaled_size_or_original(size: &str, scale_pct: u32) -> String {
     size.to_string()
 }
 
-fn scaled_fps(base_fps: u32, fps_pct: u32, png_profile: bool) -> u32 {
-    if png_profile {
-        (base_fps.saturating_mul(fps_pct) / 100).clamp(5, 20)
-    } else {
-        (base_fps.saturating_mul(fps_pct) / 100).clamp(30, 120)
-    }
+fn scaled_fps(base_fps: u32, fps_pct: u32) -> u32 {
+    (base_fps.saturating_mul(fps_pct) / 100).clamp(30, 120)
 }
 
-fn scaled_bitrate(base_bitrate: u32, bitrate_pct: u32, png_profile: bool, encoder: &str) -> u32 {
+fn scaled_bitrate(base_bitrate: u32, bitrate_pct: u32, encoder: &str) -> u32 {
     let bitrate_max = if encoder == "h265" { 100_000 } else { 120_000 };
     // Never more than the user chose.
     let bitrate_min = base_bitrate.min(4_000);
-    if png_profile {
-        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(bitrate_min, 80_000)
-    } else {
-        (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(bitrate_min, bitrate_max)
-    }
+    (base_bitrate.saturating_mul(bitrate_pct) / 100).clamp(bitrate_min, bitrate_max)
 }
 
-fn quality_profile_for_level(level: u8, png_profile: bool, adaptive_profile: bool) -> (u32, u32, u32) {
+fn quality_profile_for_level(level: u8, adaptive_profile: bool) -> (u32, u32, u32) {
     if adaptive_profile {
-        return match (level, png_profile) {
-            (0, _) => (100, 100, 100),
-            (1, true) => (96, 86, 92),
-            (1, false) => (94, 94, 90),
-            (2, true) => (90, 74, 82),
-            (2, false) => (88, 88, 78),
-            (_, true) => (82, 58, 68),
-            (_, false) => (80, 80, 64),
+        return match level {
+            0 => (100, 100, 100),
+            1 => (94, 94, 90),
+            2 => (88, 88, 78),
+            _ => (80, 80, 64),
         };
     }
-    match (level, png_profile) {
-        (0, _) => (100, 100, 100),
-        (1, true) => (95, 80, 90),
-        (1, false) => (90, 90, 85),
-        (2, true) => (85, 60, 75),
-        (2, false) => (80, 80, 70),
-        (_, true) => (75, 45, 60),
-        (_, false) => (70, 70, 55),
+    match level {
+        0 => (100, 100, 100),
+        1 => (90, 90, 85),
+        2 => (80, 80, 70),
+        _ => (70, 70, 55),
     }
 }
 
@@ -311,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_chosen_bitrate_below_the_floor_is_never_raised() {
-        for encoder in ["h264", "rawpng"] {
+        for encoder in ["h264", "h265"] {
             let mut base = ActiveConfig::balanced_default();
             base.encoder = encoder.to_string();
             base.bitrate_kbps = 2_000;

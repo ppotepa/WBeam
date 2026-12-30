@@ -165,7 +165,6 @@ fn parse_effective_runtime_line(line: &str, reason: &str) -> Option<EffectiveRun
         bitrate_kbps: parser.parse_u32("bitrate_kbps", 0),
         cursor_mode: parser.parse_string("cursor_mode", "unknown"),
         gop: parser.parse_u32("gop", 0),
-        intra_only: parser.parse_bool("intra_only"),
         stream_mode: parser.parse_string("stream_mode", "unknown"),
         queue_max_buffers: parser.parse_u32("queue_max_buffers", 0),
         queue_max_time_ms: parser.parse_u32("queue_max_time_ms", 0),
@@ -1896,12 +1895,7 @@ impl DaemonCore {
                 fps: cfg.fps,
                 bitrate_kbps: cfg.bitrate_kbps,
                 cursor_mode: cfg.cursor_mode.clone(),
-                gop: if cfg.intra_only {
-                    1
-                } else {
-                    (cfg.fps / 8).max(6)
-                },
-                intra_only: cfg.intra_only,
+                gop: (cfg.fps / 8).max(6),
                 stream_mode: "unknown".to_string(),
                 queue_max_buffers: 0,
                 queue_max_time_ms: 0,
@@ -2161,11 +2155,7 @@ impl DaemonCore {
                 "virtual"
             } else {
                 "monitor"
-            })
-            .arg("--debug-dir")
-            .arg("/tmp/wbeam-frames")
-            .arg("--debug-fps")
-            .arg(cfg.debug_fps.to_string());
+            });
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
@@ -2173,9 +2163,6 @@ impl DaemonCore {
             cmd.arg("--benchmark-game");
         }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
-        if cfg.intra_only {
-            cmd.arg("--intra-only");
-        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3138,7 +3125,7 @@ mod tests {
 
     #[test]
     fn test_parse_effective_runtime_line_without_hashmap_parser() {
-        let line = "[wbeam-effective] requested_encoder=nvenc264 resolved_backend=wayland_portal raw_format=NV12 size=1920 height=1080 fps=60 bitrate_kbps=12000 cursor_mode=embedded gop=8 intra_only=true stream_mode=ultra queue_max_buffers=6 queue_max_time_ms=10 appsink_max_buffers=3 appsink_drop=yes appsink_sync=off capture_backend=wayland_portal parse_mode=h264_au timeout_pull_ms=12 timeout_write_ms=34 timeout_disconnect=1 videorate_drop_only=false pipewire_keepalive_ms=250";
+        let line = "[wbeam-effective] requested_encoder=nvenc264 resolved_backend=wayland_portal raw_format=NV12 size=1920 height=1080 fps=60 bitrate_kbps=12000 cursor_mode=embedded gop=8 stream_mode=ultra queue_max_buffers=6 queue_max_time_ms=10 appsink_max_buffers=3 appsink_drop=yes appsink_sync=off capture_backend=wayland_portal parse_mode=h264_au timeout_pull_ms=12 timeout_write_ms=34 timeout_disconnect=1 videorate_drop_only=false pipewire_keepalive_ms=250";
         let parsed = parse_effective_runtime_line(line, "runtime_refresh").expect("parsed");
         assert_eq!(parsed.requested_encoder, "nvenc264");
         assert_eq!(parsed.resolved_backend, "wayland_portal");
@@ -3148,7 +3135,6 @@ mod tests {
         assert_eq!(parsed.bitrate_kbps, 12000);
         assert_eq!(parsed.cursor_mode, "embedded");
         assert_eq!(parsed.gop, 8);
-        assert!(parsed.intra_only);
         assert_eq!(parsed.stream_mode, "ultra");
         assert_eq!(parsed.queue_max_buffers, 6);
         assert_eq!(parsed.queue_max_time_ms, 10);
