@@ -72,6 +72,13 @@ pub(crate) struct Allowed {
     pub(crate) audio: bool,
 }
 
+impl Allowed {
+    /// Where others can read the key, it must open neither input nor the clipboard.
+    pub(crate) fn unless_exposed(self, exposed: bool) -> Self {
+        Self { touch: self.touch && !exposed, clipboard: self.clipboard && !exposed, ..self }
+    }
+}
+
 /// Tells the streamer about the device before a start. Returns the key that the
 /// app has to show it.
 pub(crate) fn prepare(stream_port: u16, device_id: &str, allowed: Allowed) -> Result<String, String> {
@@ -202,6 +209,14 @@ mod tests {
         );
         let all = Allowed { touch: true, main_screen: true, clipboard: true, audio: true };
         assert!(contents("TESTPAD1", "0123abcd", all).contains("touch=1\nmain_screen=1\nclipboard=1\naudio=1\n"));
+    }
+
+    #[test]
+    fn a_readable_key_opens_neither_input_nor_the_clipboard() {
+        let all = Allowed { touch: true, main_screen: true, clipboard: true, audio: true };
+        let text = contents("TESTPAD1", "0123abcd", all.unless_exposed(true));
+        assert!(text.contains("touch=0\nmain_screen=1\nclipboard=0\naudio=1\n"), "{text}");
+        assert!(contents("TESTPAD1", "0123abcd", all.unless_exposed(false)).contains("clipboard=1"));
     }
 
     #[test]

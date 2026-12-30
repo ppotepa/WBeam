@@ -1054,7 +1054,8 @@ pub(crate) fn adb_api_level(serial: &str) -> Option<u32> {
         .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
-/// Why touch must stay off on this connection. The key would be readable.
+/// Why touch and the clipboard must stay off on this connection: the key would
+/// be readable.
 pub(crate) fn touch_blocked(serial: &str) -> Option<&'static str> {
     if adb_api_level(serial).unwrap_or(0) < 24 {
         return Some("other apps can read the start command before Android 7");

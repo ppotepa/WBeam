@@ -1150,21 +1150,17 @@ fn device_connect_blocking(
     connect_log(&serial, effective_stream_port, "device_connect begin");
     // Both only where the streamer can tell which display the device shows.
     let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "evdi");
-    let wants_touch = touch == Some(true)
-        && input_possible(supported_backend, extends, host_probe.touch)
-        && match touch_blocked(&serial) {
-            None => true,
-            Some(reason) => {
-                connect_log(&serial, effective_stream_port, &format!("touch stays off: {reason}"));
-                false
-            }
-        };
-    let allowed = touch::Allowed {
-        touch: wants_touch,
+    let wanted = touch::Allowed {
+        touch: touch == Some(true) && input_possible(supported_backend, extends, host_probe.touch),
         main_screen,
         clipboard: clipboard == Some(true),
         audio: audio == Some(true),
     };
+    let blocked = (wanted.touch || wanted.clipboard).then(|| touch_blocked(&serial)).flatten();
+    if let Some(reason) = blocked {
+        connect_log(&serial, effective_stream_port, &format!("touch and clipboard stay off: {reason}"));
+    }
+    let allowed = wanted.unless_exposed(blocked.is_some());
     let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), allowed)?;
     adb_prepare_connect(&serial, effective_stream_port, &key)?;
     connect_log(
