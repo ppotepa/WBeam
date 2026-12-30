@@ -234,7 +234,8 @@ def picture_moves_and_nothing_is_held(app: App) -> None:
         if app.pictures < before + 5:
             raise Failure(f"the picture stands still: {app.pictures - before} frames in 3 s")
         # A new window of this GNOME loses the first presses.
-        for _ in range(4):
+        deadline = time.monotonic() + 5
+        while not any(line.startswith("button-1") for line in window.lines()) and time.monotonic() < deadline:
             app.mouse(0.5, 0.5, 1)
             app.take(0.1)
             app.mouse(0.5, 0.5, 0)
@@ -344,8 +345,10 @@ def new_view(view: tuple[int, int]) -> float:
     if app.size != view and not app.closed_within(5):
         raise Failure(f"no new size for a view of {view}")
     app.close()
+    App(5000, PROMISED["turned"], view).close()
+    took = time.monotonic() - began
     back(PROMISED["turned"], size=view)
-    return time.monotonic() - began
+    return took
 
 
 def turned() -> float:
