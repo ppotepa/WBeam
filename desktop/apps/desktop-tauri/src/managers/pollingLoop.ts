@@ -11,7 +11,8 @@ const defaultClock: PollClock = {
 };
 
 export function createPollingLoop(options: {
-  delayMs: number;
+  // Asked before each wait.
+  delayMs: () => number;
   shouldPoll: () => boolean;
   work: () => Promise<unknown>;
   onError: (error: unknown) => void;
@@ -27,7 +28,7 @@ export function createPollingLoop(options: {
     timer = clock.schedule(() => {
       timer = null;
       void tick();
-    }, options.delayMs);
+    }, options.delayMs());
   }
 
   async function tick(): Promise<void> {

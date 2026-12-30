@@ -1310,22 +1310,12 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         (cache.get(now_epoch_ms()).cloned(), cache.generation)
     };
     if let Some(cached) = cached {
-        crate::ui_service_log("list_devices_basic", "cache-hit", "");
         return cached;
     }
 
-    crate::ui_service_log("list_devices_basic", "begin", "");
     let host_apk_version = host_expected_apk_version();
     let daemon_apk_version = host_build_revision_from_health().unwrap_or_default();
     let svc = crate::service::service_status_blocking();
-    if !svc.available || !svc.installed || !svc.active {
-        crate::ui_service_log(
-            "list_devices_basic",
-            "warn",
-            "service inactive; continuing with adb-only listing",
-        );
-    }
-
     let base_stream_port = crate::wbeam_stream_port();
     let control_port = crate::wbeam_control_port();
     let mut port_map = load_device_port_map();
@@ -1335,7 +1325,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
     let (serials, unready_devices) = match adb_devices() {
         Ok(v) => v,
         Err(err) => {
-            crate::ui_service_log("list_devices_basic", "error", &err);
+            crate::ui_service_log_news("list_devices_basic", "error", &err);
             return DevicesBasicResponse {
                 host_apk_version,
                 daemon_apk_version,
@@ -1431,11 +1421,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
     if port_map_changed {
         let _ = save_device_port_map(&port_map);
     }
-    crate::ui_service_log(
-        "list_devices_basic",
-        "ok",
-        &format!("devices={}", response.devices.len()),
-    );
+    crate::ui_service_log_news("list_devices_basic", "ok", &format!("devices={}", response.devices.len()));
     devices_cache().store(generation, now_epoch_ms(), response.clone());
     response
 }

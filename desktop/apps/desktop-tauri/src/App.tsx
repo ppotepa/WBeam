@@ -35,6 +35,8 @@ import { forgetDevice, loadKnownDevices, rememberDevices, type KnownDevice } fro
 import type { DeviceBasic, NewRelease, SessionUse } from "./types";
 
 const POLL_MS = 1200;
+// Nobody sees a hidden window; it only has to notice what comes and goes.
+const HIDDEN_POLL_MS = 5000;
 
 export default function App() {
   const api = new HostApiManager();
@@ -259,12 +261,13 @@ export default function App() {
   onMount(() => {
     let disposed = false;
     const poller = createPollingLoop({
-      delayMs: POLL_MS,
+      delayMs: () => document.hidden ? HIDDEN_POLL_MS : POLL_MS,
       // A hidden window keeps looking when something waits for it.
       shouldPoll: () => (!document.hidden || background() || anyStartsByItself(session.hostProbe()))
         && session.deviceActionBusy().length === 0
         && !session.refreshInFlight(),
-      work: () => session.refreshSnapshot({ silent: true, forceDevices: false }),
+      // Hidden, the waits are already long, so every look includes the devices.
+      work: () => session.refreshSnapshot({ silent: true, forceDevices: document.hidden }),
       onError: (err) => console.error("Background status refresh failed", err),
     });
     const refreshVisible = () => {

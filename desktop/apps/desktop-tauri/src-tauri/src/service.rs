@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -64,57 +65,54 @@ pub(crate) async fn service_status() -> ServiceStatus {
 }
 
 pub(crate) fn service_status_blocking() -> ServiceStatus {
-    crate::ui_service_log("service_status", "begin", "");
-    if !command_exists("systemctl") {
-        let status = ServiceStatus {
+    // One question with every answer in it: the panel asks with each look.
+    let mut cmd = Command::new("systemctl");
+    cmd.args(["--user", "show", "-p", "LoadState,ActiveState,SubState,UnitFileState", SERVICE_NAME]);
+    apply_systemctl_user_env(&mut cmd);
+    let shown = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(6), "systemctl show");
+    let status = match shown {
+        Err(_) if !command_exists("systemctl") => ServiceStatus {
             available: false,
             installed: false,
             active: false,
             enabled: false,
             summary: "systemctl not available".to_string(),
-        };
-        crate::ui_service_log("service_status", "ok", "systemctl missing");
-        return status;
-    }
+        },
+        shown => {
+            let text = shown
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                .unwrap_or_default();
+            let mut status = status_of(&text, unit_file_path().exists());
+            if !status.active {
+                if let Some(lock_hint) = daemon_lock_hint() {
+                    status.summary.push_str(&format!("; {lock_hint}"));
+                }
+            }
+            status
+        }
+    };
+    crate::ui_service_log_news("service_status", "ok", &status.summary);
+    status
+}
 
-    let load_state = systemctl_show_prop("LoadState").unwrap_or_default();
-    let active_state = systemctl_state("is-active").unwrap_or_default();
-    let sub_state = systemctl_show_prop("SubState").unwrap_or_default();
-    let installed = load_state == "loaded" || unit_file_path().exists();
+/// Reads what `systemctl show` says, a "Name=value" line for each property.
+fn status_of(shown: &str, unit_file: bool) -> ServiceStatus {
+    let value = |name: &str| {
+        shown.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default()
+    };
+    let installed = value("LoadState") == "loaded" || unit_file;
     // Treat transitional systemd states as active from UI perspective to avoid
     // "double click start" behavior when service is still activating.
-    let active = matches!(
-        active_state.as_str(),
-        "active" | "activating" | "reloading"
+    let active_state = value("ActiveState");
+    let active = matches!(active_state, "active" | "activating" | "reloading");
+    let enabled = value("UnitFileState") == "enabled";
+    let summary = format!(
+        "installed={installed} active={active} enabled={enabled} state={active_state} sub_state={}",
+        value("SubState")
     );
-    let enabled = systemctl_state("is-enabled").as_deref() == Some("enabled");
-
-    let mut summary = format!(
-        "installed={} active={} enabled={} state={} sub_state={}",
-        installed, active, enabled, active_state, sub_state
-    );
-    if !active {
-        if let Some(lock_hint) = daemon_lock_hint() {
-            summary.push_str(&format!("; {lock_hint}"));
-        }
-    }
-
-    let status = ServiceStatus {
-        available: true,
-        installed,
-        active,
-        enabled,
-        summary,
-    };
-    crate::ui_service_log(
-        "service_status",
-        "ok",
-        &format!(
-            "installed={} active={} enabled={} state={} sub_state={}",
-            status.installed, status.active, status.enabled, active_state, sub_state
-        ),
-    );
-    status
+    ServiceStatus { available: true, installed, active, enabled, summary }
 }
 
 pub(crate) fn systemctl_show_prop(prop: &str) -> Option<String> {
@@ -178,21 +176,10 @@ pub(crate) fn ensure_systemctl() -> Result<(), String> {
 }
 
 pub(crate) fn apply_systemctl_user_env(cmd: &mut Command) {
-    let uid = Command::new("id")
-        .arg("-u")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| {
-            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if txt.is_empty() {
-                None
-            } else {
-                Some(txt)
-            }
-        });
+    // The owner of this entry is us; no need to run `id` for every question.
+    let uid = fs::metadata("/proc/self").map(|own| own.uid());
 
-    if let Some(uid) = uid {
+    if let Ok(uid) = uid {
         let runtime = format!("/run/user/{uid}");
         cmd.env("XDG_RUNTIME_DIR", &runtime);
         cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={runtime}/bus"));
@@ -424,7 +411,7 @@ pub(crate) fn service_unit_content(previous_unit: &str) -> String {
 
 #[cfg(test)]
 mod service_unit_migration_tests {
-    use super::{named_streamer, preserved_service_environment, render_unit, write_streamer_entry};
+    use super::{named_streamer, preserved_service_environment, render_unit, status_of, write_streamer_entry};
     use std::fs;
     use std::path::Path;
 
@@ -520,6 +507,21 @@ Environment=WBEAM_RUST_STREAMER_BIN=/elsewhere
         write_streamer_entry(&file, Path::new(crate::PACKAGED_ROOT), None).unwrap();
         assert!(!file.exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_systemd_says_of_the_service_is_shown_as_it_is() {
+        // In systemd's own order, which is not the order asked for.
+        let running = "SubState=running\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled\n";
+        let status = status_of(running, false);
+        assert!(status.installed && status.active && status.enabled, "{}", status.summary);
+        let stopped = "LoadState=loaded\nActiveState=inactive\nSubState=dead\nUnitFileState=disabled\n";
+        let status = status_of(stopped, false);
+        assert!(status.installed && !status.active && !status.enabled, "{}", status.summary);
+        let none = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n";
+        assert!(!status_of(none, false).installed);
+        // Written and not yet read by systemd.
+        assert!(status_of(none, true).installed);
     }
 
     #[test]
