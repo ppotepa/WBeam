@@ -10,6 +10,7 @@
 //! finger that is on the glass at that moment. A finger that is missing was
 //! lifted, so a merged message can't leave one pressed. An empty message of the
 //! other type says that the device took the fingers away, which is no click.
+//! Pen, mouse, keys and text have types of their own. Unknown types are ignored.
 
 use gstreamer::glib::{compute_hmac_for_data, ChecksumType};
 
@@ -19,6 +20,11 @@ const HEADER_LEN: usize = 3;
 const SIGNATURE_LEN: usize = 16;
 const TYPE_TOUCH: u8 = 1;
 const TYPE_CANCEL: u8 = 2;
+const TYPE_PEN: u8 = 3;
+const TYPE_KEY: u8 = 4;
+const TYPE_TEXT: u8 = 5;
+const TYPE_MOUSE: u8 = 6;
+const TYPE_VIEW: u8 = 8;
 const TIME_LEN: usize = 4;
 const CONTACT_LEN: usize = 5;
 pub(super) const MAX_CONTACTS: usize = 10;
@@ -39,6 +45,43 @@ pub(super) enum Event {
     Refused,
     Touch(u32, Vec<Contact>),
     Cancel,
+    Pen(Pen),
+    /// A Linux evdev key code.
+    Key(u16, bool),
+    Text(String),
+    Mouse(Mouse),
+    /// The pixels that the app can fill now.
+    View(u16, u16),
+}
+
+/// The pen's state. No flags: it left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Pen {
+    pub flags: u8,
+    pub x: u16,
+    pub y: u16,
+    pub pressure: u16,
+    /// Degrees, to the right and towards the user positive.
+    pub tilt: (i8, i8),
+}
+
+pub(super) mod pen {
+    pub const IN_RANGE: u8 = 1;
+    pub const TIP: u8 = 2;
+    pub const ERASER: u8 = 4;
+    pub const FIRST_BUTTON: u8 = 8;
+    pub const SECOND_BUTTON: u8 = 16;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mouse {
+    pub x: u16,
+    pub y: u16,
+    /// 1 left, 2 right, 4 middle.
+    pub buttons: u8,
+    /// 120 is one step, down and to the right positive.
+    pub wheel_y: i16,
+    pub wheel_x: i16,
 }
 
 pub(super) struct Decoder {
@@ -73,9 +116,17 @@ impl Decoder {
                 events.push(Event::Accepted);
             }
             self.accepted += 1;
+            let payload = &body[HEADER_LEN..];
             match body[0] {
-                TYPE_TOUCH => events.extend(parse_touch(&body[HEADER_LEN..])),
+                TYPE_TOUCH => events.extend(parse_touch(payload)),
                 TYPE_CANCEL => events.push(Event::Cancel),
+                TYPE_PEN => events.extend(parse_pen(payload)),
+                TYPE_KEY => events.extend(parse_key(payload)),
+                TYPE_TEXT => {
+                    events.extend(std::str::from_utf8(payload).ok().map(|text| Event::Text(text.into())));
+                }
+                TYPE_MOUSE => events.extend(parse_mouse(payload)),
+                TYPE_VIEW => events.extend(parse_view(payload)),
                 _ => {}
             }
         }
@@ -125,6 +176,40 @@ fn parse_touch(payload: &[u8]) -> Option<Event> {
     unique.then_some(Event::Touch(time, contacts))
 }
 
+fn parse_pen(payload: &[u8]) -> Option<Event> {
+    let payload: &[u8; 13] = payload.try_into().ok()?;
+    // The first four bytes are the time on the device.
+    let [_, _, _, _, flags, x0, x1, y0, y1, p0, p1, tilt_x, tilt_y] = *payload;
+    Some(Event::Pen(Pen {
+        flags,
+        x: u16::from_be_bytes([x0, x1]),
+        y: u16::from_be_bytes([y0, y1]),
+        pressure: u16::from_be_bytes([p0, p1]),
+        tilt: (tilt_x as i8, tilt_y as i8),
+    }))
+}
+
+fn parse_key(payload: &[u8]) -> Option<Event> {
+    let [code0, code1, down]: [u8; 3] = payload.try_into().ok()?;
+    Some(Event::Key(u16::from_be_bytes([code0, code1]), down != 0))
+}
+
+fn parse_mouse(payload: &[u8]) -> Option<Event> {
+    let [x0, x1, y0, y1, buttons, v0, v1, h0, h1]: [u8; 9] = payload.try_into().ok()?;
+    Some(Event::Mouse(Mouse {
+        x: u16::from_be_bytes([x0, x1]),
+        y: u16::from_be_bytes([y0, y1]),
+        buttons,
+        wheel_y: i16::from_be_bytes([v0, v1]),
+        wheel_x: i16::from_be_bytes([h0, h1]),
+    }))
+}
+
+fn parse_view(payload: &[u8]) -> Option<Event> {
+    let [w0, w1, h0, h1]: [u8; 4] = payload.try_into().ok()?;
+    Some(Event::View(u16::from_be_bytes([w0, w1]), u16::from_be_bytes([h0, h1])))
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -152,6 +237,13 @@ pub(super) mod tests {
     }
 
     pub(in crate::input) const CANCEL: [u8; 3] = [TYPE_CANCEL, 0, 0];
+
+    pub(in crate::input) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![kind];
+        out.extend((payload.len() as u16).to_be_bytes());
+        out.extend(payload);
+        out
+    }
 
     pub(in crate::input) fn touch(contacts: &[(u8, u16, u16)]) -> Vec<u8> {
         touch_at(0, contacts)
@@ -228,6 +320,33 @@ pub(super) mod tests {
         let mut decoder = Decoder::new(KEY, SESSION);
         assert_eq!(decoder.push(&good).len(), 2);
         assert_eq!(decoder.push(&good), [Event::Refused], "sent a second time");
+    }
+
+    #[test]
+    fn pen_keys_text_and_mouse_are_read() {
+        let mut signer = Signer::new(KEY, SESSION);
+        let pen = [0, 0, 0, 9, 3, 1, 2, 3, 4, 255, 255, 246, 45];
+        let bytes = [
+            signer.seal(&message(TYPE_PEN, &pen)),
+            signer.seal(&message(TYPE_KEY, &[0, 30, 1])),
+            signer.seal(&message(TYPE_TEXT, "zaż\n".as_bytes())),
+            signer.seal(&message(TYPE_MOUSE, &[1, 2, 3, 4, 5, 0, 120, 255, 136])),
+            signer.seal(&message(TYPE_VIEW, &[7, 208, 4, 176])),
+            // Cut short, and not text.
+            signer.seal(&message(TYPE_PEN, &pen[1..])),
+            signer.seal(&message(TYPE_KEY, &[0, 30])),
+            signer.seal(&message(TYPE_TEXT, &[0xff])),
+        ]
+        .concat();
+        let events = Decoder::new(KEY, SESSION).push(&bytes);
+        assert_eq!(events, [
+            Event::Accepted,
+            Event::Pen(Pen { flags: 3, x: 258, y: 772, pressure: 65_535, tilt: (-10, 45) }),
+            Event::Key(30, true),
+            Event::Text("zaż\n".into()),
+            Event::Mouse(Mouse { x: 258, y: 772, buttons: 5, wheel_y: 120, wheel_x: -120 }),
+            Event::View(2000, 1200),
+        ]);
     }
 
     #[test]

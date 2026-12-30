@@ -12,6 +12,7 @@ use gstreamer as gst;
 use crate::cli::{CaptureBackend, ResolvedConfig, WaylandSourceType};
 use crate::gnome;
 
+pub(crate) use backend::mutter::{Call, Remote};
 pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, PipeWireStream, Source};
 
 // ─── Structured machine-readable event protocol ──────────────────────────────
