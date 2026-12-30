@@ -11,6 +11,8 @@
 # ROOT is like try-picture.sh takes it, with the panel as bin/wbeam-desktop-tauri
 # (build it as build_package.sh does, into WBEAM_PANEL_TARGET_DIR).
 # WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME only).
+# WBEAM_TEST_PICTURES=DIR takes the pictures of docs/images into DIR instead of
+# the trial (GNOME only; see doc_pictures.py for what else that needs).
 set -Eeuo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(realpath "${1:?the directory of WayBeam}")"
@@ -49,6 +51,12 @@ trap 'for pid in $(cat "$XDG_RUNTIME_DIR"/systemctl/pid 2>/dev/null) $(jobs -p);
 until_true() { local i; for ((i = 0; i < 100; i++)); do "$@" && return 0; sleep 0.2; done; echo "[panel] waited in vain: $*" >&2; return 1; }
 
 export PATH="$log/bin:$PATH" WBEAM_FAKE_ADB="$log/adb"
+monitor=1280x1024
+if [[ -n "${WBEAM_TEST_PICTURES:-}" ]]; then
+  export WBEAM_FAKE_MODEL="My tablet"
+  # Room for the longest dialog at two pixels per point.
+  monitor=1920x3600
+fi
 # As a desktop session has it; a test of another language sets its own.
 export LANG=C.UTF-8
 unset LC_ALL LC_CTYPE LANGUAGE
@@ -61,7 +69,9 @@ until_true test -S "$XDG_RUNTIME_DIR/pipewire-0"
 wireplumber > "$log/wireplumber.log" 2>&1 &
 if [[ "$desktop" == gnome ]]; then
   export XDG_CURRENT_DESKTOP=GNOME
-  gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x1024 > "$log/shell.log" 2>&1 &
+  # Nothing of the desktop's own may cover the window in a picture.
+  if [[ -n "${WBEAM_TEST_PICTURES:-}" ]]; then gsettings set org.gnome.desktop.notifications show-banners false; fi
+  gnome-shell --headless --wayland --no-x11 --virtual-monitor $monitor > "$log/shell.log" 2>&1 &
   until_true grep -qs "GNOME Shell started" "$log/shell.log"
 else
   export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
@@ -73,4 +83,8 @@ gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
 # Services started by systemd get the session's variables, without the panel's.
 env > "$log/session.env"
 
-python3 -u "$here/try_panel.py" "$desktop"
+if [[ -n "${WBEAM_TEST_PICTURES:-}" ]]; then
+  python3 -u "$here/doc_pictures.py"
+else
+  python3 -u "$here/try_panel.py" "$desktop"
+fi
