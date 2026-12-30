@@ -15,6 +15,10 @@ pub(super) const RISING_MS: f64 = 40.0;
 const BASE_WINDOW: Duration = Duration::from_secs(60);
 /// A second with fewer pictures says nothing about the way.
 const FEW_FRAMES: u64 = 3;
+/// Some decoders show a picture only when the next one arrives. With fewer than
+/// 30 a second that wait looks like a queue, so the rest of the time between two
+/// pictures is no part of one.
+const MOVING_MS: f64 = 1_000.0 / 30.0;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Delays {
@@ -38,7 +42,8 @@ impl Delays {
         }
         self.seconds.push_back((now, smallest_ms));
         let base = self.seconds.iter().map(|(_, ms)| *ms).fold(smallest_ms, f64::min);
-        let queue = smallest_ms - base;
+        let held = (1_000.0 / frames as f64 - MOVING_MS).max(0.0);
+        let queue = (smallest_ms - base - held).max(0.0);
         self.draining = queue < self.queue - RISING_MS / 2.0;
         self.queue = queue;
         self.high = if queue > QUEUE_MS { self.high.saturating_add(1) } else { 0 };

@@ -167,6 +167,26 @@ fn a_lower_rate_that_helps_is_lowered_further() {
 }
 
 #[test]
+fn pictures_that_a_decoder_keeps_until_the_next_are_no_queue() {
+    let mut rate = RateControl::new(20_000, 20_000, false);
+    let start = Instant::now();
+    let at = |second| start + Duration::from_secs(second);
+    for second in 0..5 {
+        rate.delayed(30.0, 60, at(second));
+    }
+    // Typing: five pictures a second, each shown when the next one is there.
+    for second in 5..15 {
+        rate.delayed(220.0, 5, at(second));
+        assert_eq!(rate.queued(at(second)), None);
+    }
+    // A connection that carries eight a second holds them far longer.
+    for second in 15..17 {
+        rate.delayed(1_200.0, 8, at(second));
+    }
+    assert!(rate.queued(at(16)).is_some());
+}
+
+#[test]
 fn the_rate_never_falls_below_what_text_needs() {
     let mut run = Run::new(12_000);
     run.seconds(100, Some(Problem::Link { through_kbps: 500, waiting_kbit: 9_000, sure: false }));
