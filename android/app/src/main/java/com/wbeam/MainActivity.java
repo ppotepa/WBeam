@@ -24,6 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -116,10 +117,10 @@ public class MainActivity extends AppCompatActivity {
         }
         setContentView(R.layout.activity_main);
 
-        sound = new SoundPlayer(getSystemService(AudioManager.class));
+        sound = new SoundPlayer(ContextCompat.getSystemService(this, AudioManager.class));
         // The volume keys change the computer's sound, also before there is any.
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        clipboardManager = getSystemService(ClipboardManager.class);
+        clipboardManager = ContextCompat.getSystemService(this, ClipboardManager.class);
         clipboard = new ClipboardSync(new SystemClipboard(clipboardManager));
         bindViews();
         immersiveModeController.enterFullscreen();
@@ -307,7 +308,7 @@ public class MainActivity extends AppCompatActivity {
                 this::liveBarText,
                 this::disconnect,
                 this::toggleKeyboard,
-                () -> getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
+                () -> ContextCompat.getSystemService(this, AccessibilityManager.class).isTouchExplorationEnabled()
         );
         typing = findViewById(R.id.typing);
         typing.setTarget(this::input);
@@ -374,7 +375,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void toggleKeyboard() {
-        InputMethodManager keyboards = getSystemService(InputMethodManager.class);
+        InputMethodManager keyboards = ContextCompat.getSystemService(this, InputMethodManager.class);
         if (keyboardHeight > 0) {
             keyboards.hideSoftInputFromWindow(typing.getWindowToken(), 0);
         } else {
