@@ -47,9 +47,6 @@ pub enum DesktopFlavor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
     WaylandPortal,
-    X11Gst,
-    /// Kernel-level EVDI virtual display (user-requested override, not auto-detected).
-    Evdi,
     UnsupportedHost,
 }
 
@@ -131,7 +128,6 @@ pub trait HostBackendResolver: Send + Sync {
 /// - Wayland -> Wayland Portal
 /// - X11 / tty / unknown -> no automatic capture backend
 /// EVDI is independently advertised when a real kernel DRM card is present.
-/// Legacy X11 types and implementation remain in source but are not defaults.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DefaultHostBackendResolver;
 
@@ -192,18 +188,17 @@ impl HostProbe {
         self.available_backends().contains(&backend)
     }
 
+    /// Why no capture backend can be used here, for the user.
     pub fn unsupported_reason(&self) -> String {
-        match self.capture_mode {
-            CaptureMode::WaylandPortal => "streaming is supported".to_string(),
-            CaptureMode::X11Gst => "Legacy X11 capture is unavailable in this release; use EVDI or Wayland Portal".to_string(),
-            CaptureMode::Evdi => "streaming is supported".to_string(),
-            CaptureMode::UnsupportedHost => format!(
-                "unsupported host environment: os={} session={} desktop={}",
-                self.os_name(),
-                self.session_name(),
-                self.desktop_name()
-            ),
+        if self.session == SessionKind::X11 {
+            return "WayBeam needs a Wayland session. Log out, choose a Wayland session on the login screen and try again.".to_string();
         }
+        format!(
+            "unsupported host environment: os={} session={} desktop={}",
+            self.os_name(),
+            self.session_name(),
+            self.desktop_name()
+        )
     }
 
     pub fn os_name(&self) -> &'static str {
@@ -242,16 +237,13 @@ impl HostProbe {
     pub fn capture_mode_name(&self) -> &'static str {
         match self.capture_mode {
             CaptureMode::WaylandPortal => "wayland_portal",
-            CaptureMode::X11Gst => "x11_gst",
-            CaptureMode::Evdi => "evdi",
             CaptureMode::UnsupportedHost => "unsupported_host",
         }
     }
 
-    /// Returns only the release-supported capture backends. X11 remains a
-    /// dormant legacy implementation and must not be advertised or selected.
+    /// The capture backends that a start can use.
     pub fn available_backends(&self) -> Vec<&'static str> {
-        release_backends(self.capture_mode, Self::evdi_device_available())
+        release_backends(self.session, self.capture_mode, Self::evdi_device_available())
     }
 
     /// Reports usable EVDI capability only after a DRM card node exists.
@@ -265,8 +257,15 @@ impl HostProbe {
 
 // Pure release policy: keep backend advertisement independent of the
 // process environment so it can be tested without a DRM device.
-fn release_backends(default: CaptureMode, evdi_available: bool) -> Vec<&'static str> {
+fn release_backends(
+    session: SessionKind,
+    default: CaptureMode,
+    evdi_available: bool,
+) -> Vec<&'static str> {
     let mut backends = Vec::new();
+    if session == SessionKind::X11 {
+        return backends;
+    }
     if default == CaptureMode::WaylandPortal {
         backends.push("wayland_portal");
     }
@@ -334,21 +333,14 @@ mod release_capture_policy_tests {
     fn wayland_default_is_portal() {
         let probe = HostProbe::from_facts(&facts(SessionKind::Wayland), &DefaultHostBackendResolver);
         assert_eq!(probe.capture_mode, CaptureMode::WaylandPortal);
-        assert_eq!(release_backends(probe.capture_mode, false), vec!["wayland_portal"]);
+        assert_eq!(release_backends(probe.session, probe.capture_mode, false), vec!["wayland_portal"]);
     }
 
     #[test]
-    fn x11_default_is_not_legacy_capture() {
+    fn an_x11_session_offers_nothing_and_asks_for_wayland() {
         let probe = HostProbe::from_facts(&facts(SessionKind::X11), &DefaultHostBackendResolver);
-        assert_eq!(probe.capture_mode, CaptureMode::UnsupportedHost);
-        assert!(release_backends(probe.capture_mode, false).is_empty());
-        assert_eq!(release_backends(probe.capture_mode, true), vec!["evdi"]);
-    }
-
-    #[test]
-    fn legacy_resolver_value_is_not_release_advertised() {
-        assert!(release_backends(CaptureMode::X11Gst, false).is_empty());
-        assert_eq!(release_backends(CaptureMode::X11Gst, true), vec!["evdi"]);
+        assert!(release_backends(probe.session, probe.capture_mode, true).is_empty());
+        assert!(probe.unsupported_reason().contains("needs a Wayland session"));
     }
 }
 
@@ -424,7 +416,6 @@ impl HostFacts {
         let desktop = detect_desktop(&env);
         let display = detect_x11_display(&env);
         let wayland_display = env.get("WAYLAND_DISPLAY").map(str::to_string);
-        // "remote" is used to guard backends that rely on real RandR outputs.
         // SSH by itself is not enough to mark the session as remote: developers often run
         // commands over SSH while targeting the local :0 Xorg session (no forwarding).
         let ssh = env::var_os("SSH_CONNECTION").is_some();
