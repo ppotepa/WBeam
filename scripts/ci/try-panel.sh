@@ -29,8 +29,6 @@ if [[ "$(id -u)" == 0 ]]; then
   chmod a+w $installed/VERSION.txt
   printf '#!/bin/sh\nWBEAM_ROOT=%s exec %s/bin/wbeam-desktop-tauri "$@"\n' $installed $installed > /usr/bin/waybeam-desktop
   chmod 755 /usr/bin/waybeam-desktop
-  [[ "$desktop" != kde ]] || sed "s#^Exec=.*#Exec=$installed/bin/wbeamd-streamer#" "$here/../../config/waybeam-streamer.desktop" \
-    > /usr/share/applications/waybeam-streamer.desktop
   id somebody > /dev/null 2>&1 || useradd -m somebody
   uid="$(id -u somebody)"
   install -d -m 700 -o somebody -g somebody "/run/user/$uid"

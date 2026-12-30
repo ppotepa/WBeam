@@ -131,7 +131,7 @@ test("a running picture shows its size now, and says that GNOME's added display 
   const turned = stats({ size: "1600x2560" });
   const live = { streamState: "STREAMING" };
   const added = view({ stats: turned, use: "extend", startingBackend: "gnome" }, live).detail;
-  assert.match(added, /^1600 × 2560, .*turns with the device$/);
+  assert.match(added, /^1600 × 2560, .*\n.*turns with the device$/);
   for (const over of [{ use: "mirror", startingBackend: "gnome" }, { use: "extend", startingBackend: "evdi" }]) {
     assert.doesNotMatch(view({ stats: turned, ...over }, live).detail, /turns/);
   }

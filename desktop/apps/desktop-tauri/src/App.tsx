@@ -17,7 +17,7 @@ import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
 import {
   driverWanted, mirrorBackend, mirrorsSilently, resolveExtendBackend,
 } from "./managers/backendPolicy";
-import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
+import { describeDevice, isSessionActive, otherWay, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
 import { createFileTransfers } from "./managers/fileTransfer";
 import { HostApiManager } from "./managers/hostApiManager";
@@ -72,6 +72,11 @@ export default function App() {
   const streamsActive = () => session.devices().some((device) => isSessionActive(device.streamState));
   const canExtend = () => resolveExtendBackend("auto", session.hostProbe()) !== null;
   const canMirror = () => mirrorBackend(session.hostProbe()) !== null;
+  // KDE adds a display by itself, once it has seen that WayBeam may ask it to.
+  const kdeNotReady = () => {
+    const probe = session.hostProbe();
+    return probe.reachable && probe.supported && probe.desktop === "kde" && !probe.availableBackends.includes("kde");
+  };
   const upgradeAvailable = () => session.service().active
     && session.daemonVersion().length > 0
     && session.hostVersion().length > 0
@@ -159,6 +164,10 @@ export default function App() {
     if (!session.service().installed) await session.callServiceAction("service_install");
     if (session.service().installed && !session.service().active) await session.callServiceAction("service_start");
     await session.refreshSnapshot({ silent: true, forceDevices: true });
+    // The pressed button is gone with the set-up; go on with what came instead.
+    if (document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(".devices li, .guide summary")?.focus();
+    }
   }
 
   async function extendToAll(): Promise<void> {
@@ -381,11 +390,18 @@ export default function App() {
             </section>
           </Show>
 
+          <Show when={session.service().active && kdeNotReady()}>
+            <section class="setup" aria-labelledby="kde-title">
+              <h2 id="kde-title">{t("app.kdeTitle")}</h2>
+              <p>{t("app.kdeText")}</p>
+            </section>
+          </Show>
+
           <Show when={session.service().active && session.hostProbe().reachable && session.hostProbe().supported && !canExtend()}>
             <section class="setup" aria-labelledby="capture-title">
               <h2 id="capture-title">{t("app.captureTitle")}</h2>
               <p>{t(canMirror() ? "app.captureMirrorOnly" : "app.captureNone")}</p>
-              <button class="btn primary wide" onClick={() => setSettingsOpen(true)}>
+              <button class="btn wide" classList={{ primary: !kdeNotReady() }} onClick={() => setSettingsOpen(true)}>
                 <MonitorUp size={17} /> {t("app.captureSetUp")}
               </button>
             </section>
@@ -422,6 +438,10 @@ export default function App() {
                   <Show when={findDevice(serial)}>
                     {(device) => {
                       const extendBackend = () => resolveUseBackend("extend", optionsOf(serial), session.hostProbe());
+                      const alsoBy = () => {
+                        const other = otherWay(device(), session.devices());
+                        return other && (other.usbState ? "cable" : "wifi");
+                      };
                       return (
                         <DeviceCard
                           device={device()}
@@ -429,9 +449,11 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
+                          needsLogin={kdeNotReady()}
                           mirrorAsks={!mirrorsSilently(session.hostProbe())}
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
+                          alsoBy={alsoBy()}
                           onReplace={replaceStart(serial)}
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}
