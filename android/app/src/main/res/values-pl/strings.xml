@@ -21,6 +21,12 @@
     <string name="screen_error_title">Komputer zgłosił problem</string>
     <string name="screen_error_text">%2$s Uruchom ponownie w %1$s na komputerze.</string>
     <string name="screen_error_unknown_text">Obraz się nie uruchomił albo nagle się zatrzymał. Uruchom ponownie w %1$s na komputerze.</string>
+    <string name="screen_cable_title">Połączono kablem</string>
+    <string name="screen_cable_text">W %1$s na komputerze połącz to urządzenie i uruchom obraz.</string>
+    <string name="screen_cable_busy_title">Nie można użyć kabla</string>
+    <string name="screen_cable_busy_text">Przeszkadza inne połączenie z komputerem. Wyłącz debugowanie bezprzewodowe, potem odłącz kabel i podłącz go ponownie.</string>
+    <string name="screen_cable_broken_title">Połączenie przez kabel zostało przerwane</string>
+    <string name="screen_cable_broken_text">Odłącz kabel, podłącz go ponownie i połącz z %1$s na komputerze.</string>
     <string name="screen_unknown_host">komputer</string>
     <string name="screen_try_again">Spróbuj ponownie</string>
     <string name="screen_details_show">Szczegóły</string>

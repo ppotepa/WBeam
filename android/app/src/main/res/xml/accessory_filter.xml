@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The computer by cable without USB debugging, as it names itself. -->
+<resources>
+    <usb-accessory
+        manufacturer="WayBeam"
+        model="Extra display"
+        version="1" />
+</resources>

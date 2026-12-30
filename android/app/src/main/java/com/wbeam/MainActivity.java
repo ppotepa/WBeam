@@ -2,6 +2,7 @@ package com.wbeam;
 
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -53,6 +54,7 @@ import com.wbeam.ui.BuildRevisionGuard;
 import com.wbeam.ui.LiveBarController;
 import com.wbeam.ui.LiveStats;
 import com.wbeam.ui.state.MainDaemonState;
+import com.wbeam.usb.CableLink;
 
 import org.json.JSONObject;
 
@@ -109,8 +111,13 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // The saved session is newer than the intent, which stays that of the first launch.
-        if (!applySession(savedInstanceState) && !applySession(extrasOf(getIntent()))) {
+        boolean launched = savedInstanceState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0;
+        if (launched && applySession(extrasOf(getIntent()))) {
+            CableLink.replacedByAdb();
+        } else if (CableLink.state() != CableLink.State.SESSION
+                // The saved session is newer than the intent, which stays that of the first launch.
+                && !applySession(savedInstanceState) && !applySession(extrasOf(getIntent()))) {
             // Opened from the launcher, perhaps while the picture is already on.
             HostApiClient.setSessionIdentity(
                     SessionStore.restore(getCacheDir(), HostApiClient.getSessionIdentity()));
@@ -128,6 +135,7 @@ public class MainActivity extends AppCompatActivity {
         statusPoller = createStatusPoller();
         streamCoordinator = createStreamCoordinator(metricsReporter);
         keepClearOfCutouts();
+        CableLink.listen(this::onCableChanged);
         refreshConnectionScreen();
     }
 
@@ -136,9 +144,11 @@ public class MainActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         SessionIdentity previous = HostApiClient.getSessionIdentity();
-        if (applySession(extrasOf(intent))
-                && !HostApiClient.getSessionIdentity().sameSession(previous)) {
-            forgetSession();
+        if (applySession(extrasOf(intent))) {
+            CableLink.replacedByAdb();
+            if (!HostApiClient.getSessionIdentity().sameSession(previous)) {
+                forgetSession();
+            }
         }
         // onResume follows and polls at once.
     }
@@ -165,6 +175,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Also after Android's question about the cable, which ends here.
+        CableLink.openAttached(this);
         statusPoller.start(); // at once, also after a launch for another session
         immersiveModeController.enforceImmersiveModeIfNeeded();
     }
@@ -174,6 +186,12 @@ public class MainActivity extends AppCompatActivity {
         clipboardManager.removePrimaryClipChangedListener(clipboardChanged);
         statusPoller.stop();
         super.onStop();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        CableLink.screenChanged();
     }
 
     @Override
@@ -205,6 +223,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         activityTornDown = true;
+        CableLink.listen(null);
         statusPoller.stop();
         liveBar.hide();
         streamCoordinator.stopLiveView(); // joins the player thread
@@ -265,6 +284,28 @@ public class MainActivity extends AppCompatActivity {
         daemon.service = UNKNOWN_VALUE;
         daemon.buildRevision = UNKNOWN_VALUE;
         refreshConnectionScreen();
+    }
+
+    private void onCableChanged(boolean forget) {
+        if (forget) {
+            forgetSession();
+        } else {
+            refreshConnectionScreen();
+        }
+        statusPoller.start();
+    }
+
+    private static ConnectionScreen.Kind cableScreen() {
+        switch (CableLink.state()) {
+            case WAITING:
+                return ConnectionScreen.Kind.CABLE_WAITING;
+            case PORT_BUSY:
+                return ConnectionScreen.Kind.CABLE_PORT_BUSY;
+            case BROKEN:
+                return ConnectionScreen.Kind.CABLE_BROKEN;
+            default:
+                return null;
+        }
     }
 
     @Override
@@ -590,6 +631,7 @@ public class MainActivity extends AppCompatActivity {
         input.hostName = UNKNOWN_VALUE.equals(daemon.hostName) ? null : daemon.hostName;
         input.video = localVideo;
         input.nowMs = SystemClock.elapsedRealtime();
+        input.cable = cableScreen();
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
         immersiveModeController.setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();

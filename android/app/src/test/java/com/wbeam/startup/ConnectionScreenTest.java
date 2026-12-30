@@ -47,6 +47,12 @@ public class ConnectionScreenTest {
         assertEquals(Kind.NOT_FOUND, kind());
     }
 
+    @Test public void aComputerOnTheCableWithoutAPictureIsNotCalledMissing() {
+        in.reachable = false;
+        in.cable = Kind.CABLE_WAITING;
+        assertEquals(Kind.CABLE_WAITING, kind());
+    }
+
     @Test public void onlyAMissingComputerHasAnAction() {
         for (Kind kind : Kind.values()) {
             assertEquals(kind.name(), kind == Kind.NOT_FOUND, kind.canTryAgain);
