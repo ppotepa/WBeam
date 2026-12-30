@@ -713,6 +713,7 @@ public class MainActivity extends AppCompatActivity {
                 return R.string.device_connecting;
             case H264TcpPlayer.STATE_UNSUPPORTED_CODEC:
                 return R.string.device_unsupported;
+            case H264TcpPlayer.STATE_UNKNOWN_COMPUTER:
             case "error":
                 return R.string.device_error;
             default:

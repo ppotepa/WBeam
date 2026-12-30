@@ -54,6 +54,11 @@ public final class MessageSender {
         waiting.add(ClientMessages.auth());
     }
 
+    /** What the computer has to answer to the first message; only one with the key can. */
+    public byte[] computerProof() throws GeneralSecurityException {
+        return ClientMessages.computerProof(key, sessionId);
+    }
+
     public void start() {
         Thread worker = new Thread(this::run, "wbeam-sender");
         worker.setDaemon(true);

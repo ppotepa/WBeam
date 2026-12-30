@@ -9,6 +9,7 @@ public final class LocalVideoState {
 
     private boolean showing;
     private boolean shownBefore;
+    private boolean computerUnknown;
     private String unsupportedCodec;
     private long waitingSinceMs = NOT_WAITING;
 
@@ -16,8 +17,11 @@ public final class LocalVideoState {
         showing = PLAYER_SHOWING.equals(state);
         if (showing) {
             shownBefore = true;
+            computerUnknown = false;
             unsupportedCodec = null;
             waitingSinceMs = NOT_WAITING;
+        } else if (H264TcpPlayer.STATE_UNKNOWN_COMPUTER.equals(state)) {
+            computerUnknown = true;
         } else if (H264TcpPlayer.STATE_UNSUPPORTED_CODEC.equals(state)) {
             unsupportedCodec = info;
         }
@@ -35,6 +39,7 @@ public final class LocalVideoState {
 
     /** A new run on the computer may send another codec or size, so it is tried again. */
     public void onNewRun() {
+        computerUnknown = false;
         unsupportedCodec = null;
         waitingSinceMs = NOT_WAITING;
     }
@@ -42,6 +47,7 @@ public final class LocalVideoState {
     public void reset() {
         showing = false;
         shownBefore = false;
+        computerUnknown = false;
         unsupportedCodec = null;
         waitingSinceMs = NOT_WAITING;
     }
@@ -54,6 +60,11 @@ public final class LocalVideoState {
     /** True when this session has already had a picture on this screen. */
     public boolean wasShownBefore() {
         return shownBefore;
+    }
+
+    /** True after what answered on the stream port could not prove the key, until a picture. */
+    boolean isComputerUnknown() {
+        return computerUnknown;
     }
 
     /** The codec or the picture size that this device cannot play, or null. */

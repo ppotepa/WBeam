@@ -5,6 +5,7 @@ import android.view.MotionEvent;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.security.GeneralSecurityException;
+import java.util.Arrays;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -63,6 +64,15 @@ final class ClientMessages {
     }
 
     /** The first message of a connection; the computer sends no picture before it. */
+    /** HMAC-SHA256(key, "computer" and the session), cut like a signature. */
+    static byte[] computerProof(String key, long sessionId) throws GeneralSecurityException {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(Charset.forName("US-ASCII")), "HmacSHA256"));
+        mac.update("computer".getBytes(Charset.forName("US-ASCII")));
+        return Arrays.copyOf(
+                mac.doFinal(ByteBuffer.allocate(8).putLong(sessionId).array()), SIGNATURE_LENGTH);
+    }
+
     static byte[] auth() {
         return new byte[]{TYPE_AUTH, 0, 1, VERSION};
     }
