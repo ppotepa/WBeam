@@ -19,6 +19,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -210,7 +211,8 @@ class Window:
     """A moving picture on the newest display, which reports presses."""
 
     def __init__(self):
-        self.output = LOG / "t-window.txt"
+        # Two may be open at once, and each has to write its own.
+        self.output = Path(tempfile.mkstemp(prefix="t-window-", suffix=".txt", dir=LOG)[1])
         with open(self.output, "w") as output:
             self.process = subprocess.Popen([sys.executable, "-W", "ignore", str(HERE / "touch_window.py"), "60"],
                                             stdout=output, stderr=subprocess.DEVNULL)
@@ -221,6 +223,7 @@ class Window:
     def close(self) -> None:
         self.process.kill()
         self.process.wait()
+        self.output.unlink()
 
 
 def picture_moves_and_nothing_is_held(app: App) -> None:
@@ -310,15 +313,31 @@ def holder() -> tuple[subprocess.Popen, int]:
     return child, int(line)
 
 
+def with_holder(lose) -> float:
+    """A client that holds things over a window goes away as `lose` makes it."""
+    window = Window()
+    try:
+        wait_for(lambda: "displays" in "".join(window.lines()), 8, "test window")
+        child, port = holder()
+        return lose(child, port)
+    finally:
+        window.close()
+
+
 def client_killed() -> float:
-    child, _ = holder()
-    child.kill()
-    child.wait()
-    return back(PROMISED["client killed"])
+    def lose(child, _):
+        child.kill()
+        child.wait()
+        return back(PROMISED["client killed"])
+    # Held over the bare desktop, a button would open GNOME's menu, which takes the next clicks.
+    return with_holder(lose)
 
 
 def route_lost() -> float:
-    child, port = holder()
+    return with_holder(drop_route)
+
+
+def drop_route(child, port: int) -> float:
     try:
         # Nothing takes the fourth band but what the filters put there.
         run("tc", "qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio", "bands", "4", "priomap",
