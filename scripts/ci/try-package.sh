@@ -18,11 +18,16 @@ case "$package" in
 esac
 left() { find /usr /etc /opt -name '*waybeam*' -o -name '*wbeam*' | sort; }
 before="$(left)"
-[[ -z "$older" ]] || install_package "$older" > /dev/null
+was=""
+if [[ -n "$older" ]]; then
+  install_package "$older" > /dev/null
+  was="$(waybeam version)"
+fi
 install_package "$package" > /tmp/install.log 2>&1 || { tail -30 /tmp/install.log; false; }
 
 version="$(waybeam version)"
-echo "[try] installed $version"
+if [[ "$version" == "$was" ]]; then echo "[try] the update left version $was"; false; fi
+echo "[try] installed $version${was:+ over $was}"
 root=/usr/lib/waybeam
 for program in "$root"/bin/*; do
   if ldd "$program" | grep 'not found'; then false; fi
