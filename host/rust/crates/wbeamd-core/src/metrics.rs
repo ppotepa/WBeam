@@ -207,10 +207,12 @@ impl DaemonCore {
         let late = previous.map_or(0, |previous| {
             client.too_late_frames.saturating_sub(previous.too_late_frames)
         });
-        // The streamer measures every few seconds while frames are shown.
+        // The streamer measures every second while frames are shown; each
+        // measurement counts once.
         let latency = inner
             .latency_at
-            .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(6))
+            .take()
+            .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(2))
             .map(|_| inner.metrics.kpi.e2e_latency_ms_p95);
         let drops = inner.metrics.transport_runtime.queue_drops;
         let Some(rate) = inner.rate.as_mut() else {
@@ -218,8 +220,9 @@ impl DaemonCore {
             return;
         };
         let before = rate.rate();
-        let (problem, reason) = congestion(client, late, drops, latency, waiting, before).unzip();
-        let changed = rate.report(problem, now);
+        let queued = rate.queued(now);
+        let (problem, reason) = congestion(client, late, drops, latency, waiting, before, queued).unzip();
+        let changed = rate.report(problem, client, now);
         inner.metrics.adaptive_level = rate.level();
         let metrics = &mut inner.metrics;
         let events = match problem {
@@ -240,8 +243,6 @@ impl DaemonCore {
         };
         metrics.adaptive_events = metrics.adaptive_events.saturating_add(1);
         info!(run_id = inner.run_id, kbps, action, reason = %metrics.adaptive_reason, "data rate changed");
-        // What was measured led to this; only newer values count.
-        inner.latency_at = None;
         inner.send_rate(kbps);
     }
 

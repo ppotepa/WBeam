@@ -733,8 +733,9 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
     assert!(session.lines("launches")[0].contains("--bitrate-kbps 27648 "));
     session.settle().await;
 
-    session.report_queued(3).await;
-    session.report_queued(3).await;
+    for _ in 0..3 {
+        session.report_queued(3).await;
+    }
     assert_eq!(session.heard(1).await, ["bitrate 19353"]);
     let metrics = session.core.metrics().await;
     assert_eq!(metrics.base.active_config.bitrate_kbps, 19_353);
@@ -744,10 +745,11 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
     );
 
     // The latency that the streamer measures is shown, and counts too.
-    session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
     session.core.inner.lock().await.rate = Some(RateControl::new(27_648, 19_353, false));
-    session.report_queued(0).await;
-    session.report_queued(0).await;
+    for _ in 0..3 {
+        session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
+        session.report_queued(0).await;
+    }
     assert_eq!(session.heard(2).await[1], "bitrate 13547");
     let kpi = session.core.metrics().await.metrics.kpi;
     assert_eq!(
