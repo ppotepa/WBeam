@@ -20,7 +20,7 @@ use wbeamd_api::{
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
     HostProbeResponse, KpiSnapshot, MetricsResponse, MetricsSnapshot, PresetsResponse,
-    StatusResponse, TuningStatusPatch, ValidationError, VirtualDisplayDoctorResponse,
+    StatusResponse, ValidationError, VirtualDisplayDoctorResponse,
     VirtualDisplayProbeResponse,
 };
 
@@ -1325,57 +1325,6 @@ impl DaemonCore {
         Ok(cfg)
     }
 
-    pub async fn update_tuning_status(&self, patch: TuningStatusPatch) -> StatusResponse {
-        let mut inner = self.inner.lock().await;
-
-        if patch.clear.unwrap_or(false) {
-            inner.metrics.tuning = None;
-            return StatusResponse {
-                base: self.base_from_inner(&inner),
-                ok: true,
-            };
-        }
-
-        let mut tuning = inner.metrics.tuning.clone().unwrap_or_default();
-        if let Some(active) = patch.active {
-            tuning.active = active;
-        }
-        if let Some(codec) = patch.codec {
-            tuning.codec = codec.trim().to_string();
-        }
-        if let Some(phase) = patch.phase {
-            tuning.phase = phase.trim().to_string();
-        }
-        if let Some(generation) = patch.generation {
-            tuning.generation = generation;
-        }
-        if let Some(total_generations) = patch.total_generations {
-            tuning.total_generations = total_generations;
-        }
-        if let Some(child) = patch.child {
-            tuning.child = child;
-        }
-        if let Some(children_per_generation) = patch.children_per_generation {
-            tuning.children_per_generation = children_per_generation;
-        }
-        if let Some(score) = patch.score {
-            tuning.score = score;
-        }
-        if let Some(best_score) = patch.best_score {
-            tuning.best_score = best_score;
-        }
-        if let Some(note) = patch.note {
-            tuning.note = note.trim().to_string();
-        }
-        tuning.updated_unix_ms = now_unix_ms().min(u128::from(u64::MAX)) as u64;
-        inner.metrics.tuning = Some(tuning);
-
-        StatusResponse {
-            base: self.base_from_inner(&inner),
-            ok: true,
-        }
-    }
-
     fn log_client_metrics(client: &ClientMetricsRequest) {
         debug!(
             "client-metrics trace_id={} recv={:.1}fps decode={:.1}fps present={:.1}fps recv≈{:.2}Mb/s decode_p95={:.1}ms e2e_p95={:.1}ms e2e_available={}",
@@ -1756,7 +1705,6 @@ impl DaemonCore {
         inner.state = STATE_IDLE.to_string();
         inner.auto_restarts = 0;
         inner.launch.explicit_size = None;
-        inner.metrics.tuning = None;
         inner.last_error.clear();
         self.status_from_inner(&inner)
     }
@@ -1916,9 +1864,6 @@ impl DaemonCore {
                 inner.baseline_config = cfg.clone();
                 inner.reset_adaptation();
                 inner.auto_restarts = 0;
-            }
-            if reason == StartReason::StartRequest {
-                inner.metrics.tuning = None;
             }
             if reason.is_user_request() {
                 inner.device_missing_since = None;

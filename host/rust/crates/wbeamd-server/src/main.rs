@@ -12,9 +12,7 @@ use serde::Deserialize;
 use tracing::{error, info, warn};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
-use wbeamd_api::{
-    ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse, TuningStatusPatch,
-};
+use wbeamd_api::{ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse};
 use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
@@ -795,23 +793,6 @@ async fn post_apply(
         }
         Err(err) => core_error_response(state.sessions.default_core(), err).await,
     }
-}
-
-async fn post_tuning(
-    State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
-    body: Option<Json<TuningStatusPatch>>,
-) -> impl IntoResponse {
-    let patch = body.map(|Json(v)| v).unwrap_or_default();
-    let resp = match state
-        .sessions
-        .find_session(query.serial.as_deref(), query.stream_port)
-        .await
-    {
-        Some(core) => core.update_tuning_status(patch).await,
-        None => sessionless_status(&state, &query).await,
-    };
-    (StatusCode::OK, Json(resp)).into_response()
 }
 
 async fn post_client_metrics(

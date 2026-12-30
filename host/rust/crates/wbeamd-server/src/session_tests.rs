@@ -169,20 +169,6 @@ async fn reports_naming_another_port_leave_the_session_running() {
     let (status, metrics) = report(&state, session("dev-a", 7199)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(metrics["run_id"], before["run_id"]);
-    let tuning = TuningStatusPatch {
-        phase: Some("probe".to_string()),
-        ..Default::default()
-    };
-    let (status, _) = read(
-        post_tuning(
-            State(state.clone()),
-            Query(session("dev-a", 7199)),
-            Some(Json(tuning)),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
     let (status, _) = apply(&state, session("dev-a", 7199), json!({})).await;
     assert_eq!(status, StatusCode::OK);
 
@@ -204,17 +190,6 @@ async fn late_reports_do_not_bring_a_stopped_session_back() {
     let (status, metrics) = report(&state, session("dev-b", 7111)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(metrics["state"], "IDLE");
-    let (status, tuning) = read(
-        post_tuning(
-            State(state.clone()),
-            Query(session("dev-b", 7111)),
-            Some(Json(TuningStatusPatch::default())),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(tuning["state"], "IDLE");
     assert!(registered(&state, "dev-b").await.is_none());
 }
 
