@@ -136,3 +136,18 @@ test("a running picture shows its size now, and says that GNOME's added display 
     assert.doesNotMatch(view({ stats: turned, ...over }, live).detail, /turns/);
   }
 });
+
+test("a device without USB debugging is connected first and then behaves like any other", () => {
+  const cable = (usbState, over = {}) => view({}, { serial: "usb:12345", usbState, ...over });
+  assert.equal(cable("available").stage, "cable-connect");
+  for (const state of ["asking", "no-app", "no-permission"]) assert.equal(cable(state).stage, "cable-wait", state);
+  assert.equal(cable("ready").stage, "ready");
+  // A stream that waits for the cable to come back still says so.
+  assert.equal(cable("asking", { streamState: "RECONNECTING" }).title, "Reconnecting");
+  assert.ok(connectBlockReason({
+    device: device({ serial: "usb:12345", usbState: "available" }), backend: "evdi", busyActions: [],
+    serviceActive: true, daemonVersion: "1",
+  }));
+  // Its serial ends in digits, as a Wi-Fi address does.
+  assert.equal(isWirelessSerial("usb:12345"), false);
+});

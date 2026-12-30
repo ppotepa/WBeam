@@ -22,6 +22,7 @@ use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
 };
 use server::session_registry::{SessionQuery, SessionRegistry};
+use server::usb;
 
 #[cfg(all(test, unix))]
 mod session_tests;
@@ -179,6 +180,7 @@ struct AppState {
     sessions: Arc<SessionRegistry>,
     kscreen: Arc<Kscreen>,
     access: Arc<ApiAccess>,
+    usb: Arc<wbeamd_usb::Usb>,
 }
 
 #[tokio::main]
@@ -282,7 +284,9 @@ async fn main() {
         sessions,
         kscreen: Arc::default(),
         access,
+        usb: usb::new(),
     };
+    usb::watch(app_state.clone());
     let app = build_router(app_state.clone());
 
     info!(
@@ -292,11 +296,12 @@ async fn main() {
         "wbeamd-rust started"
     );
 
-    let shutdown_sessions = app_state.sessions.clone();
+    let shutdown = app_state.clone();
     let server =
         axum::serve(listener, app.into_make_service()).with_graceful_shutdown(async move {
             shutdown_signal().await;
-            shutdown_sessions.stop_all().await;
+            shutdown.sessions.stop_all().await;
+            usb::sweep(&shutdown).await;
         });
 
     if let Err(err) = server.await {
@@ -574,6 +579,7 @@ async fn start_session(
         .await;
         match result {
             Ok(resp) => {
+                usb::started(&state, serial, resp.base.stream_port);
                 // Run layout configuration in background — don't block the HTTP response.
                 tokio::spawn(async move {
                     post_start_output_layout(

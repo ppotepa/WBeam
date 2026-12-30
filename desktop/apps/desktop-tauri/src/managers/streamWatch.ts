@@ -12,6 +12,8 @@ export function createStreamWatch() {
   const stopping = new Set<string>();
   // Have the ports set up, so that the app opened by itself finds the computer.
   const prepared = new Set<string>();
+  // Devices without USB debugging that were switched over by themselves.
+  const asked = new Set<string>();
 
   function started(deviceId: string): void {
     held.add(deviceId);
@@ -28,7 +30,7 @@ export function createStreamWatch() {
     devices: readonly DeviceBasic[],
     wanted: (device: DeviceBasic) => boolean,
     ready: (device: DeviceBasic) => boolean,
-  ): { ended: string[]; prepare: DeviceBasic[]; start?: DeviceBasic } {
+  ): { ended: string[]; prepare: DeviceBasic[]; connect: DeviceBasic[]; start?: DeviceBasic } {
     const byId = new Map(devices.map((device) => [device.deviceId, device]));
     const active = (device?: DeviceBasic) => device !== undefined && isSessionActive(device.streamState);
     for (const id of stopping) if (!active(byId.get(id))) stopping.delete(id);
@@ -51,10 +53,17 @@ export function createStreamWatch() {
     if (start) held.add(start.deviceId);
     for (const id of prepared) if (!byId.has(id)) prepared.delete(id);
     // A start sets the ports up itself.
-    const prepare = devices.filter((device) => device.apkInstalled && device !== start && !prepared.has(device.deviceId));
+    // Over a cable without USB debugging there are no ports to set up.
+    const prepare = devices.filter((device) => !device.usbState && device.apkInstalled
+      && device !== start && !prepared.has(device.deviceId));
     for (const device of prepare) prepared.add(device.deviceId);
     if (start) prepared.add(start.deviceId);
-    return { ended, prepare: prepare.filter((device) => !active(device)), start };
+    // Without USB debugging the cable is switched over first; the start follows
+    // when the app answers.
+    for (const id of asked) if (!byId.has(id)) asked.delete(id);
+    const connect = devices.filter((device) => device.usbState === "available" && !asked.has(device.deviceId) && wanted(device));
+    for (const device of connect) asked.add(device.deviceId);
+    return { ended, prepare: prepare.filter((device) => !active(device)), connect, start };
   }
 
   return { started, stopped, look };

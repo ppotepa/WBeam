@@ -162,14 +162,23 @@ export function displayConfig(
   };
 }
 
+// Others can read the key in the start command there, so it must open neither
+// input nor the clipboard.
+export function exposedKey(device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">): string {
+  // The key goes to the app through the cable and nowhere else.
+  if (device.usbState) return "";
+  if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
+  return /:5555$|\._adb\._tcp/.test(device.serial) ? t("touch.problemUnencrypted") : "";
+}
+
 // Why touch can't work with this device, as the native side decides it.
 export function touchProblem(
-  device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
+  device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
 ): string {
   // KWin takes input for its own display itself.
   if (probe.touch === "unsupported" && backend !== "kde") return t("touch.problemGnome");
-  if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
-  if (/:5555$|\._adb\._tcp/.test(device.serial)) return t("touch.problemUnencrypted");
+  const exposed = exposedKey(device);
+  if (exposed) return exposed;
   // The desktop's own display takes touches without the permission.
   if (probe.touch !== "ready" && backend !== "gnome" && backend !== "kde") return t("touch.problemPermission");
   return "";
@@ -177,7 +186,7 @@ export function touchProblem(
 
 // What a start from the card will do, in a sentence or two.
 export function startHint(
-  device: Pick<DeviceBasic, "serial" | "apiLevel">,
+  device: Pick<DeviceBasic, "serial" | "apiLevel" | "usbState">,
   options: SessionOptions,
   extendBackend: SupportedCaptureBackend | null,
   probe: HostProbeBrief,
@@ -245,7 +254,7 @@ export function buildSessionConfig(
   const sized = {
     ...(size ? { size } : {}), ...monitor, ...displayConfig(use, backend, options),
     ...(options.audio ? { audio: true } : {}),
-    ...(options.clipboard ? { clipboard: true } : {}),
+    ...(options.clipboard && !exposedKey(device) ? { clipboard: true } : {}),
   };
 
   if (options.quality === "manual") {

@@ -355,6 +355,15 @@ export class HostApiManager {
     return getCurrentWebview().onDragDropEvent(({ payload }) => handle(payload));
   }
 
+  // Switches a device without USB debugging over, so that its app answers.
+  async connectUsb(serial: string): Promise<void> {
+    try {
+      await withTimeout(invoke("usb_connect", { serial }), 15_000, "usb_connect");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
+  }
+
   async connectWireless(address: string): Promise<string> {
     try {
       return await withTimeout(invoke<string>("adb_connect_device", { address }), 20_000, "adb_connect_device");

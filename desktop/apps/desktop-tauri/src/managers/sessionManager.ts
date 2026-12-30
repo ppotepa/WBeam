@@ -18,7 +18,7 @@ const EMPTY_PROBE: HostProbeBrief = {
   evdiAvailable: false,
 };
 
-type DeviceActionName = "connect" | "disconnect" | "install";
+type DeviceActionName = "connect" | "disconnect" | "install" | "usb";
 type DisplayMode = "virtual_monitor" | "duplicate";
 
 export type DeviceActionResult =
@@ -156,7 +156,8 @@ export function createSessionManager(api: HostApiManager) {
   // Errors of disconnect and install still describe something that went wrong.
   function clearStartErrorsOfStreaming(list: DeviceBasic[]): void {
     for (const device of list) {
-      if (isStreaming(device.streamState) && errorSources.get(device.serial) === "connect") {
+      const source = errorSources.get(device.serial);
+      if ((isStreaming(device.streamState) && source === "connect") || (device.usbState === "ready" && source === "usb")) {
         setDeviceActionError(device.serial, "");
       }
     }
@@ -381,6 +382,10 @@ export function createSessionManager(api: HostApiManager) {
     });
   }
 
+  async function connectUsb(device: DeviceBasic): Promise<DeviceActionResult> {
+    return runDeviceAction(device, "usb", () => api.connectUsb(device.serial));
+  }
+
   async function disconnectDevice(device: DeviceBasic): Promise<DeviceActionResult> {
     return runDeviceAction(device, "disconnect", async () => {
       await api.disconnectDevice(device);
@@ -409,6 +414,7 @@ export function createSessionManager(api: HostApiManager) {
     callServiceAction,
     upgradeService,
     connectDevice,
+    connectUsb,
     disconnectDevice,
     unreadyDevices,
     streamStats,

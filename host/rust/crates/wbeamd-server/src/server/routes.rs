@@ -14,6 +14,7 @@ use axum::{
 use wbeamd_core::infra::process::build_revision;
 
 use crate::server::files::post_file;
+use crate::server::usb::{get_devices, post_connect};
 use crate::*;
 
 pub(crate) fn build_router(app_state: AppState) -> Router {
@@ -43,6 +44,8 @@ pub(crate) fn build_router(app_state: AppState) -> Router {
         .route("/v1/apply", post(post_apply))
         .route("/v1/client-metrics", post(post_client_metrics))
         .route("/v1/files", post(post_file))
+        .route("/v1/usb-devices", get(get_devices))
+        .route("/v1/usb-connect", post(post_connect))
         .layer(middleware::from_fn_with_state(app_state.clone(), require_key))
         // Added last, so asked first: a web page learns nothing about keys.
         .layer(middleware::from_fn(refuse_web_pages))
@@ -79,7 +82,7 @@ impl ApiAccess {
     }
 
     /// What the panel wrote for the session on `stream_port` under `name`.
-    fn session_value(&self, stream_port: u16, name: &str) -> Option<String> {
+    pub(crate) fn session_value(&self, stream_port: u16, name: &str) -> Option<String> {
         let file = self.runtime_dir.join(format!("wbeam-session-{stream_port}"));
         let lines = std::fs::read_to_string(file).ok()?;
         lines.lines().find_map(|line| {
@@ -89,7 +92,7 @@ impl ApiAccess {
         })
     }
 
-    fn session_key(&self, stream_port: u16) -> Option<String> {
+    pub(crate) fn session_key(&self, stream_port: u16) -> Option<String> {
         self.session_value(stream_port, "key")
             .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
     }
