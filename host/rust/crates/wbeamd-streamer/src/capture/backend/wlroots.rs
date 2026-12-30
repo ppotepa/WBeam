@@ -68,26 +68,40 @@ fn remove_display(socket: &Path, name: &str) -> Result<()> {
     sway(socket, &format!("output {name} unplug"))
 }
 
-/// One command over Sway's IPC socket.
-fn sway(socket: &Path, command: &str) -> Result<()> {
+/// One request over Sway's IPC socket, and its answer.
+fn ask(socket: &Path, kind: u32, payload: &str) -> Result<String> {
     let mut stream = UnixStream::connect(socket).context("cannot reach Sway")?;
     stream.set_read_timeout(Some(ANSWER_WITHIN))?;
     let mut message = b"i3-ipc".to_vec();
-    message.extend((command.len() as u32).to_ne_bytes());
-    // 0: run a command.
-    message.extend(0u32.to_ne_bytes());
-    message.extend(command.bytes());
+    message.extend((payload.len() as u32).to_ne_bytes());
+    message.extend(kind.to_ne_bytes());
+    message.extend(payload.bytes());
     stream.write_all(&message)?;
     let mut header = [0u8; 14];
     stream.read_exact(&mut header).context("Sway does not answer")?;
     let length = u32::from_ne_bytes(header[6..10].try_into().unwrap_or_default());
-    let mut reply = vec![0; length.min(65_536) as usize];
+    // The list of displays names every mode of every screen.
+    let mut reply = vec![0; length.min(1 << 22) as usize];
     stream.read_exact(&mut reply)?;
-    let reply = String::from_utf8_lossy(&reply);
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+fn sway(socket: &Path, command: &str) -> Result<()> {
+    // 0: run a command.
+    let reply = ask(socket, 0, command)?;
     if !accepted(&reply) {
         bail!("Sway refused \"{command}\": {reply}");
     }
     Ok(())
+}
+
+/// The names of the displays, also of those that no program can show yet.
+fn displays(socket: &Path) -> Result<Vec<String>> {
+    // 3: the list of outputs.
+    let reply = ask(socket, 3, "")?;
+    let outputs: Vec<serde_json::Value> =
+        serde_json::from_str(&reply).context("Sway's list of displays cannot be read")?;
+    Ok(outputs.iter().filter_map(|output| Some(output["name"].as_str()?.to_string())).collect())
 }
 
 /// Sway answers with `[{"success": true}]`, one for each command.
@@ -155,10 +169,6 @@ impl State {
         let proxy: WlOutput = registry.bind(global, version.min(4), qh, global);
         self.outputs.push(Output { proxy, global, name: String::new() });
     }
-
-    fn names(&self) -> Vec<String> {
-        self.outputs.iter().map(|output| output.name.clone()).collect()
-    }
 }
 
 struct Grabber {
@@ -191,33 +201,20 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
 
     let memory = memory_file(display_id);
     let remembered = memory.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
-    if let Some(name) =
-        remembered.as_deref().and_then(|text| leftover(text, &instance, &state.names()))
-    {
+    let there = displays(&socket)?;
+    if let Some(name) = remembered.as_deref().and_then(|text| leftover(text, &instance, &there)) {
         println!("[wbeam] removing the display {name} of an earlier run");
         remove_display(&socket, name)?;
-        queue.roundtrip(&mut state)?;
     }
 
     // Sway does not say which display it added, so one streamer at a time asks.
     let lock = crate::capture::lock_new_displays();
-    let before = state.names();
+    let before = displays(&socket)?;
     sway(&socket, "create_output")?;
-    let deadline = Instant::now() + ANSWER_WITHIN;
-    let name = loop {
-        // Once for the new output, once more for its name.
-        queue.roundtrip(&mut state)?;
-        queue.roundtrip(&mut state)?;
-        if let Some(name) =
-            state.names().into_iter().find(|name| !name.is_empty() && !before.contains(name))
-        {
-            break name;
-        }
-        if Instant::now() >= deadline {
-            bail!("the desktop did not add a display");
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
+    let name = displays(&socket)?
+        .into_iter()
+        .find(|name| !before.contains(name))
+        .context("the desktop did not add a display")?;
     drop(lock);
     if let Some(file) = &memory {
         if let Err(err) = std::fs::write(file, format!("{instance}\n{name}\n")) {
@@ -228,14 +225,19 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
     let display = Display { socket, name, memory };
     let (name, (width, height)) = (&display.name, size);
     sway(&display.socket, &format!("output {name} mode --custom {width}x{height}@{fps}Hz scale 1"))?;
-    queue.roundtrip(&mut state)?;
-    let output = state
-        .outputs
-        .iter()
-        .find(|output| output.name == display.name)
-        .context("the new display is gone again")?
-        .proxy
-        .clone();
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let output = loop {
+        // Once for the new output, once more for its name.
+        queue.roundtrip(&mut state)?;
+        queue.roundtrip(&mut state)?;
+        if let Some(output) = state.outputs.iter().find(|output| output.name == display.name) {
+            break output.proxy.clone();
+        }
+        if Instant::now() >= deadline {
+            bail!("the desktop does not show the new display");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
 
     let (remote, calls) = Remote::channel();
     crate::input::wlroots::start(&display.name, size, calls).context("cannot add input")?;
