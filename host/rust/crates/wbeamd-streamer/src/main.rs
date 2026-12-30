@@ -17,7 +17,7 @@ use std::sync::{
     mpsc, Arc,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -39,6 +39,8 @@ use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
 /// Set for the second try, so that there is no third.
 const SECOND_TRY: &str = "WBEAM_SECOND_TRY";
+/// Time for GNOME to set the mode of a new display.
+const NEW_MODE_SETTLES: Duration = Duration::from_secs(1);
 /// A turn of the device reports several sizes; only the last counts.
 const VIEW_SETTLES: Duration = Duration::from_millis(400);
 
@@ -296,7 +298,8 @@ async fn run() -> Result<()> {
     // GNOME's own session needs watching: the size of the app, and whether the
     // user ended the sharing.
     let timer = cast.as_ref().map(|cast| {
-        let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast.mirror);
+        let flows = Arc::clone(&flows);
+        let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast.mirror, flows);
         let ended = Arc::clone(&cast.ended);
         let (main_loop, failure) = (main_loop.clone(), Rc::clone(&failure));
         glib::timeout_add_local(Duration::from_millis(100), move || {
@@ -366,23 +369,58 @@ struct Resize {
     source: Option<gst::Element>,
     encoder: mpsc::Sender<(u32, u32)>,
     viewed: Viewed,
+    fps: u32,
+    flows: Arc<AtomicBool>,
+    /// When to lift the limit of the frame rate again.
+    lift: Option<Instant>,
+    lifted: bool,
 }
 
 impl Resize {
     fn new(
         cfg: &ResolvedConfig, pipeline: &gst::Pipeline, encoder: mpsc::Sender<(u32, u32)>,
-        viewed: Viewed, mirror: bool,
+        viewed: Viewed, mirror: bool, flows: Arc<AtomicBool>,
     ) -> Self {
         let size = (cfg.width, cfg.height);
         // A mirrored screen keeps its size.
         let source = pipeline.by_name(NEW_DISPLAY_SIZE).filter(|_| !mirror);
-        Self { allowed: size, now: size, share: None, source, encoder, viewed }
+        let fps = cfg.fps;
+        let lifted = false;
+        Self { allowed: size, now: size, share: None, source, encoder, viewed, fps, flows, lift: None, lifted }
     }
 
-    fn follow_view(&mut self) {
+    /// GNOME gives a new display the refresh rate of the first limit, and then
+    /// drops every frame that comes a moment early. The higher limit that
+    /// follows keeps the refresh rate and lets all frames through.
+    fn lift_rate_limit(&mut self) {
+        if self.lifted || !self.flows.load(Ordering::Acquire) {
+            return;
+        }
+        let at = *self.lift.get_or_insert_with(|| Instant::now() + NEW_MODE_SETTLES);
+        if Instant::now() >= at {
+            self.ask(self.now, self.fps * 2);
+            self.lifted = true;
+        }
+    }
+
+    fn ask(&self, (width, height): (u32, u32), rate: u32) {
         let Some(source) = &self.source else {
             return;
         };
+        let mut caps = source.property::<gst::Caps>("caps");
+        if let Some(wanted) = caps.make_mut().structure_mut(0) {
+            wanted.set("width", width as i32);
+            wanted.set("height", height as i32);
+            wanted.set("max-framerate", gst::Fraction::new(rate as i32, 1));
+        }
+        source.set_property("caps", caps);
+    }
+
+    fn follow_view(&mut self) {
+        if self.source.is_none() {
+            return;
+        }
+        self.lift_rate_limit();
         let settled = self
             .viewed
             .lock()
@@ -396,12 +434,9 @@ impl Resize {
         let Some(size) = picture_size(self.allowed, share, view, self.now) else {
             return;
         };
-        let mut caps = source.property::<gst::Caps>("caps");
-        if let Some(wanted) = caps.make_mut().structure_mut(0) {
-            wanted.set("width", size.0 as i32);
-            wanted.set("height", size.1 as i32);
-        }
-        source.set_property("caps", caps);
+        // The new size gets the display's own refresh rate, then the higher limit.
+        self.ask(size, self.fps);
+        (self.lift, self.lifted) = (None, false);
         let _ = self.encoder.send(size);
         self.now = size;
     }
