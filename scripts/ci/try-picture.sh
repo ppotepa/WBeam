@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Extends a real desktop without a screen or a device: the service adds a
 # display, a stand-in for the app shows it and touches it.
-#   try-picture.sh ROOT [gnome|kde]     as root in a container with that desktop,
+#   try-picture.sh ROOT [gnome|kde|sway]  as root in a container with that desktop,
 #                                       pipewire and python3-gi (gtk3)
 # ROOT is /usr/lib/waybeam or a checkout with built programs. KDE also needs a
 # render device; without a graphics card "modprobe vgem" on the computer makes one.
@@ -56,6 +56,19 @@ if [[ "$desktop" == gnome ]]; then
     gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig \
       --method org.gnome.Mutter.DisplayConfig.GetCurrentState | grep -o "'is-current'" | wc -l
   }
+elif [[ "$desktop" == sway ]]; then
+  export XDG_CURRENT_DESKTOP=sway
+  echo 'output HEADLESS-1 mode 1280x720' > $log/sway.conf
+  # A copy loses the capability that a container may not grant.
+  cp "$(command -v sway)" $log/sway
+  env -u WAYLAND_DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    $log/sway -c $log/sway.conf > $log/shell.log 2>&1 &
+  until_true eval 'compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" > /dev/null'
+  until_true eval 'compgen -G "$XDG_RUNTIME_DIR/wayland-?" > /dev/null'
+  SWAYSOCK="$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock")"
+  WAYLAND_DISPLAY="$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-?")")"
+  export SWAYSOCK WAYLAND_DISPLAY
+  displays() { swaymsg -t get_outputs -r | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
 else
   export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
   LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen > $log/shell.log 2>&1 &
@@ -87,15 +100,24 @@ done
 if [[ "$desktop" == gnome ]]; then python3 "$here/seat_keyboard.py" & sleep 1; fi
 timeout 10 wl-copy "copied before"
 session="serial=TESTPAD1&stream_port=5000"
-ask -X POST "http://127.0.0.1:5001/v1/start?$session&capture_backend=$desktop&display_mode=virtual_monitor" \
-  -H 'Content-Type: application/json' -d "{\"encoder\":\"h264\",\"size\":\"${WBEAM_TEST_SIZE:-1600x1000}\",\"fps\":60${WBEAM_TEST_BITRATE:+,\"bitrate_kbps\":$WBEAM_TEST_BITRATE}}" \
-  > $log/start.json || { cat $log/start.json; false; }
+# On Sway the service chooses its way by itself.
+backend=$desktop
+[[ "$desktop" != sway ]] || backend=auto
+start_stream() {
+  ask -X POST "http://127.0.0.1:5001/v1/start?$session&capture_backend=$backend&display_mode=virtual_monitor" \
+    -H 'Content-Type: application/json' -d "{\"encoder\":\"h264\",\"size\":\"${WBEAM_TEST_SIZE:-1600x1000}\",\"fps\":60${WBEAM_TEST_BITRATE:+,\"bitrate_kbps\":$WBEAM_TEST_BITRATE}}" \
+    > $log/start.json || { cat $log/start.json; false; }
+}
+start_stream
 if [[ -n "$link" ]]; then . "$here/measure_rate.sh"; exit 0; fi
 until_true eval '[[ "$(default_sink)" == speakers ]]'
 
 # Somebody without the key gets no picture and does not disturb the real app.
 if python3 "$here/picture_client.py" 5000 ffffffffffffffffffffffffffffffff 3 > $log/stranger.json; then false; fi
-python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from the device" > $log/client.json &
+typing=()
+# A key of a keyboard and a letter of an on-screen one.
+[[ "$desktop" != sway ]] || typing=(--press 28 --text ż)
+python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from the device" "${typing[@]}" > $log/client.json &
 client=$!
 until_true eval '[[ "$(displays)" == 2 ]]'
 python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.log &
@@ -123,12 +145,37 @@ assert "clipboard" in seen["offers"], seen["offers"]
 assert seen["clipboard"] == ["from the computer"], seen["clipboard"]
 PY
 cat $log/window.txt
-grep -q '^touch-begin 0.25 0.75$' $log/window.txt
-grep -q '^touch-end' $log/window.txt
+if [[ "$desktop" == sway ]]; then
+  # Sway has no touch screen to offer: a tap is a click.
+  grep -q '^button-1 0.25 0.75$' $log/window.txt
+  grep -q '^key Return$' $log/window.txt
+  grep -q '^key zabovedot$' $log/window.txt
+else
+  grep -q '^touch-begin 0.25 0.75$' $log/window.txt
+  grep -q '^touch-end' $log/window.txt
+fi
 pasted="$(timeout 10 wl-paste --no-newline)"
 [[ "$pasted" == "from the device" ]] || { echo "[picture] the desktop pastes: $pasted" >&2; false; }
 
 ask -X POST "http://127.0.0.1:5001/v1/stop?$session" > /dev/null
 until_true eval '[[ "$(default_sink)" == speakers ]]'
 until_true eval '[[ "$(displays)" == 1 ]]'
+
+if [[ "$desktop" == sway ]]; then
+  # A turned device gets a display of its new shape.
+  start_stream
+  python3 "$here/picture_client.py" 5000 $key 6 --view 1000 1600 > $log/turn.json
+  python3 "$here/picture_client.py" 5000 $key 6 > $log/turned.json
+  grep -q '"size": \[1000, 1600\]' $log/turned.json || { cat $log/turn.json $log/turned.json; false; }
+  until_true eval '[[ "$(displays)" == 2 ]]'
+  # The display of a streamer that was killed goes with the next one.
+  pkill -9 -x wbeamd-streamer
+  sleep 3
+  start_stream
+  python3 "$here/picture_client.py" 5000 $key 6 > $log/again.json
+  [[ "$(displays)" == 2 ]] || { echo "[picture] displays after a crash: $(displays)" >&2; false; }
+  ask -X POST "http://127.0.0.1:5001/v1/stop?$session" > /dev/null
+  until_true eval '[[ "$(displays)" == 1 ]]'
+  grep -h 'removing the display' ~/.local/state/wbeam/logs/wbeamd-rust.log.* | cut -d' ' -f2-
+fi
 echo "[picture][PASS] $(. /etc/os-release && echo "$PRETTY_NAME"), $desktop"

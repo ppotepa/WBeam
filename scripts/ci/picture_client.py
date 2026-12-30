@@ -2,6 +2,7 @@
 """Plays the part of the app: takes a picture from the streamer, proves the key and sends input.
 
 picture_client.py PORT KEY SECONDS [--touch X Y] [--copy TEXT] [--save FILE]     (X and Y from 0 to 1)
+    [--press CODE] [--text TEXT] [--view W H]
     [--report URL] [--device-fps N] [--series FILE]
 Prints one line of JSON about what arrived. --report sends client-metrics each
 second as the app does, --device-fps plays a device that can show only N
@@ -28,7 +29,7 @@ HELLO = struct.Struct(">4sBBH")
 FRAME = struct.Struct(">4sBBIQI")
 KEYFRAME, AUX = 0x02, 0x08
 FLAGS = {0x01: "h265", 0x04: "input", 0x08: "proof", 0x40: "audio", 0x80: "clipboard"}
-AUTH, TOUCH, CLIPBOARD, VIEW, SHOWN = 0, 1, 7, 8, 9
+AUTH, TOUCH, KEY, TEXT, CLIPBOARD, VIEW, SHOWN = 0, 1, 4, 5, 7, 8, 9
 
 
 class Connection:
@@ -179,7 +180,7 @@ def play(arguments) -> dict:
     result.update(version=link.version, size=[link.width, link.height], fps=link.fps,
                   offers=[name for bit, name in FLAGS.items() if link.flags & bit])
     link.send(AUTH, b"\x03")
-    link.send(VIEW, struct.pack(">HH", link.width, link.height))
+    link.send(VIEW, struct.pack(">HH", *(arguments.view or (link.width, link.height))))
     # Taps when the test window is there. A GNOME without a mouse of its own, as
     # in the test, loses the first two taps of a new window.
     steps = []
@@ -199,6 +200,11 @@ def play(arguments) -> dict:
             if copy and pictures_from is not None and time.monotonic() - pictures_from >= 8.5:
                 link.send(CLIPBOARD, copy.encode())
                 copy = None
+                if arguments.press:
+                    link.send(KEY, struct.pack(">HB", arguments.press, 1))
+                    link.send(KEY, struct.pack(">HB", arguments.press, 0))
+                if arguments.text:
+                    link.send(TEXT, arguments.text.encode())
             if flags & AUX:
                 if payload[0] == 1:
                     result["clipboard"].append(payload[1:].decode())
@@ -240,6 +246,9 @@ def main() -> int:
     parser.add_argument("seconds", type=float)
     parser.add_argument("--touch", type=float, nargs=2)
     parser.add_argument("--copy")
+    parser.add_argument("--press", type=int, help="a key of a keyboard, by its code")
+    parser.add_argument("--text")
+    parser.add_argument("--view", type=int, nargs=2, help="the size of the app's view, to play a turned device")
     parser.add_argument("--save")
     parser.add_argument("--report")
     parser.add_argument("--device-fps", type=float)
