@@ -87,7 +87,7 @@ curl -H @"$XDG_RUNTIME_DIR/wbeam-api-header" http://127.0.0.1:5001/v1/status
 ```
 
 `/health` works without it. The app never sends its key: with the first 32 characters of
-`hex(HMAC-SHA256(key, "api"))` as bearer it may read the status of its own session, report how it plays, stop it, and,
+`hex(HMAC-SHA256(key, "api"))` as bearer it may, as long as that session exists, read the status of its own session, report how it plays, stop it, and,
 with sharing on, send files while the picture runs. Requests from web pages are refused. The routes are in
 `wbeamd-server/src/server/routes.rs`.
 

@@ -162,11 +162,10 @@ async fn is_own_session(state: &AppState, uri: &Uri, sent: &str) -> bool {
     if state.access.session_key(port).map(|key| api_token(&key)).as_deref() != Some(sent) {
         return false;
     }
-    // The serial picks the session, so it has to be the one on this port.
-    match state.sessions.find_session(Some(serial), Some(port)).await {
-        Some(core) => core.stream_port() == port,
-        None => true,
-    }
+    // The serial picks the session, so it has to be the one on this port. A key
+    // is over with its session, also while its file is still there.
+    let session = state.sessions.find_session(Some(serial), Some(port)).await;
+    session.is_some_and(|core| core.stream_port() == port)
 }
 
 async fn refuse_web_pages(request: Request, next: Next) -> Response {

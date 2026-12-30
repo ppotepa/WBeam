@@ -789,6 +789,14 @@ async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
         assert_eq!(code, expected, "{method} {target}");
     }
     assert!(registered(&state, "dev-key").await.is_none());
+    // The file with the key is still there, its session is not.
+    for (method, target) in [
+        ("GET", "/v1/status?serial=dev-key&stream_port=7501"),
+        ("POST", "/client-metrics?serial=dev-key&stream_port=7501"),
+        ("POST", "/v1/stop?serial=dev-key&stream_port=7501"),
+    ] {
+        assert_eq!(ask(address, method, target, device).await.0, 401, "{method} {target}");
+    }
     let other = registered(&state, "dev-other").await.unwrap();
     assert!(other.is_live().await);
     stop(&state, session("dev-other", 7511)).await;
@@ -884,7 +892,7 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
 
     // The key of a stopped stream brings no file.
     stop(&state, session("dev-files-7601", 7601)).await;
-    assert!(send(7601, key, 5, "hello").await.starts_with("HTTP/1.1 409"));
+    assert!(send(7601, key, 5, "hello").await.starts_with("HTTP/1.1 401"));
     assert_eq!(names(), ["note.txt"]);
     stop(&state, session("dev-files-7611", 7611)).await;
 }
