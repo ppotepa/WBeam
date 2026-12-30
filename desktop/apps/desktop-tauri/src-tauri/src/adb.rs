@@ -658,7 +658,7 @@ pub(crate) fn pick_unique_stream_port(start: u16, control_port: u16, used: &Hash
 }
 
 pub(crate) fn load_device_port_map() -> HashMap<String, u16> {
-    let path = crate::repo_root().join(".wbeam_device_ports");
+    let path = crate::mutable_file(".wbeam_device_ports", "device-ports");
     let mut map = HashMap::new();
     let Ok(content) = fs::read_to_string(path) else {
         return map;
@@ -686,7 +686,10 @@ fn parse_port_row(row: &str) -> Option<(String, u16)> {
 }
 
 pub(crate) fn save_device_port_map(map: &HashMap<String, u16>) -> Result<(), String> {
-    let path = crate::repo_root().join(".wbeam_device_ports");
+    let path = crate::mutable_file(".wbeam_device_ports", "device-ports");
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
     let mut rows = map
         .iter()
         .map(|(serial, port)| format!("{serial} {port}"))
@@ -700,8 +703,21 @@ pub(crate) fn save_device_port_map(map: &HashMap<String, u16>) -> Result<(), Str
     fs::write(&path, body).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
+/// `VERSION.txt` of a package, `WBEAM_VERSION=...`.
+fn packaged_version(manifest: &str) -> Option<String> {
+    manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("WBEAM_VERSION="))
+        .map(|version| version.trim().to_string())
+        .filter(|version| !version.is_empty())
+}
+
 pub(crate) fn host_expected_apk_version() -> String {
-    let file_path = crate::repo_root().join(".wbeam_build_version");
+    let manifest = std::fs::read_to_string(crate::repo_root().join("VERSION.txt")).unwrap_or_default();
+    if let Some(version) = packaged_version(&manifest) {
+        return version;
+    }
+    let file_path = crate::mutable_file(".wbeam_build_version", "build-version");
     if let Ok(content) = std::fs::read_to_string(file_path) {
         let v = content.trim().to_string();
         if !v.is_empty() {
@@ -730,10 +746,7 @@ pub(crate) fn host_expected_apk_version() -> String {
 }
 
 fn repo_build_revision() -> Option<String> {
-    let base = crate::wbeam_config_value("WBEAM_VERSION_BASE")
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "0.1.2".to_string());
+    let base = crate::default_config_value("WBEAM_VERSION_BASE")?;
     let repo_root = crate::repo_root();
     let output = Command::new("git")
         .arg("-C")

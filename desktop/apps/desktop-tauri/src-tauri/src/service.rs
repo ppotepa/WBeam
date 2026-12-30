@@ -337,7 +337,6 @@ fn unit_quoted(text: &str) -> String {
 
 pub(crate) fn service_unit_content(previous_unit: &str) -> String {
     let root_path = crate::repo_root();
-    let _ = crate::ensure_user_wbeam_config(&root_path);
     let daemon_bin = crate::wbeam_config_value("WBEAM_DAEMON_BIN");
     render_unit(
         &root_path.to_string_lossy(),

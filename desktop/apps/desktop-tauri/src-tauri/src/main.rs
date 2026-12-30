@@ -145,23 +145,6 @@ pub(crate) fn wbeam_user_config_dir() -> Option<PathBuf> {
     Some(base.join("wbeam"))
 }
 
-pub(crate) fn ensure_user_wbeam_config(root: &PathBuf) -> Option<PathBuf> {
-    let user_cfg = wbeam_user_config_path()?;
-    if user_cfg.exists() {
-        return Some(user_cfg);
-    }
-    let template = root.join("config/wbeam.conf");
-    if let Some(parent) = user_cfg.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if template.exists() {
-        let _ = fs::copy(&template, &user_cfg);
-    } else {
-        let _ = fs::write(&user_cfg, "");
-    }
-    Some(user_cfg)
-}
-
 // NOSONAR S3776 - Config parsing requires nested file/line iteration
 fn parse_wbeam_config_line(line: &str, map: &mut HashMap<String, String>) {
     let line = line.trim();
@@ -186,27 +169,35 @@ fn parse_wbeam_config_line(line: &str, map: &mut HashMap<String, String>) {
     map.insert(key.to_string(), value);
 }
 
-fn wbeam_config_cache() -> &'static HashMap<String, String> {
-    WBEAM_CONFIG_CACHE.get_or_init(|| {
-        let root = repo_root();
-        let mut files: Vec<PathBuf> = Vec::new();
-        if let Some(user_cfg) = ensure_user_wbeam_config(&root) {
-            files.push(user_cfg);
-        } else {
-            files.push(root.join("config/wbeam.conf"));
+/// The first file that names a setting decides.
+fn read_config(files: &[PathBuf]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for file in files {
+        let Ok(raw) = fs::read_to_string(file) else {
+            continue;
+        };
+        for line in raw.lines() {
+            parse_wbeam_config_line(line, &mut map);
         }
+    }
+    map
+}
 
-        let mut map = HashMap::new();
-        for file in files {
-            let Ok(raw) = fs::read_to_string(&file) else {
-                continue;
-            };
-            for line in raw.lines() {
-                parse_wbeam_config_line(line, &mut map);
-            }
-        }
-        map
+fn default_config_path() -> PathBuf {
+    repo_root().join("config/wbeam.conf")
+}
+
+fn wbeam_config_cache() -> &'static HashMap<String, String> {
+    // The user's file is only read. A copy of the defaults in it would hide newer ones.
+    WBEAM_CONFIG_CACHE.get_or_init(|| {
+        let files: Vec<PathBuf> = wbeam_user_config_path().into_iter().chain([default_config_path()]).collect();
+        read_config(&files)
     })
+}
+
+/// A setting that belongs to this version of the program, not to the user.
+pub(crate) fn default_config_value(key: &str) -> Option<String> {
+    read_config(&[default_config_path()]).remove(key).filter(|v| !v.is_empty())
 }
 
 pub(crate) fn wbeam_config_value(key: &str) -> Option<String> {
@@ -250,17 +241,7 @@ pub(crate) fn wbeam_stream_port() -> u16 {
 // NOSONAR S3776 - Timestamp generation requires nested command fallbacks
 fn session_logs() -> &'static SessionLogs {
     SESSION_LOGS.get_or_init(|| {
-        let root = repo_root();
-        // Installed runtime resources are read-only; mutable logs belong in XDG state.
-        let dir = if root.join("VERSION.txt").is_file() {
-            let base = std::env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-                .unwrap_or_else(std::env::temp_dir);
-            base.join("wbeam/logs")
-        } else {
-            root.join("logs")
-        };
+        let dir = mutable_file("logs", "logs");
         let _ = fs::create_dir_all(&dir);
 
         let stamp = Command::new("date")
@@ -1254,6 +1235,13 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
     res
 }
 
+const PACKAGED_ROOT: &str = "/usr/lib/waybeam";
+
+/// The package (`<root>/bin/`) or the checkout that a program belongs to.
+fn root_above(program: &Path) -> Option<PathBuf> {
+    program.ancestors().skip(1).find(|dir| dir.join("config/wbeam.conf").is_file()).map(Path::to_path_buf)
+}
+
 pub(crate) fn repo_root() -> PathBuf {
     if let Ok(root) = std::env::var("WBEAM_ROOT") {
         let candidate = PathBuf::from(root);
@@ -1261,17 +1249,88 @@ pub(crate) fn repo_root() -> PathBuf {
             return fs::canonicalize(&candidate).unwrap_or(candidate);
         }
     }
-    let dev_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../");
-    if dev_root.join("wbeam").exists() && dev_root.join("host").exists() {
-        return fs::canonicalize(&dev_root).unwrap_or(dev_root);
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| root_above(&fs::canonicalize(&exe).unwrap_or(exe)))
+        // A build outside the checkout, as in development, still knows its sources.
+        .or_else(|| root_above(Path::new(env!("CARGO_MANIFEST_DIR"))).filter(|root| root.join("host").is_dir()))
+        .unwrap_or_else(|| PathBuf::from(PACKAGED_ROOT))
+}
+
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .map(|base| base.join("wbeam"))
+}
+
+/// A file that changes while the program runs. An installed root is read-only,
+/// so there it goes to the state directory, as the `wbeam` command does.
+pub(crate) fn mutable_file(in_checkout: &str, installed: &str) -> PathBuf {
+    let root = repo_root();
+    match state_dir() {
+        Some(state) if root.join("VERSION.txt").is_file() => state.join(installed),
+        _ => root.join(in_checkout),
+    }
+}
+
+/// What the window needs to draw reliably, unless the user chose otherwise.
+fn start_environment(var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, &'static str)> {
+    let mut wanted = Vec::new();
+    if var("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        wanted.push(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"));
+    }
+    let wayland = var("XDG_SESSION_TYPE").as_deref() == Some("wayland") || var("WAYLAND_DISPLAY").is_some();
+    if wayland && var("DISPLAY").is_some_and(|display| !display.is_empty()) && var("GDK_BACKEND").is_none() {
+        wanted.push(("GDK_BACKEND", "x11"));
+    }
+    wanted
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{read_config, root_above, start_environment};
+    use std::fs;
+
+    #[test]
+    fn a_program_finds_its_package_or_checkout() {
+        let base = std::env::temp_dir().join(format!("wbeam-root-test-{}", std::process::id()));
+        for (root, program) in [("usr/lib/waybeam", "bin/panel"), ("src/WBeam", "host/rust/target/release/panel")] {
+            let root = base.join(root);
+            fs::create_dir_all(root.join("config")).unwrap();
+            fs::write(root.join("config/wbeam.conf"), "").unwrap();
+            assert_eq!(root_above(&root.join(program)), Some(root.clone()));
+        }
+        assert_eq!(root_above(&base.join("elsewhere/bin/panel")), None);
+        fs::remove_dir_all(&base).unwrap();
     }
 
-    let packaged_root = PathBuf::from("/usr/share/wbeam");
-    if packaged_root.exists() {
-        return packaged_root;
+    #[test]
+    fn the_users_file_wins_and_new_defaults_still_arrive() {
+        let dir = std::env::temp_dir().join(format!("wbeam-config-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (user, defaults) = (dir.join("user.conf"), dir.join("defaults.conf"));
+        fs::write(&defaults, "WBEAM_STREAM_PORT=5000\nWBEAM_CONTROL_PORT=5001\n").unwrap();
+        fs::write(&user, "WBEAM_STREAM_PORT=6000\n").unwrap();
+        let map = read_config(&[user, defaults]);
+        assert_eq!(map["WBEAM_STREAM_PORT"], "6000");
+        assert_eq!(map["WBEAM_CONTROL_PORT"], "5001");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
-    fs::canonicalize(&dev_root).unwrap_or(dev_root)
+    #[test]
+    fn the_window_settings_are_only_defaults() {
+        let with = |set: &'static [(&str, &str)]| {
+            start_environment(move |name| set.iter().find(|(key, _)| *key == name).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(
+            with(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")]),
+            [("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("GDK_BACKEND", "x11")]
+        );
+        assert_eq!(with(&[("WAYLAND_DISPLAY", "wayland-0")]), [("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]);
+        assert!(with(&[("WEBKIT_DISABLE_DMABUF_RENDERER", "0"), ("WAYLAND_DISPLAY", "w"), ("DISPLAY", ":0"), ("GDK_BACKEND", "wayland")]).is_empty());
+    }
 }
 
 pub(crate) fn or_unknown(value: Option<String>) -> String {
@@ -1349,6 +1408,10 @@ fn show_x11_startup_notice_window(app: &tauri::AppHandle) {
 }
 
 fn main() {
+    // Before GTK starts, which reads them.
+    for (name, value) in start_environment(|name| std::env::var(name).ok()) {
+        std::env::set_var(name, value);
+    }
     migrate_legacy_profiles_once();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
