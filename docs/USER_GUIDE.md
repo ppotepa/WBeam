@@ -66,7 +66,9 @@ unlocked meanwhile. While nothing runs, the app says what to do next:
 | It starts | At once on GNOME, KDE and Sway. Elsewhere with the [EVDI driver](DRIVER.md) | At once on GNOME and KDE. Elsewhere your desktop asks which screen |
 
 You arrange the new display like any other, in your desktop's display settings (on Sway, in its configuration file).
-There you also set how large text and buttons are. GNOME and KDE remember the place for the next time.
+On GNOME, KDE and Sway its text starts as large as on the device itself, after Android's **Display size** setting; to
+change it, set the display's **Scale** there (on Sway, `swaymsg output <name> scale 1.5`, until the next start). GNOME
+and KDE remember the place and the scale for the next time.
 
 **KDE.** Right after you install WayBeam, log out and sign in again. Only then can KDE add the display.
 
