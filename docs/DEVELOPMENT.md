@@ -46,7 +46,7 @@ A change of behaviour needs a test that fails without it. Tests must not need a 
 flowchart LR
     Panel["Panel<br>Tauri, SolidJS"] -->|"HTTP, port 5001"| Service["wbeamd-server"]
     Service -->|"starts, one for each device"| Streamer["wbeamd-streamer"]
-    Desktop["GNOME, portal or EVDI"] -->|"pictures"| Streamer
+    Desktop["GNOME, KDE, Sway, portal or EVDI"] -->|"pictures"| Streamer
     Streamer <-->|"port 5000 and up, through adb"| App["Android app"]
 ```
 
@@ -85,8 +85,8 @@ The service writes a new secret to `$XDG_RUNTIME_DIR/wbeam-api-header` at each s
 curl -H @"$XDG_RUNTIME_DIR/wbeam-api-header" http://127.0.0.1:5001/v1/status
 ```
 
-`/health` works without it. With the key of its own session the app may read the status, report how it plays, and
-stop. Requests from web pages are refused. The routes are in `wbeamd-server/src/server/routes.rs`.
+`/health` works without it. With the key of its own session the app may read the status, report how it plays, stop,
+and, with sharing on, send files. Requests from web pages are refused. The routes are in `wbeamd-server/src/server/routes.rs`.
 
 ### Picture connection
 
@@ -138,8 +138,11 @@ The service writes lines such as `bitrate 20000` to the streamer's input. The st
 
 | Name | Way | Extend | Touch |
 | --- | --- | --- | --- |
-| `gnome` | GNOME's own interface for screen sharing | GNOME 43 and newer | through the same session |
-| `wayland_portal` | ScreenCast portal, asks the user | KDE Plasma 6 | with `/dev/uinput` |
-| `evdi` | Display driver, see [DRIVER.md](DRIVER.md) | everywhere | with `/dev/uinput` |
+| `gnome` | Mutter's own interfaces | GNOME 43 and newer | through the same session |
+| `kde` | KWin's screencast and fake input protocols | KDE Plasma 6 | through KWin; a pen with pressure through `/dev/uinput` |
+| `wlroots` | Sway's commands and `wlr-screencopy` | Sway | virtual pointer and keyboard |
+| `wayland_portal` | ScreenCast portal, asks the user | where the portal can add a display | on GNOME and KDE, with `/dev/uinput` |
+| `evdi` | Display driver, see [DRIVER.md](DRIVER.md) | everywhere | on GNOME and KDE, with `/dev/uinput` |
 
-Automatic takes the first one that the computer has.
+Automatic takes the desktop's own way if it has one, otherwise the portal or the driver. Mirroring uses `gnome`,
+`kde` or the portal.

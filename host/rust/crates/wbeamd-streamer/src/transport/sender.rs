@@ -955,6 +955,8 @@ pub fn spawn_sender(
         );
 
         stop.store(true, Ordering::Release);
+        // The producer may wait for room in the queue, which nobody makes now.
+        drop(rx);
         let _ = producer_handle.join();
     })
 }
@@ -1774,5 +1776,58 @@ mod tests {
         assert!(enqueue_frame(&tx, first, &stop, &queue_stats));
         stop.store(true, Ordering::Release);
         assert!(!enqueue_frame(&tx, second, &stop, &queue_stats));
+    }
+
+    #[test]
+    fn a_stream_stops_while_pictures_wait_for_a_slow_device() {
+        use clap::Parser;
+        use gstreamer::prelude::*;
+        use std::io::Read;
+
+        init_gst();
+        let pipeline = gst::parse::launch(
+            "videotestsrc is-live=true ! video/x-raw,format=GRAY8,width=640,height=480,framerate=60/1 \
+             ! appsink name=pictures max-buffers=1 drop=true sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let appsink = pipeline.by_name("pictures").and_then(|sink| sink.downcast().ok()).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let listener = crate::transport::listen(0).unwrap();
+        let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // It takes 3 MB each second of the 18 that there are.
+        let reader = thread::spawn(move || {
+            let mut chunk = vec![0; 64 * 1024];
+            while device.read(&mut chunk).is_ok_and(|count| count > 0) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let args = crate::cli::Args::parse_from(["wbeamd-streamer", "--capture-backend", "evdi"]);
+        let cfg = crate::cli::resolve_profile(&args).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sender = spawn_sender(
+            appsink,
+            listener,
+            60,
+            cfg,
+            // This way of streaming waits for the device instead of dropping.
+            StreamMode::Quality,
+            Arc::clone(&stop),
+            Arc::default(),
+            0,
+            None,
+            Arc::new(Link::default()),
+        );
+        // Long enough to fill the socket and then the queue.
+        thread::sleep(Duration::from_secs(3));
+        stop.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sender.is_finished() {
+            assert!(Instant::now() < deadline, "the stream does not stop");
+            thread::sleep(Duration::from_millis(20));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        let _ = reader.join();
     }
 }

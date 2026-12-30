@@ -199,6 +199,8 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
         queue.roundtrip(&mut state)?;
     }
 
+    // Sway does not say which display it added, so one streamer at a time asks.
+    let lock = crate::capture::lock_new_displays();
     let before = state.names();
     sway(&socket, "create_output")?;
     let deadline = Instant::now() + ANSWER_WITHIN;
@@ -216,6 +218,7 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
         }
         thread::sleep(Duration::from_millis(50));
     };
+    drop(lock);
     if let Some(file) = &memory {
         if let Err(err) = std::fs::write(file, format!("{instance}\n{name}\n")) {
             eprintln!("[wbeam] a crash would leave the display {name} behind: {err}");
