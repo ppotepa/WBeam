@@ -10,6 +10,7 @@
 
 mod controls;
 mod gestures;
+mod plasma;
 mod screen;
 pub(crate) mod session;
 mod sink;
@@ -51,6 +52,14 @@ enum Permission {
     Paused,
     /// The user pressed Stop or started again, with or without touch.
     Ended,
+}
+
+/// Which screen a pen tablet of our own belongs to, in the desktop's words.
+pub(crate) enum PenScreen {
+    /// GNOME's, known once it shows the display.
+    Gnome(Receiver<Monitor>),
+    /// KWin's name for it.
+    Kde(String),
 }
 
 /// How the picture relates to the display that it shows.
@@ -135,11 +144,10 @@ impl TouchInput {
         })
     }
 
-    /// Input through the desktop's own session. `size` is that of the picture,
-    /// and `shown` gives the display once GNOME shows it.
+    /// Input through the desktop's own session. `size` is that of the picture.
     pub(crate) fn through_session(
         port: u16, size: (u32, u32), picture: Picture, remote: &Remote, placement: SharedPlacement,
-        viewed: Viewed, display_id: u32, shown: Option<Receiver<Monitor>>,
+        viewed: Viewed, display_id: u32, pen: Option<PenScreen>,
     ) -> Self {
         // A screen that GNOME mirrors counts in its own pixels.
         let mirror = matches!(picture, Picture::Mirrored { .. });
@@ -152,8 +160,8 @@ impl TouchInput {
         controls.keyboard = Some(sink());
         controls.typist = Some(sink());
         let controls = Arc::new(Mutex::new(controls));
-        if let Some(shown) = shown.filter(|_| uinput::may_create()) {
-            add_tablet(Arc::clone(&controls), display_id, size, shown);
+        if let Some(screen) = pen.filter(|_| uinput::may_create()) {
+            add_tablet(Arc::clone(&controls), display_id, size, screen);
         }
         Self {
             port,
@@ -212,19 +220,24 @@ impl TouchInput {
     }
 }
 
-/// GNOME's session has no pressure, so the pen gets a tablet of its own where
+/// A desktop's session has no pressure, so the pen gets a tablet of its own where
 /// we may make one. Without it the pen is the mouse.
 fn add_tablet(
     controls: Arc<Mutex<Controls<Sink>>>, display_id: u32, size: (u32, u32),
-    shown: Receiver<Monitor>,
+    screen: PenScreen,
 ) {
     let product = (display_id as u16).max(1);
     thread::spawn(move || {
-        let Ok(monitor) = shown.recv() else {
-            return;
+        let tablet = match screen {
+            PenScreen::Gnome(shown) => {
+                let Ok(monitor) = shown.recv() else {
+                    return;
+                };
+                map_to_display(Kind::Tablet, product, &monitor)
+                    .and_then(|()| Ok(Uinput::tablet(product, size)?))
+            }
+            PenScreen::Kde(output) => plasma::tablet(product, size, &output),
         };
-        let tablet = map_to_display(Kind::Tablet, product, &monitor)
-            .and_then(|()| Ok(Uinput::tablet(product, size)?));
         match tablet {
             Ok(tablet) => lock(&controls).tablet = Some(Sink::Uinput(tablet)),
             Err(err) => eprintln!("[wbeam-input] no pressure for the pen: {err:#}"),
