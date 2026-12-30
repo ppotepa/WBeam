@@ -524,7 +524,7 @@ fn anchor(outputs: &[KscreenOutput]) -> Option<&KscreenOutput> {
     outputs
         .iter()
         .filter(|o| output_ready_for_layout(o) && !o.name.starts_with(OWN_DISPLAY))
-        .min_by_key(|o| (o.priority, &o.name))
+        .min_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.name.cmp(&b.name)))
 }
 
 fn offset_of(outputs: &[KscreenOutput], name: &str) -> Option<(i32, i32)> {
