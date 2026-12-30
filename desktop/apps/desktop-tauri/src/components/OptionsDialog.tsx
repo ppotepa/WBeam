@@ -4,7 +4,7 @@ import encoderOptions from "../config/connect-encoder-options.json";
 import { mirrorsSilently, ownBackend, resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
-  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem, exposedKey,
+  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, mostMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem, exposedKey,
   type SessionOptions,
 } from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
@@ -96,7 +96,7 @@ export function OptionsDialog(props: {
                 </label>
                 <label>
                   <span>{t("options.dataRate", { mbps: fixedMbps(options(), props.device) })}</span>
-                  <input id="mbps" type="range" min="1" max={options().codec === "h265" ? 100 : 200}
+                  <input id="mbps" type="range" min="1" max={mostMbps(options().codec)}
                     value={fixedMbps(options(), props.device)}
                     onInput={(e) => patch({ mbps: Number(e.currentTarget.value) })} />
                 </label>
@@ -139,7 +139,7 @@ export function OptionsDialog(props: {
               <label>
                 <span>{t("options.backend")}</span>
                 <select id="backend" onChange={(e) => patch({ backend: e.currentTarget.value as CaptureBackend })}>
-                  <option value="auto" selected={chosen() === "auto"}>{t("options.auto")}</option>
+                  <option value="auto" selected={chosen() === "auto"}>{t("options.backendAuto")}</option>
                   <For each={ways()}>{(id) => <option value={id} selected={chosen() === id}>{captureLabel(id)}</option>}</For>
                 </select>
                 <small>

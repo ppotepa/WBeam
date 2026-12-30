@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stands in for systemctl --user and journalctl in try-panel.sh: one unit, really started."""
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -39,7 +40,8 @@ def start():
     command = None
     for line in unit.read_text().splitlines():
         key, _, value = line.partition("=")
-        value = value.replace("%%", "%")
+        # As systemd reads it: %t is the user's runtime directory, %% a percent sign.
+        value = re.sub("%([%t])", lambda found: str(runtime) if found[1] == "t" else "%", value)
         if key == "ExecStart":
             command = shlex.split(value)
         elif key == "Environment" and value:
