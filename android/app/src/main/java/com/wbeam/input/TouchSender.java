@@ -49,14 +49,21 @@ public final class TouchSender {
         if (closed) {
             return false;
         }
+        // Do not replay old presses after focus loss, rotation or a system gesture.
+        if (message == TouchMessages.CANCELLED) {
+            waiting.clear();
+            moving = false;
+        }
         // The first message of a finger stays: it says when and where it went down.
         boolean wasMoving = moving;
         moving = TouchMessages.sameFingers(latest, message);
         if (moving && wasMoving && !waiting.isEmpty()) {
             waiting.pollLast();
         } else if (waiting.size() >= MAX_WAITING) {
-            // Keeps the end state right: the last message says who is down now.
+            // A discarded lift/cancel must not join two gestures with reused pointer IDs.
             waiting.clear();
+            waiting.addLast(TouchMessages.CANCELLED);
+            moving = false;
         }
         waiting.addLast(message);
         latest = message;

@@ -373,6 +373,9 @@ pub struct StatusResponse {
 pub struct HostProbeResponse {
     #[serde(flatten)]
     pub base: BaseResponse,
+    /// Validate the Windows host before the panel asks it to change any ADB mappings.
+    #[cfg(windows)]
+    pub windows_profile: &'static str,
     pub ok: bool,
     pub os: String,
     pub session: String,
@@ -382,7 +385,7 @@ pub struct HostProbeResponse {
     pub display: Option<String>,
     pub wayland_display: Option<String>,
     pub supported: bool,
-    /// All streaming backends available on this host (e.g. ["wayland_portal", "evdi"]).
+    /// Available streaming backends, such as `wayland_portal`, `evdi`, or `windows`.
     pub available_backends: Vec<String>,
     /// Whether the EVDI kernel module has allocated device nodes.
     pub evdi_available: bool,
@@ -469,7 +472,7 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, evdi, wayland_portal or windows")]
     InvalidCaptureBackend(String),
 }
 

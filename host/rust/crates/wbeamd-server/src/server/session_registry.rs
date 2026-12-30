@@ -8,6 +8,8 @@ use tracing::info;
 use wbeamd_api::{ActiveConfig, ConfigPatch};
 use wbeamd_core::domain::device_name::device_of;
 use wbeamd_core::{CoreError, DaemonCore, LaunchRequest};
+#[cfg(windows)]
+use wbeamd_core::infra::{adb, windows_profile::WindowsProfile};
 
 #[derive(Clone)]
 pub(crate) struct SessionCore {
@@ -61,6 +63,11 @@ impl SessionRegistry {
     }
 
     fn normalize_requested_port(&self, requested_stream_port: Option<u16>) -> Option<u16> {
+        #[cfg(windows)]
+        if WindowsProfile::current() == WindowsProfile::Preview {
+            // 15000 identifies the socket on Android, never a host listener.
+            return requested_stream_port.filter(|&port| port != WindowsProfile::Preview.android_stream_port());
+        }
         requested_stream_port.filter(|p| *p > 0).map(|port| {
             if port == self.control_port {
                 port.saturating_add(1)
@@ -72,6 +79,17 @@ impl SessionRegistry {
 
     fn serial_key(serial: Option<&str>) -> Option<&str> {
         serial.map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn allow_single_device_fallback(port: Option<u16>) -> bool {
+        // After one of two clients stops, late reports for its explicit port
+        // must never be attached to the sole remaining Windows session.
+        #[cfg(windows)]
+        if WindowsProfile::current() == WindowsProfile::Preview {
+            return port.is_none();
+        }
+        let _ = port;
+        true
     }
 
     pub(crate) fn new(
@@ -120,18 +138,31 @@ impl SessionRegistry {
         &self,
         serial: Option<&str>,
         requested_stream_port: Option<u16>,
-    ) -> Arc<DaemonCore> {
+    ) -> Result<Arc<DaemonCore>, CoreError> {
         let legacy_android_port = self.base_stream_port.saturating_add(2);
         let requested_stream_port = self.normalize_requested_port(requested_stream_port);
 
         if let Some(normalized) = Self::serial_key(serial) {
+            #[cfg(windows)]
+            let requested_stream_port = if WindowsProfile::current() == WindowsProfile::Preview {
+                // The APK may still carry a host port from before a restart.
+                // A stale hint must not move this or any other device's stream.
+                None
+            } else {
+                requested_stream_port
+            };
             return self
                 .resolve_core_with_serial(normalized, requested_stream_port, legacy_android_port)
                 .await;
         }
 
-        self.resolve_core_without_serial(requested_stream_port)
-            .await
+        #[cfg(windows)]
+        if requested_stream_port.is_some_and(|port| {
+            port != self.base_stream_port && !WindowsProfile::current().accepts_session_port(port)
+        }) {
+            return Err(CoreError::NoDevice);
+        }
+        Ok(self.resolve_core_without_serial(requested_stream_port).await)
     }
 
     async fn resolve_core_with_serial(
@@ -139,7 +170,7 @@ impl SessionRegistry {
         normalized: &str,
         requested_stream_port: Option<u16>,
         legacy_android_port: u16,
-    ) -> Arc<DaemonCore> {
+    ) -> Result<Arc<DaemonCore>, CoreError> {
         let mismatched = {
             let guard = self.maps().await;
             self.find_serial_mismatch(
@@ -173,27 +204,59 @@ impl SessionRegistry {
                     requested,
                     legacy_android_port,
                 ) {
-                    return core;
+                    return Ok(core);
+                }
+                // Preview must keep an in-flight USB session on USB (and a
+                // Wi-Fi session on its own TLS instance). An explicit Stop
+                // frees the device for a different transport.
+                #[cfg(windows)]
+                if WindowsProfile::current() == WindowsProfile::Preview {
+                    if let Some((_, entry)) = guard.by_serial.iter().find(|(name, _)| {
+                        device_of(name) == device_of(normalized)
+                            && !adb::same_transport(name, normalized)
+                    }) {
+                        // A child can fail asynchronously after Start returned.
+                        // Preserve that diagnostic until a transport switch.
+                        let previous = entry.core.clone();
+                        drop(guard);
+                        if !previous.status().await.base.last_error.is_empty() {
+                            previous.discard_failed_preview_start().await;
+                        }
+                        if previous.is_closed() {
+                            continue;
+                        }
+                        return Err(CoreError::UnsupportedHost(
+                            "Stop the existing Preview session before switching this device to a different ADB connection.".into(),
+                        ));
+                    }
                 }
                 if let Some(entry) = Self::session_of_device(&guard, normalized) {
                     (entry.clone(), true)
                 } else {
                     match requested.and_then(|port| guard.by_port.get(&port).cloned()) {
                         Some(entry)
-                            if Self::serves_another_device(&guard, &entry.core, normalized) =>
+                            if cfg!(windows) || Self::serves_another_device(&guard, &entry.core, normalized) =>
                         {
                             (entry, false)
                         }
-                        Some(entry) => return Self::bind_serial(&mut guard, normalized, entry),
+                        Some(entry) => return Ok(Self::bind_serial(&mut guard, normalized, entry)),
                         None => {
-                            let stream_port = requested.unwrap_or_else(|| self.free_port(&guard));
+                            let candidate = requested.filter(|&port| self.port_is_available(&guard, port));
+                            #[cfg(windows)]
+                            let candidate = candidate.or_else(|| {
+                                adb::windows_recover_port(normalized)
+                                    .filter(|port| !guard.by_port.contains_key(port))
+                            });
+                            let stream_port = candidate
+                                .or_else(|| self.free_port(&guard))
+                                .ok_or_else(|| CoreError::Io("No available WayBeam stream port".to_string()))?;
                             let core =
                                 self.create_serial_core(&mut guard, normalized, stream_port);
                             drop(guard);
                             if let Some(launch) = previous_launch {
                                 core.adopt_launch_request(launch).await;
                             }
-                            return core;
+                            return Ok(core);
                         }
                     }
                 }
@@ -217,8 +280,11 @@ impl SessionRegistry {
                 );
                 port_in_use = true;
             } else {
+                #[cfg(not(windows))]
                 self.forget_core(&other).await;
                 let _ = other.close().await;
+                #[cfg(windows)]
+                self.forget_core(&other).await;
             }
         }
     }
@@ -227,7 +293,7 @@ impl SessionRegistry {
         &self,
         requested_stream_port: Option<u16>,
     ) -> Arc<DaemonCore> {
-        {
+        if Self::allow_single_device_fallback(requested_stream_port) {
             let guard = self.maps().await;
             if let Some(core) = Self::single_serial_core(&guard) {
                 return core;
@@ -318,9 +384,12 @@ impl SessionRegistry {
             requested_stream_port = requested_stream_port.unwrap_or(existing.stream_port),
             "releasing mismatched daemon session core for serial"
         );
+        #[cfg(not(windows))]
         self.forget_core(&existing.core).await;
         let launch = existing.core.launch_request().await;
         let _ = existing.core.close().await;
+        #[cfg(windows)]
+        self.forget_core(&existing.core).await;
         launch
     }
 
@@ -337,7 +406,13 @@ impl SessionRegistry {
         guard
             .by_serial
             .iter()
-            .find(|(name, _)| *name != serial && device_of(name) == device)
+            .find(|(name, _)| {
+                #[cfg(windows)]
+                if WindowsProfile::current() == WindowsProfile::Preview {
+                    return *name != serial && adb::same_transport(name, serial);
+                }
+                *name != serial && device_of(name) == device
+            })
             .map(|(_, entry)| entry)
     }
 
@@ -373,11 +448,21 @@ impl SessionRegistry {
     }
 
     /// The first stream port from the usual range that no session has.
-    fn free_port(&self, guard: &SessionMaps) -> u16 {
+    fn free_port(&self, guard: &SessionMaps) -> Option<u16> {
         let first = self.base_stream_port.saturating_add(2);
-        (first..=u16::MAX)
-            .find(|port| *port != self.control_port && !guard.by_port.contains_key(port))
-            .unwrap_or(first)
+        (first..=u16::MAX).find(|&port| self.port_is_available(guard, port))
+    }
+
+    fn port_is_available(&self, guard: &SessionMaps, port: u16) -> bool {
+        if port == self.control_port || guard.by_port.contains_key(&port) {
+            return false;
+        }
+        #[cfg(windows)]
+        return port != self.base_stream_port
+            && WindowsProfile::current().accepts_session_port(port)
+            && adb::windows_reverse_port_available(port);
+        #[cfg(not(windows))]
+        true
     }
 
     fn create_serial_core(
@@ -479,8 +564,10 @@ impl SessionRegistry {
         requested_stream_port: Option<u16>,
     ) -> Option<Arc<DaemonCore>> {
         let guard = self.maps().await;
-        if let Some(core) = Self::single_serial_core(&guard) {
-            return Some(core);
+        if Self::allow_single_device_fallback(requested_stream_port) {
+            if let Some(core) = Self::single_serial_core(&guard) {
+                return Some(core);
+            }
         }
         if let Some(stream_port) = requested_stream_port {
             return self.lookup_by_port_or_default(&guard, stream_port);
@@ -595,5 +682,57 @@ impl SessionRegistry {
     #[cfg(test)]
     pub(crate) async fn paused(&self) -> impl Sized + '_ {
         self.sessions.lock().await
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preview_distinguishes_numeric_renames_from_transport_changes() {
+        let root = std::env::temp_dir().join(format!("wb-registry-{}", std::process::id()));
+        let default = Arc::new(DaemonCore::new(root.clone(), 25000, 25001));
+        let registry = SessionRegistry::new(root, 25000, 25001, default);
+        let wifi = "adb-TESTPAD-key._adb-tls-connect._tcp";
+        let renamed = "adb-TESTPAD-key (2)._adb-tls-connect._tcp";
+        let session = registry.resolve_core(Some(wifi), None).await.unwrap();
+        let alias = registry.find_session(Some(renamed), None).await.unwrap();
+        assert!(Arc::ptr_eq(&session, &alias));
+        for other in ["TESTPAD", "adb-TESTPAD-other._adb-tls-connect._tcp"] {
+            let found = registry.find_session(Some(other), Some(25002)).await;
+            if WindowsProfile::current() == WindowsProfile::Preview {
+                assert!(found.is_none(), "late Stop or report reached the wrong transport");
+                assert!(matches!(
+                    registry.resolve_core(Some(other), None).await,
+                    Err(CoreError::UnsupportedHost(_))
+                ));
+                assert!(!session.is_closed());
+                assert!(Arc::ptr_eq(
+                    &session,
+                    &registry.find_session(Some(wifi), None).await.unwrap()
+                ));
+            } else {
+                assert!(Arc::ptr_eq(&session, &found.unwrap()));
+            }
+        }
+        session.discard_failed_preview_start().await;
+        if WindowsProfile::current() == WindowsProfile::Preview {
+            assert!(session.is_closed());
+            let usb = registry.resolve_core(Some("TESTPAD"), None).await.unwrap();
+            assert!(!Arc::ptr_eq(&session, &usb));
+            assert!(registry.find_session(Some(wifi), None).await.is_none());
+        } else {
+            assert!(!session.is_closed());
+        }
+    }
+
+    #[test]
+    fn preview_late_reports_do_not_fall_back_to_another_device() {
+        assert!(SessionRegistry::allow_single_device_fallback(None));
+        assert_eq!(
+            SessionRegistry::allow_single_device_fallback(Some(25003)),
+            WindowsProfile::current() == WindowsProfile::Standard
+        );
     }
 }

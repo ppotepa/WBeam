@@ -163,6 +163,11 @@ final class WbtpProtocol {
             this.height = height;
             this.fps = fps;
         }
+
+        /** The host can select a different profile when the player reconnects. */
+        long frameDurationUs(long fallbackUs) {
+            return fps > 0 ? 1_000_000L / fps : fallbackUs;
+        }
     }
 
     static final class FrameHeader {

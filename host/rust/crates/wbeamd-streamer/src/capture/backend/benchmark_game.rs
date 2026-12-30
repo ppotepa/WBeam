@@ -444,6 +444,7 @@ pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
             .field("width", width as i32)
             .field("height", height as i32)
             .field("framerate", gst::Fraction::new(fps as i32, 1))
+            .field("interlace-mode", "progressive")
             // The text overlays refuse caps without it when a later filter names one.
             .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
             .build(),

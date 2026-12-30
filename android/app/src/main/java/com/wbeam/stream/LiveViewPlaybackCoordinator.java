@@ -147,7 +147,8 @@ public final class LiveViewPlaybackCoordinator {
 
         @Override
         public void onClientMetrics(ClientMetricsSample metrics) {
-            metricsSink.onMetrics(metrics);
+            // Serialize the handoff with intent changes. The HTTP work runs on the I/O executor.
+            postWhilePlaying(() -> metricsSink.onMetrics(metrics));
         }
 
         /** A report that reaches the UI thread after the player was stopped must not revive its state. */

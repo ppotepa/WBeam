@@ -1,5 +1,7 @@
 package com.wbeam.api;
 
+import com.wbeam.BuildConfig;
+
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 
@@ -20,7 +22,7 @@ public final class SessionIdentity {
 
     static final int MAX_SERIAL_LENGTH = 128;
     /** Device port the host always maps to this session's stream port with adb reverse. */
-    static final int DEVICE_STREAM_PORT = 5000;
+    static final int DEVICE_STREAM_PORT = BuildConfig.WBEAM_DEVICE_STREAM_PORT;
 
     private static final int MIN_PORT = 1;
     private static final int MAX_PORT = 65_535;
@@ -107,8 +109,8 @@ public final class SessionIdentity {
 
     /**
      * Port the video socket connects to. The port built into an APK may have no
-     * adb reverse mapping for the session named at launch, but device port 5000
-     * always has one. Without adb reverse the host listens on the stream port itself.
+     * adb reverse mapping for the session named at launch. Each profile has
+     * a fixed device port. For direct connections use the host stream port.
      */
     public int streamSocketPort(boolean loopbackHost) {
         return fromLaunch && loopbackHost ? DEVICE_STREAM_PORT : streamPort;

@@ -1,22 +1,27 @@
 use anyhow::Result;
 
+const H264_ENCODERS: &[(&str, &str)] = &[
+    ("nvh264enc", "nvenc264"),
+    #[cfg(windows)]
+    ("mfh264enc", "mf264"),
+    ("x264enc", "x264"),
+    ("openh264enc", "openh264"),
+];
+
+pub(super) fn available_h264_encoders(
+    present: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = &'static str> {
+    H264_ENCODERS
+        .iter()
+        .filter_map(move |&(factory, backend)| present(factory).then_some(backend))
+}
+
 /// `present` tells whether a GStreamer element is installed.
 pub(super) fn pick_encoder(
     requested: &str,
     present: impl Fn(&str) -> bool,
 ) -> Result<&'static str> {
-    let pick_h264 = || {
-        if present("nvh264enc") {
-            return Some("nvenc264");
-        }
-        if present("x264enc") {
-            return Some("x264");
-        }
-        if present("openh264enc") {
-            return Some("openh264");
-        }
-        None
-    };
+    let pick_h264 = || available_h264_encoders(&present).next();
 
     let pick_h265 = || {
         if present("nvh265enc") {
@@ -37,6 +42,9 @@ pub(super) fn pick_encoder(
             if let Some(encoder) = pick_h264() {
                 return Ok(encoder);
             }
+            #[cfg(windows)]
+            anyhow::bail!("No supported H264 encoder found (nvh264enc/mfh264enc/x264enc/openh264enc)");
+            #[cfg(not(windows))]
             anyhow::bail!("No supported H264 encoder found (nvh264enc/x264enc/openh264enc)");
         }
         "openh264" => {
@@ -93,5 +101,15 @@ mod tests {
         assert_eq!(pick("auto", &["x264enc", "x265enc"]).unwrap(), "x265");
         assert_eq!(pick("auto", &["x264enc"]).unwrap(), "x264");
         assert!(pick("auto", &[]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn h264_can_use_media_foundation() {
+        assert_eq!(pick("h264", &["mfh264enc", "x264enc"]).unwrap(), "mf264");
+        assert_eq!(pick("h264", &["mfh264enc", "nvh264enc"]).unwrap(), "nvenc264");
+        assert_eq!(pick("h264", &["openh264enc"]).unwrap(), "openh264");
+        let ordered: Vec<_> = available_h264_encoders(|_| true).collect();
+        assert_eq!(ordered, ["nvenc264", "mf264", "x264", "openh264"]);
     }
 }

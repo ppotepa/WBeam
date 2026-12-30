@@ -1,0 +1,32 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="WayBeam" Manufacturer="WayBeam" Version="$(var.Version)"
+           UpgradeCode="F4857540-94C7-4827-8AED-C86945EFE5F2" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of WayBeam is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="WayBeam">
+        <Directory Id="BinFolder" Name="bin" />
+        <Directory Id="LibFolder" Name="lib" />
+        <Directory Id="LibExecFolder" Name="libexec" />
+        <Directory Id="ShareFolder" Name="share" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="WayBeam" Title="WayBeam" Level="1">
+      <Component Directory="BinFolder">
+        <File Source="$(var.Stage)\bin\wbeam-desktop-egui.exe" KeyPath="yes">
+          <Shortcut Id="WayBeamStart" Directory="ProgramMenuFolder" Name="WayBeam"
+                    Advertise="yes" WorkingDirectory="BinFolder" />
+        </File>
+      </Component>
+      <Files Directory="BinFolder" Include="$(var.Stage)\bin\*">
+        <Exclude Files="$(var.Stage)\bin\wbeam-desktop-egui.exe" />
+      </Files>
+      <Files Directory="LibFolder" Include="$(var.Stage)\lib\**" />
+      <Files Directory="LibExecFolder" Include="$(var.Stage)\libexec\**" />
+      <Files Directory="ShareFolder" Include="$(var.Stage)\share\**" />
+    </Feature>
+  </Package>
+</Wix>

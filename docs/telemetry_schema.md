@@ -94,6 +94,13 @@ not globally unique.
 
 ## Interpreting Measurements
 
+- In the Android video decoder, `recv_fps` counts complete incoming access
+  units and `decode_fps` counts decoded pictures, including late discards.
+  Android 14 and later count [surface-rendered callbacks](https://developer.android.com/reference/android/media/MediaCodec.OnFrameRenderedListener)
+  for `present_fps`. Callbacks can arrive in batches. If the callback is
+  unavailable on these devices the reported rate stays zero. Earlier Android
+  releases estimate presentation from buffers submitted for rendering.
+  Confirm visible motion separately on the tablet.
 - `decode_time_ms_p50` and `decode_time_ms_p95` are nearest-rank percentiles of
   observed input-queue call durations in the video loop. They do not measure the
   complete hardware decode pipeline. PNG measures bitmap decode calls separately.

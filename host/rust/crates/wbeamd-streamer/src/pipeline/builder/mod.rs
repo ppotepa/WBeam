@@ -22,7 +22,7 @@ use gstreamer_video as gst_video;
 
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
-use crate::encode::configure_encoder;
+use crate::encode::{configure_encoder, pick_encoder};
 
 use super::profile::BufferProfile;
 use caps::{debug_caps, raw_caps, sink_caps, source_hint_caps};
@@ -428,6 +428,8 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     );
 }
 
+pub(crate) type BuiltPipeline = (gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>);
+
 /// Build the full capture -> encode -> appsink pipeline.
 ///
 /// Returns the `(Pipeline, AppSink, fps_counter)` triple. The `fps_counter`
@@ -438,9 +440,21 @@ pub fn make_pipeline(
     debug_dir: &str,
     debug_fps: u32,
     framed: bool,
-) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>)> {
+) -> Result<BuiltPipeline> {
+    let encoder = pick_encoder(&cfg.encoder)?;
+    make_pipeline_with_encoder(capture, cfg, encoder, debug_dir, debug_fps, framed)
+}
+
+pub(super) fn make_pipeline_with_encoder(
+    capture: &PreparedCapture,
+    cfg: &ResolvedConfig,
+    encoder: &'static str,
+    debug_dir: &str,
+    debug_fps: u32,
+    framed: bool,
+) -> Result<BuiltPipeline> {
     let pipeline = gst::Pipeline::with_name("wbeam-capture-pipeline");
-    let runtime = PipelineRuntime::new(capture, cfg, debug_fps, framed)?;
+    let runtime = PipelineRuntime::new(capture, cfg, encoder, debug_fps, framed);
     let elements = create_pipeline_elements(capture, cfg, &runtime)?;
     let appsink = configure_pipeline_elements(&elements, cfg, &runtime, framed)?;
     log_effective_runtime(cfg, &runtime);
@@ -512,37 +526,11 @@ mod tests {
     }
 
     fn test_config() -> ResolvedConfig {
-        use crate::cli::{CaptureBackend, StreamMode, WaylandSourceType};
-        use ashpd::desktop::screencast::CursorMode;
+        use clap::Parser;
+        use crate::cli::{resolve_profile, Args};
 
-        ResolvedConfig {
-            width: 1280,
-            height: 800,
-            fps: 60,
-            bitrate_kbps: 10_000,
-            encoder: "h265".to_string(),
-            nv_preset: "p4".to_string(),
-            cursor_mode: CursorMode::Hidden,
-            stream_mode: StreamMode::Ultra,
-            skip_videoscale: false,
-            capture_backend: CaptureBackend::Auto,
-            benchmark_game: true,
-            intra_only: false,
-            queue_max_buffers: 1,
-            queue_max_time_ms: 8,
-            appsink_max_buffers: 1,
-            pull_timeout_ms: 20,
-            write_timeout_ms: 40,
-            disconnect_on_timeout: false,
-            videorate_drop_only: false,
-            pipewire_keepalive_ms: 12,
-            h264_gop: 30,
-            restore_token_file: None,
-            portal_persist_mode: 2,
-            wayland_source_type: WaylandSourceType::Monitor,
-            display_id: 1,
-            dpi: 96,
-        }
+        let args = Args::parse_from(["wbeamd-streamer", "--benchmark-game", "--encoder", "h265"]);
+        resolve_profile(&args).unwrap()
     }
 
     #[test]
@@ -562,19 +550,24 @@ mod tests {
     #[test]
     fn the_benchmark_scene_reaches_the_sink() {
         init_gst();
-        let cfg = ResolvedConfig {
-            encoder: "rawpng".to_string(),
-            width: 640,
-            height: 400,
-            ..test_config()
-        };
-        let capture = PreparedCapture::BenchmarkGame;
-        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, "", 0, false).unwrap();
-        pipeline.set_state(gst::State::Playing).unwrap();
-        let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
-        let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
-        pipeline.set_state(gst::State::Null).unwrap();
-        assert!(frame.is_some(), "{error:?}");
+        for encoder in ["rawpng", "h264"] {
+            if encoder == "h264" && crate::encode::pick_encoder(encoder).is_err() {
+                continue;
+            }
+            let cfg = ResolvedConfig {
+                encoder: encoder.to_string(),
+                width: 640,
+                height: 400,
+                ..test_config()
+            };
+            let capture = PreparedCapture::BenchmarkGame;
+            let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, "", 0, true).unwrap();
+            pipeline.set_state(gst::State::Playing).unwrap();
+            let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
+            let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
+            pipeline.set_state(gst::State::Null).unwrap();
+            assert!(frame.is_some(), "{encoder}: {error:?}");
+        }
     }
 
     /// One white BGRx frame without a pixel aspect ratio, as EVDI delivers it,
@@ -764,7 +757,7 @@ mod tests {
         appsrc.set_format(gst::Format::Time);
         appsrc.set_caps(Some(
             &gst::Caps::builder("video/x-raw")
-                .field("format", "I420")
+                .field("format", runtime::raw_format(false, backend))
                 .field("width", 320i32)
                 .field("height", 240i32)
                 .field("framerate", gst::Fraction::new(60, 1))

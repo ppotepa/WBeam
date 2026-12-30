@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 use wbeamd_api::{
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
@@ -26,6 +26,8 @@ use wbeamd_api::{
 
 pub mod domain;
 pub mod infra;
+#[cfg(windows)]
+use infra::windows_profile::WindowsProfile;
 
 use domain::policy::{
     adaptation_cooldown_secs, adaptation_reason, config_for_level, high_pressure_streak_required,
@@ -59,6 +61,7 @@ const DEVICE_GONE_AFTER: Duration = Duration::from_secs(15);
 /// How often adb is asked about the device of a stream without a client.
 const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
+#[cfg(not(windows))]
 const INSTALLED_STREAMER_BIN: &str = "/usr/local/bin/wbeamd-streamer";
 const EVDI_FEATURE_MISSING_MARKER: &str =
     "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi";
@@ -67,6 +70,7 @@ const EVDI_FEATURE_MISSING_MARKER: &str =
 // the user service). Effective runtime snapshots must live beside the daemon
 // tracing logs in user state, not under the package tree. The resolver is pure
 // so source and installed behavior can be unit-tested without environment I/O.
+#[cfg(any(not(windows), test))]
 fn resolve_effective_runtime_log_dir(
     root: &Path,
     packaged: bool,
@@ -198,18 +202,46 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }
 
+#[cfg(windows)]
+pub fn windows_user_data_dir() -> PathBuf {
+    let base = windows_shared_data_dir();
+    match WindowsProfile::current() {
+        WindowsProfile::Standard => base,
+        WindowsProfile::Preview => base.join("Preview"),
+    }
+}
+
+#[cfg(windows)]
+fn windows_shared_data_dir() -> PathBuf {
+    let absolute_env_path = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute_env_path("LOCALAPPDATA")
+        .or_else(|| absolute_env_path("USERPROFILE").map(|home| home.join("AppData/Local")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("WayBeam")
+}
+
 fn user_wbeam_config_path() -> Option<PathBuf> {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(base.join("wbeam/wbeam.conf"))
+    #[cfg(windows)]
+    return Some(windows_user_data_dir().join("wbeam.conf"));
+
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join("wbeam/wbeam.conf"))
+    }
 }
 
 fn user_wbeam_dir() -> Option<PathBuf> {
@@ -558,8 +590,17 @@ pub struct LaunchRequest {
 
 impl Default for LaunchRequest {
     fn default() -> Self {
+        #[cfg(windows)]
+        let display_mode = match WindowsProfile::current() {
+            WindowsProfile::Standard => "duplicate",
+            // A client reconnecting after a daemon restart has no mode.
+            // Starting a desktop stream must be an explicit choice.
+            WindowsProfile::Preview => "benchmark_game",
+        };
+        #[cfg(not(windows))]
+        let display_mode = "duplicate";
         Self {
-            display_mode: "duplicate".to_string(),
+            display_mode: display_mode.to_string(),
             capture_backend: None,
             explicit_size: None,
         }
@@ -607,7 +648,14 @@ impl StartOverrides {
         };
         let mut launch = current.clone();
         if let Some(mode) = given(&self.display_mode) {
-            launch.display_mode = DaemonCore::normalize_display_mode(Some(&mode)).to_string();
+            let normalized = DaemonCore::normalize_display_mode(Some(&mode));
+            #[cfg(windows)]
+            if WindowsProfile::current() == WindowsProfile::Preview
+                && normalized == "duplicate" && !mode.eq_ignore_ascii_case("duplicate")
+            {
+                return Err(CoreError::UnsupportedHost(format!("Unknown preview display mode: {mode}")));
+            }
+            launch.display_mode = normalized.to_string();
         }
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
@@ -677,6 +725,10 @@ struct Inner {
     last_streaming_line_at: Option<Instant>,
     metrics: MetricsSnapshot,
     current_pid: Option<u32>,
+    #[cfg(windows)]
+    child_stop: Option<proc::ChildStop>,
+    #[cfg(windows)]
+    touch_session_epoch_ms: Option<u128>,
     pipe_reader_handles: Vec<tokio::task::AbortHandle>,
     run_id: u64,
     telemetry_file: Option<File>, // P2.3: JSONL export
@@ -723,6 +775,10 @@ impl Inner {
             last_streaming_line_at: None,
             metrics: MetricsSnapshot::default(),
             current_pid: None,
+            #[cfg(windows)]
+            child_stop: None,
+            #[cfg(windows)]
+            touch_session_epoch_ms: None,
             pipe_reader_handles: Vec::new(),
             run_id: 0,
             telemetry_file: None, // P2.3
@@ -754,11 +810,25 @@ impl Inner {
         )
     }
 
+    fn is_inactive(&self) -> bool {
+        self.current_pid.is_none() && matches!(self.state.as_str(), STATE_IDLE | STATE_ERROR)
+    }
+
+    fn stream_process(&self) -> Option<proc::StreamProcess> {
+        Some(proc::StreamProcess {
+            pid: self.current_pid?,
+            #[cfg(windows)]
+            stop: self.child_stop.clone()?,
+        })
+    }
+
     /// A stream runs, or restarts by itself, and nothing receives it.
     fn awaits_client(&self) -> bool {
         matches!(self.state.as_str(), STATE_STREAMING | STATE_RECONNECTING)
             && !self.client_connected
-            && !self.launch.is_benchmark()
+            // check_device already skips local benchmarks without a serial.
+            // A Windows Android benchmark needs the same ADB renewals as Mirror.
+            && (cfg!(windows) || !self.launch.is_benchmark())
     }
 
     fn reset_adaptation(&mut self) {
@@ -786,24 +856,17 @@ impl Inner {
 }
 
 pub struct InstanceLock {
-    file: Option<File>,
+    #[cfg(unix)]
+    file: File,
     #[cfg(windows)]
-    path: PathBuf,
+    _file: File,
 }
 
+#[cfg(unix)]
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(file) = self.file.as_ref() {
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
-        #[cfg(windows)]
-        {
-            // Close handle before cleanup, otherwise Windows keeps the file in-use.
-            self.file.take();
-            let _ = std::fs::remove_file(&self.path);
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -825,6 +888,8 @@ pub struct DaemonCore {
     stop_requests: Arc<watch::Sender<u64>>,
     /// Set once a stop removed this session; it must not start again.
     closed: Arc<watch::Sender<bool>>,
+    #[cfg(windows)]
+    windows_reverse: Arc<adb::WindowsReverse>,
     auto_start: bool,
     allow_live_adaptive_restart: bool,
     reconnect_backoff: Duration,
@@ -855,6 +920,7 @@ impl DaemonCore {
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
             "x11" | "x11_gst" | "x11-gst" => Ok(Some("x11_gst")),
             "evdi" => Ok(Some("evdi")),
+            "windows" => Ok(Some("windows")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -918,14 +984,20 @@ impl DaemonCore {
         };
         #[cfg(windows)]
         let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            // An exclusive Win32 handle is released even after a crash. Keep
+            // the file so closing the handle cannot race another daemon opening it.
             match OpenOptions::new()
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .read(true)
                 .write(true)
+                .share_mode(0)
                 .open(path)
             {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if e.raw_os_error() == Some(32) => {
                     return Err(CoreError::LockHeld(path.display().to_string()));
                 }
                 Err(e) => return Err(CoreError::Io(e.to_string())),
@@ -938,9 +1010,10 @@ impl DaemonCore {
             .map_err(|e| CoreError::Io(e.to_string()))?;
 
         Ok(InstanceLock {
-            file: Some(file),
+            #[cfg(unix)]
+            file,
             #[cfg(windows)]
-            path: path.to_path_buf(),
+            _file: file,
         })
     }
 
@@ -956,6 +1029,13 @@ impl DaemonCore {
         target_serial: Option<String>,
     ) -> Self {
         let settings = load_wbeam_config(&root);
+        #[cfg(not(windows))]
+        let host = host_probe::KnownHost::shared();
+        #[cfg(windows)]
+        let host = host_probe::KnownHost::shared(
+            root.clone(),
+            wbeam_setting(&settings, "WBEAM_RUST_STREAMER_BIN").map(PathBuf::from),
+        );
         Self::with_environment(
             root,
             stream_port,
@@ -963,7 +1043,7 @@ impl DaemonCore {
             session_label,
             target_serial,
             settings,
-            host_probe::KnownHost::shared(),
+            host,
             Duration::from_secs(1),
         )
     }
@@ -1024,6 +1104,8 @@ impl DaemonCore {
             lifecycle: Arc::new(Mutex::new(())),
             stop_requests: Arc::new(watch::Sender::new(0)),
             closed: Arc::new(watch::Sender::new(false)),
+            #[cfg(windows)]
+            windows_reverse: Arc::default(),
             auto_start: true,
             allow_live_adaptive_restart: wbeam_setting_bool(
                 &settings,
@@ -1094,13 +1176,19 @@ impl DaemonCore {
     pub async fn host_probe(&self) -> HostProbeResponse {
         let host_probe = self.host.get();
         let inner = self.inner.lock().await;
-        let evdi_available = crate::infra::host_probe::HostProbe::evdi_device_available();
+        let evdi_available = host_probe.os == host_probe::HostOs::Linux
+            && host_probe::HostProbe::evdi_device_available();
         let portal_can_extend = host_probe
             .supports_capture_backend("wayland_portal")
             .then(crate::infra::portal_sources::can_add_display)
             .flatten();
         HostProbeResponse {
             base: self.base_from_inner(&inner),
+            #[cfg(windows)]
+            windows_profile: match WindowsProfile::current() {
+                WindowsProfile::Standard => "standard",
+                WindowsProfile::Preview => "winegui",
+            },
             ok: true,
             os: host_probe.os_name().to_string(),
             session: host_probe.session_name().to_string(),
@@ -1123,7 +1211,7 @@ impl DaemonCore {
     pub async fn virtual_probe(&self) -> VirtualDisplayProbeResponse {
         let host_probe = self.host.get();
         let backend = host_probe.capture_mode_name().to_string();
-        let probe = display_backends::virtual_monitor_probe(&host_probe);
+        let probe = display_backends::virtual_monitor_probe(&host_probe).await;
 
         VirtualDisplayProbeResponse {
             base: self.base_response().await,
@@ -1788,6 +1876,25 @@ impl DaemonCore {
         Self::run_detached(async move { Ok(core.stop_transition(false).await) }).await
     }
 
+    /// A rejected Preview start must not reserve a transport indefinitely.
+    /// Leave any concurrent start, active stream or pending stop untouched.
+    #[cfg(windows)]
+    pub async fn discard_failed_preview_start(&self) {
+        if WindowsProfile::current() != WindowsProfile::Preview || self.target_serial.is_none() {
+            return;
+        }
+        let Ok(_transition) = self.lifecycle.try_lock() else {
+            return;
+        };
+        {
+            let inner = self.inner.lock().await;
+            if self.is_closed() || !inner.is_inactive() {
+                return;
+            }
+        }
+        self.tear_down(true).await;
+    }
+
     /// Stop for good: a start that reaches this session later is refused with
     /// `SessionClosed`, so it cannot run a stream nobody can look up.
     pub async fn close(&self) -> Result<StatusResponse, CoreError> {
@@ -1813,17 +1920,27 @@ impl DaemonCore {
 
     /// End the streamer and its display. The caller holds the lifecycle lock.
     async fn tear_down(&self, close: bool) -> StatusResponse {
-        let pid = {
+        let process = {
             let mut inner = self.inner.lock().await;
+            if self.is_closed() {
+                return self.status_from_inner(&inner);
+            }
             inner.state = STATE_STOPPING.to_string();
-            inner.current_pid
+            inner.stream_process()
         };
-        if let Some(pid) = pid {
-            proc::terminate_pid(pid).await;
+        if let Some(process) = process {
+            process.terminate().await;
         }
         self.stop_virtual_display_if_any().await;
+        #[cfg(windows)]
+        self.windows_reverse.revoke().await;
 
         let mut inner = self.inner.lock().await;
+        #[cfg(windows)]
+        {
+            self.remove_windows_touch_session(&inner.launch);
+            inner.touch_session_epoch_ms = None;
+        }
         if close {
             self.closed.send_replace(true);
         }
@@ -1839,6 +1956,10 @@ impl DaemonCore {
     /// Drop everything that belongs to the streamer process of the last run.
     fn clear_run(&self, inner: &mut Inner) {
         inner.current_pid = None;
+        #[cfg(windows)]
+        {
+            inner.child_stop = None;
+        }
         // Cancel pipe-reader tasks — the child process is gone so further reads
         // would only delay cleanup or hold DaemonCore refs unnecessarily.
         for h in inner.pipe_reader_handles.drain(..) {
@@ -1864,38 +1985,90 @@ impl DaemonCore {
     }
 
     async fn mark_start_failed(&self, message: String) {
+        #[cfg(windows)]
+        {
+            // An adaptive restart can fail its ADB preflight while the
+            // previous child still runs. Stop it before dropping the lease.
+            let process = self.inner.lock().await.stream_process();
+            self.stop_existing_process(process).await;
+        }
+        self.stop_virtual_display_if_any().await;
+        #[cfg(windows)]
+        self.windows_reverse.revoke().await;
         let mut inner = self.inner.lock().await;
+        #[cfg(windows)]
+        {
+            self.remove_windows_touch_session(&inner.launch);
+            inner.touch_session_epoch_ms = None;
+        }
         self.clear_run(&mut inner);
         inner.state = STATE_IDLE.to_string();
         inner.last_error = message;
+    }
+
+    #[cfg(windows)]
+    fn remove_windows_touch_session(&self, launch: &LaunchRequest) {
+        if !self.can_use_windows_touch(launch.is_benchmark()) {
+            return;
+        }
+        if let Err(error) = self.invalidate_windows_touch_session() {
+            warn!(%error, stream_port = self.stream_port, "could not remove Windows touch session file");
+        }
+    }
+
+    #[cfg(windows)]
+    fn can_use_windows_touch(&self, benchmark_mode: bool) -> bool {
+        !benchmark_mode && self.target_serial.as_deref().is_some_and(adb::is_usb_serial)
+    }
+
+    #[cfg(windows)]
+    fn invalidate_windows_touch_session(&self) -> std::io::Result<()> {
+        let path = windows_shared_data_dir()
+            .join("sessions")
+            .join(format!("wbeam-session-{}", self.stream_port));
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     async fn ensure_start_supported(
         &self,
         benchmark_mode: bool,
         capture_backend: &str,
+        requested_mode: display_backends::DisplayMode,
+        cursor_mode: &str,
     ) -> Result<(), CoreError> {
         if benchmark_mode {
             return Ok(());
         }
-        // Never let a missing/invalid backend silently fall back to legacy
-        // X11. Require the *selected* EVDI or Portal backend to be present.
-        if !matches!(capture_backend, "evdi" | "wayland_portal")
-            || !self.host.get().supports_capture_backend(capture_backend)
-        {
-            let reason = format!(
-                "capture backend '{capture_backend}' is unsupported or unavailable; \
-                 use an available EVDI or Wayland Portal backend"
-            );
-            let mut inner = self.inner.lock().await;
-            // A refused request leaves a running stream alone.
-            if inner.current_pid.is_none() {
-                inner.state = STATE_IDLE.to_string();
-                inner.last_error = reason.clone();
+        let probe = self.host.get();
+        let reason = if !probe.supports_capture_backend(capture_backend) {
+            let hint = if probe.os == host_probe::HostOs::Windows {
+                probe.unsupported_reason()
+            } else {
+                "use an available EVDI or Wayland Portal backend".to_string()
+            };
+            format!("capture backend '{capture_backend}' is unsupported or unavailable; {hint}")
+        } else if capture_backend == "windows" && cursor_mode == "metadata" {
+            "Windows capture supports embedded and hidden cursor modes".to_string()
+        } else if capture_backend == "windows" && requested_mode.is_virtual() {
+            let virtual_probe = display_backends::virtual_monitor_probe(&probe).await;
+            if virtual_probe.supported {
+                return Ok(());
             }
-            return Err(CoreError::UnsupportedHost(reason));
+            virtual_probe.hint
+        } else {
+            return Ok(());
+        };
+        let mut inner = self.inner.lock().await;
+        // A reconnect has no PID between attempts. A refused Start must
+        // leave its scheduled retry and transport reservation intact.
+        if inner.is_inactive() {
+            inner.state = STATE_IDLE.to_string();
+            inner.last_error = reason.clone();
         }
-        Ok(())
+        Err(CoreError::UnsupportedHost(reason))
     }
 
     async fn resolve_launch_size(
@@ -1955,21 +2128,26 @@ impl DaemonCore {
         inner.last_reverse_refresh_at = Some(Instant::now());
     }
 
-    fn spawn_reverse_refresh(&self) {
-        let root = self.root.clone();
-        let stream_port = self.stream_port;
-        let control_port = self.control_port;
-        let target_serial = self.target_serial.clone();
+    #[cfg(not(windows))]
+    fn spawn_reverse_refresh(&self, ticket: u64) {
+        let core = self.clone();
         tokio::spawn(async move {
-            adb::ensure_usb_reverse(
-                &root,
-                stream_port,
-                control_port,
-                "start",
-                target_serial.as_deref(),
-            )
-            .await;
+            core.refresh_reverse("start", ticket).await;
         });
+    }
+
+    async fn refresh_reverse(&self, reason: &str, ticket: u64) {
+        #[cfg(windows)]
+        if let Some(serial) = self.target_serial.as_deref() {
+            if let Err(error) = self.windows_reverse.refresh(ticket, &self.stop_requests, serial, self.control_port, reason).await {
+                warn!(%serial, %error, reason, "could not renew ADB reverse mappings");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ticket;
+            adb::ensure_usb_reverse(&self.root, self.stream_port, self.control_port, reason, self.target_serial.as_deref()).await;
+        }
     }
 
     async fn begin_start_attempt(
@@ -1979,10 +2157,10 @@ impl DaemonCore {
         launch_size: &str,
         capture_backend: &str,
         reason: StartReason,
-    ) -> (u64, Option<u32>) {
-        let (run_id, existing_pid, provisional_effective, baseline_cfg) = {
+    ) -> (u64, Option<proc::StreamProcess>) {
+        let (run_id, existing_process, provisional_effective, baseline_cfg) = {
             let mut inner = self.inner.lock().await;
-            let existing_pid = inner.current_pid;
+            let existing_process = inner.stream_process();
             if reason.is_user_request() {
                 inner.baseline_config = cfg.clone();
                 inner.reset_adaptation();
@@ -2051,7 +2229,7 @@ impl DaemonCore {
             inner.effective_runtime_config = Some(provisional_effective.clone());
             (
                 run_id,
-                existing_pid,
+                existing_process,
                 provisional_effective,
                 inner.baseline_config.clone(),
             )
@@ -2060,15 +2238,20 @@ impl DaemonCore {
 
         let _ = config_store::persist_config(&self.runtime_config_path, &baseline_cfg)
             .map_err(|e| tracing::warn!("persist config: {e}"));
-        (run_id, existing_pid)
+        (run_id, existing_process)
     }
 
-    async fn stop_existing_process(&self, existing_pid: Option<u32>) {
-        if let Some(pid) = existing_pid {
-            proc::terminate_pid(pid).await;
+    async fn stop_existing_process(&self, existing_process: Option<proc::StreamProcess>) {
+        if let Some(process) = existing_process {
+            let pid = process.pid;
+            process.terminate().await;
             let mut inner = self.inner.lock().await;
             if inner.current_pid == Some(pid) {
                 inner.current_pid = None;
+                #[cfg(windows)]
+                {
+                    inner.child_stop = None;
+                }
             }
         }
         // The streamer binds its selected address before capture starts. A
@@ -2080,35 +2263,50 @@ impl DaemonCore {
         if !wbeam_setting_bool(&self.settings, "WBEAM_USE_RUST_STREAMER", true) {
             warn!("WBEAM_USE_RUST_STREAMER=false is no longer supported; using Rust streamer");
         }
-        let default_streamer_bin = self.root.join("host/rust/target/release/wbeamd-streamer");
-        let installed_streamer_bin = PathBuf::from(INSTALLED_STREAMER_BIN);
-        let rust_streamer_bin = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                if default_streamer_bin.exists() {
-                    default_streamer_bin.clone()
-                } else if installed_streamer_bin.exists() {
-                    installed_streamer_bin.clone()
-                } else {
-                    default_streamer_bin.clone()
-                }
-            });
-        if rust_streamer_bin.exists() {
-            return Ok(rust_streamer_bin);
+        #[cfg(windows)]
+        {
+            let configured = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN").map(PathBuf::from);
+            let path = proc::windows_streamer_bin(&self.root, configured.as_deref());
+            if path.is_file() {
+                return Ok(path);
+            }
+            Err(CoreError::Spawn(format!(
+                "Windows streamer not found at {}; place wbeamd-streamer.exe beside the daemon or set WBEAM_RUST_STREAMER_BIN",
+                path.display()
+            )))
         }
+        #[cfg(not(windows))]
+        {
+            let default_streamer_bin = proc::rust_streamer_bin(&self.root);
+            let installed_streamer_bin = PathBuf::from(INSTALLED_STREAMER_BIN);
+            let rust_streamer_bin = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    if default_streamer_bin.exists() {
+                        default_streamer_bin.clone()
+                    } else if installed_streamer_bin.exists() {
+                        installed_streamer_bin.clone()
+                    } else {
+                        default_streamer_bin.clone()
+                    }
+                });
+            if rust_streamer_bin.exists() {
+                return Ok(rust_streamer_bin);
+            }
 
-        error!(
-            requested_path = %rust_streamer_bin.display(),
-            default_path = %default_streamer_bin.display(),
-            installed_path = %installed_streamer_bin.display(),
-            "rust streamer binary not found – run `./wbeam host build` to build it"
-        );
-        Err(CoreError::Spawn(format!(
-            "rust streamer binary not found: {} (checked {} and {}; run `./wbeam host build`)",
-            rust_streamer_bin.display(),
-            default_streamer_bin.display(),
-            installed_streamer_bin.display()
-        )))
+            tracing::error!(
+                requested_path = %rust_streamer_bin.display(),
+                default_path = %default_streamer_bin.display(),
+                installed_path = %installed_streamer_bin.display(),
+                "rust streamer binary not found – run `./wbeam host build` to build it"
+            );
+            Err(CoreError::Spawn(format!(
+                "rust streamer binary not found: {} (checked {} and {}; run `./wbeam host build`)",
+                rust_streamer_bin.display(),
+                default_streamer_bin.display(),
+                installed_streamer_bin.display()
+            )))
+        }
     }
 
     fn streamer_binary_missing_evdi_feature(path: &Path) -> Result<bool, CoreError> {
@@ -2244,6 +2442,7 @@ impl DaemonCore {
                 serial_hint,
                 launch_size,
             )
+            .await
             .map_err(|err| match err {
                 display_backends::ActivationError::Unsupported(msg) => CoreError::UnsupportedHost(msg),
                 display_backends::ActivationError::Failed(msg) => CoreError::Spawn(msg),
@@ -2312,13 +2511,26 @@ impl DaemonCore {
         x11_display_override: Option<&str>,
         x11_capture_region: Option<(i32, i32, u32, u32)>,
         using_virtual_x11: bool,
+        monitor_handle: Option<std::num::NonZeroU64>,
     ) -> Command {
         let mut cmd = Command::new(rust_streamer_bin);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(proc::CREATE_NO_WINDOW);
+            if WindowsProfile::current() == WindowsProfile::Preview {
+                cmd.env("WBEAM_STREAM_BIND_ADDR", "127.0.0.1")
+                    .env("WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM", "0");
+            }
+            if !self.can_use_windows_touch(benchmark_mode) {
+                cmd.env("WBEAM_TOUCH_DISABLED", "1");
+            }
+        }
         cmd.arg("--capture-backend")
             .arg(match capture_backend {
                 "x11_gst" => "x11",
                 "wayland_portal" => "wayland-portal",
                 "evdi" => "evdi",
+                "windows" => "windows",
                 _ => "auto",
             })
             .arg("--port")
@@ -2333,20 +2545,24 @@ impl DaemonCore {
             .arg(cfg.fps.to_string())
             .arg("--bitrate-kbps")
             .arg(cfg.bitrate_kbps.to_string())
-            .arg("--restore-token-file")
-            .arg(restore_token_file)
-            .arg("--portal-persist-mode")
-            .arg("2")
-            .arg("--wayland-source-type")
-            .arg(if wayland_virtual_source {
-                "virtual"
-            } else {
-                "monitor"
-            })
-            .arg("--debug-dir")
-            .arg("/tmp/wbeam-frames")
             .arg("--debug-fps")
             .arg(cfg.debug_fps.to_string());
+        if capture_backend == "windows" {
+            if let Some(handle) = monitor_handle {
+                cmd.arg("--monitor-handle").arg(handle.to_string());
+            }
+            #[cfg(windows)]
+            cmd.arg("--debug-dir").arg(windows_user_data_dir().join("debug-frames"));
+        } else {
+            cmd.arg("--restore-token-file")
+                .arg(restore_token_file)
+                .arg("--portal-persist-mode")
+                .arg("2")
+                .arg("--wayland-source-type")
+                .arg(if wayland_virtual_source { "virtual" } else { "monitor" });
+            #[cfg(not(windows))]
+            cmd.arg("--debug-dir").arg("/tmp/wbeam-frames");
+        }
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
@@ -2406,12 +2622,25 @@ impl DaemonCore {
     }
 
     async fn spawn_stream_child(&self, run_id: u64, mut cmd: Command) -> Result<(), CoreError> {
+        #[cfg(windows)]
+        cmd.kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
                 let err = CoreError::Spawn(err.to_string());
                 self.mark_start_failed(err.to_string()).await;
                 return Err(err);
+            }
+        };
+
+        #[cfg(windows)]
+        let job = match proc::windows_job::own_streamer(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill().await;
+                let error = CoreError::Spawn(format!("Create streamer job: {error}"));
+                self.mark_start_failed(error.to_string()).await;
+                return Err(error);
             }
         };
 
@@ -2432,6 +2661,12 @@ impl DaemonCore {
             return Err(CoreError::StartCancelled);
         }
         let pipe_readers = self.spawn_stream_pipe_readers(run_id, &mut child);
+        #[cfg(windows)]
+        let (child_stop, stop_requested, exited) = proc::ChildStop::new();
+        #[cfg(windows)]
+        {
+            inner.child_stop = Some(child_stop);
+        }
         inner.current_pid = Some(pid);
         // The start timeout covers the streamer, not the preparations before it.
         inner.run_started_at = Some(Instant::now());
@@ -2441,9 +2676,13 @@ impl DaemonCore {
 
         let exit_tx = self.exit_tx.clone();
         tokio::spawn(async move {
-            let exit_code = child
-                .wait()
-                .await
+            #[cfg(windows)]
+            let exit = proc::ChildStop::wait(&mut child, stop_requested, exited).await;
+            #[cfg(windows)]
+            drop(job);
+            #[cfg(not(windows))]
+            let exit = child.wait().await;
+            let exit_code = exit
                 .ok()
                 .and_then(|status| status.code())
                 .unwrap_or(-1);
@@ -2506,18 +2745,68 @@ impl DaemonCore {
         let requested_mode = launch.mode();
         let capture_backend =
             self.resolve_start_capture_backend(launch.capture_backend.as_deref());
-        self.ensure_start_supported(benchmark_mode, &capture_backend)
+        self.ensure_start_supported(benchmark_mode, &capture_backend, requested_mode, &cfg.cursor_mode)
             .await?;
+        #[cfg(windows)]
+        if let Some(serial) = self.target_serial.as_deref() {
+            if !WindowsProfile::current().accepts_session_port(self.stream_port) {
+                return Err(CoreError::Io(format!("Windows stream port {} is reserved", self.stream_port)));
+            }
+            self.windows_reverse.reserve(self.stream_port, ticket, serial).await.map_err(|error| {
+                CoreError::Io(format!("Reserve Windows video port {}: {error}", self.stream_port))
+            })?;
+        } else if !adb::windows_reverse_port_available(self.stream_port) {
+            return Err(CoreError::Io(format!("Windows video port {} is reserved for a previous ADB session", self.stream_port)));
+        }
+        #[cfg(windows)]
+        if reason.is_user_request() {
+            // End the old child before publishing a new touch epoch. Its input
+            // listener must never accept a file provisioned for the new run.
+            let process = self.inner.lock().await.stream_process();
+            self.stop_existing_process(process).await;
+        }
+        if self.stop_ticket() != ticket {
+            return Err(CoreError::StartCancelled);
+        }
         {
             // adb can take seconds; callers polling meanwhile must not see IDLE.
             let mut inner = self.inner.lock().await;
+            #[cfg(windows)]
+            if reason.is_user_request()
+                && (self.can_use_windows_touch(benchmark_mode) || inner.touch_session_epoch_ms.is_some())
+            {
+                // Invalidate a file left by an interrupted session before the
+                // UI sees STARTING and provisions the key for this run.
+                if let Err(error) = self.invalidate_windows_touch_session() {
+                    let error = format!("Windows touch session cleanup failed: {error}");
+                    drop(inner);
+                    self.mark_start_failed(error.clone()).await;
+                    return Err(CoreError::Io(error));
+                }
+                inner.touch_session_epoch_ms = self.can_use_windows_touch(benchmark_mode).then(now_unix_ms);
+            }
+            #[cfg(windows)]
+            if benchmark_mode {
+                inner.touch_session_epoch_ms = None;
+            }
             inner.state = STATE_STARTING.to_string();
             inner.run_started_at = Some(Instant::now());
         }
         self.touch_reverse_refresh().await;
+        #[cfg(windows)]
+        if let Some(serial) = self.target_serial.as_deref() {
+            // The server already detaches long-running starts. Do not begin
+            // capture until all device ports have been checked and reserved.
+            if let Err(error) = self.windows_reverse.refresh(ticket, &self.stop_requests, serial, self.control_port, "start").await {
+                let message = format!("Windows ADB reverse failed: {error}");
+                self.mark_start_failed(message.clone()).await;
+                return Err(CoreError::Io(message));
+            }
+        }
         // Do not block /start HTTP response on adb reverse, because Android API17
         // client timeout is short (~1.5s) and reverse may fail/lag on tethered links.
-        self.spawn_reverse_refresh();
+        #[cfg(not(windows))]
+        self.spawn_reverse_refresh(ticket);
 
         let (launch_size, dpi) = tokio::select! {
             biased;
@@ -2525,10 +2814,10 @@ impl DaemonCore {
             size = self.resolve_launch_size(&cfg, &launch, &capture_backend) => size,
         };
 
-        let (run_id, existing_pid) = self
+        let (run_id, existing_process) = self
             .begin_start_attempt(&cfg, &launch, &launch_size, &capture_backend, reason)
             .await;
-        self.stop_existing_process(existing_pid).await;
+        self.stop_existing_process(existing_process).await;
 
         let rust_streamer_bin = match self.rust_streamer_bin_path() {
             Ok(path) => path,
@@ -2554,15 +2843,14 @@ impl DaemonCore {
         );
         let wayland_virtual_source =
             !benchmark_mode && capture_backend == "wayland_portal" && requested_mode.is_virtual();
-        let activation = match self
-            .activate_start_display(
-                requested_mode,
-                &launch_size,
-                &capture_backend,
-                benchmark_mode,
-            )
-            .await
-        {
+        let activation = tokio::select! {
+            biased;
+            _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
+            activation = self.activate_start_display(
+                requested_mode, &launch_size, &capture_backend, benchmark_mode,
+            ) => activation,
+        };
+        let activation = match activation {
             Ok(activation) => activation,
             Err(err) => {
                 self.mark_start_failed(err.to_string()).await;
@@ -2572,6 +2860,7 @@ impl DaemonCore {
         let x11_display_override = activation.display_override.clone();
         let x11_capture_region = activation.capture_region;
         let using_virtual_x11 = activation.using_virtual_x11;
+        let monitor_handle = activation.monitor_handle;
         self.store_display_runtime(activation.runtime_handle).await;
 
         let restore_token_file = self.restore_token_file(wayland_virtual_source);
@@ -2595,7 +2884,19 @@ impl DaemonCore {
             x11_display_override.as_deref(),
             x11_capture_region,
             using_virtual_x11,
+            monitor_handle,
         );
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = cmd;
+            cmd.env_remove("WBEAM_TOUCH_SESSION_EPOCH_MS");
+            if self.can_use_windows_touch(benchmark_mode) {
+                if let Some(epoch) = self.inner.lock().await.touch_session_epoch_ms {
+                    cmd.env("WBEAM_TOUCH_SESSION_EPOCH_MS", epoch.to_string());
+                }
+            }
+            cmd
+        };
         self.spawn_stream_child(run_id, cmd).await
     }
 
@@ -2731,13 +3032,38 @@ impl DaemonCore {
 
     async fn handle_child_exit(&self, run_id: u64, exit_code: i32) {
         info!(run_id, exit_code, "stream process exited");
+        #[cfg(windows)]
+        let _transition = self.lifecycle.lock().await;
+        #[cfg(windows)]
+        let runtime;
         let delay = {
             let mut inner = self.inner.lock().await;
             if inner.run_id != run_id {
                 return;
             }
-            self.settle_child_exit(&mut inner, run_id, exit_code)
+            #[cfg(windows)]
+            if inner.current_pid.is_none() {
+                return;
+            }
+            let delay = self.settle_child_exit(&mut inner, run_id, exit_code);
+            #[cfg(windows)]
+            {
+                runtime = inner.display_runtime.take();
+                if delay.is_none() {
+                    self.remove_windows_touch_session(&inner.launch);
+                    inner.touch_session_epoch_ms = None;
+                }
+            }
+            delay
         };
+        #[cfg(windows)]
+        if let Some(runtime) = runtime {
+            display_backends::stop_runtime(runtime).await;
+        }
+        #[cfg(windows)]
+        if delay.is_none() {
+            self.windows_reverse.revoke().await;
+        }
 
         if let Some(delay) = delay {
             let core = self.clone();
@@ -2867,6 +3193,11 @@ impl DaemonCore {
                 warn!(run_id, reason = reason.as_str(), error = %err, "restart failed");
                 if reason == StartReason::AutoReconnect {
                     let mut inner = self.inner.lock().await;
+                    #[cfg(windows)]
+                    {
+                        self.remove_windows_touch_session(&inner.launch);
+                        inner.touch_session_epoch_ms = None;
+                    }
                     inner.state = STATE_ERROR.to_string();
                     inner.last_error = err.to_string();
                 }
@@ -2878,6 +3209,7 @@ impl DaemonCore {
         line.contains("Streaming Wayland screencast")
             || line.contains("Streaming X11 screencast")
             || line.contains("Streaming EVDI capture")
+            || line.contains("Streaming Windows desktop")
             || line.contains("Streaming benchmark game source")
     }
 
@@ -2916,7 +3248,7 @@ impl DaemonCore {
         let Some(serial) = self.target_serial.as_deref() else {
             return;
         };
-        let run_id = {
+        let (run_id, ticket) = {
             let mut inner = self.inner.lock().await;
             let due = inner.last_device_check_at.is_none_or(|last| {
                 now.saturating_duration_since(last) >= DEVICE_CHECK_INTERVAL
@@ -2925,7 +3257,7 @@ impl DaemonCore {
                 return;
             }
             inner.last_device_check_at = Some(now);
-            inner.run_id
+            (inner.run_id, self.stop_ticket())
         };
         let present = adb::device_ready(serial).await;
         let (gone, renew) = {
@@ -2937,14 +3269,7 @@ impl DaemonCore {
             (device_gone(&mut inner.device_missing_since, present, now), renew)
         };
         if renew {
-            adb::ensure_usb_reverse(
-                &self.root,
-                self.stream_port,
-                self.control_port,
-                "awaiting_client",
-                Some(serial),
-            )
-            .await;
+            self.refresh_reverse("awaiting_client", ticket).await;
         }
         if gone {
             self.close_abandoned(run_id).await;
@@ -2969,12 +3294,14 @@ impl DaemonCore {
             serial = self.target_serial.as_deref().unwrap_or("-"),
             "the device is gone; closing its session"
         );
+        #[cfg(windows)]
+        self.stop_requests.send_modify(|count| *count += 1);
         self.tear_down(true).await;
     }
 
     async fn watchdog_tick(&self) {
-        let mut kill_pid = None;
-        let mut refresh_reverse_reason: Option<&'static str> = None;
+        let mut failed_process = None;
+        let mut refresh_reverse_ticket = None;
 
         {
             let mut inner = self.inner.lock().await;
@@ -2986,57 +3313,61 @@ impl DaemonCore {
             let refresh_state = matches!(inner.state.as_str(), STATE_STARTING | STATE_RECONNECTING);
             if refresh_due && refresh_state {
                 inner.last_reverse_refresh_at = Some(now);
-                refresh_reverse_reason = Some("watchdog_backstop");
+                refresh_reverse_ticket = Some(self.stop_ticket());
             }
 
-            if let Some(pid) = inner.current_pid {
-                if inner.state == STATE_STARTING {
-                    if let Some(started) = inner.run_started_at {
-                        if now.duration_since(started) > self.start_timeout {
-                            inner.state = STATE_ERROR.to_string();
-                            let reason = format!(
-                                "No picture arrived within {} seconds.",
-                                self.start_timeout.as_secs()
-                            );
-                            // As final as the streamer's own closing line.
-                            inner.stream_error = Some(format!("{STREAMER_ERROR_PREFIX}{reason}"));
-                            inner.last_error = reason;
-                            inner.metrics.drops = inner.metrics.drops.saturating_add(1);
-                            kill_pid = Some(pid);
+            if let Some(process) = inner.stream_process() {
+                let timed_out = inner.state == STATE_STARTING && inner.run_started_at.is_some_and(|at| {
+                    now.duration_since(at) > self.start_timeout
+                });
+                let stream_error = timed_out.then(|| {
+                    format!("No picture arrived within {} seconds.", self.start_timeout.as_secs())
+                });
+                #[cfg(windows)]
+                let stream_error = match &inner.display_runtime {
+                    Some(display_backends::RuntimeHandle::WindowsVirtualMonitor(monitor))
+                        if inner.is_live() && !monitor.is_alive() => {
+                            Some("The WayBeam virtual display was disconnected.".to_string())
                         }
-                    }
+                    _ => stream_error,
+                };
+                if let Some(reason) = stream_error {
+                    inner.state = STATE_ERROR.to_string();
+                    // Report the stall as the reason for the streamer's exit.
+                    inner.stream_error = Some(format!("{STREAMER_ERROR_PREFIX}{reason}"));
+                    inner.last_error = reason;
+                    inner.metrics.drops = inner.metrics.drops.saturating_add(1);
+                    failed_process = Some(process);
                 }
             }
         }
 
-        if let Some(reason) = refresh_reverse_reason {
-            adb::ensure_usb_reverse(
-                &self.root,
-                self.stream_port,
-                self.control_port,
-                reason,
-                self.target_serial.as_deref(),
-            )
-            .await;
+        if let Some(ticket) = refresh_reverse_ticket {
+            self.refresh_reverse("watchdog_backstop", ticket).await;
         }
 
-        if let Some(pid) = kill_pid {
-            warn!(pid, "watchdog terminating stalled stream process");
-            proc::terminate_pid(pid).await;
+        if let Some(process) = failed_process {
+            warn!(pid = process.pid, "watchdog terminating failed stream process");
+            process.terminate().await;
         }
 
         self.check_device(Instant::now()).await;
     }
 
     fn effective_runtime_log_path(&self) -> Option<PathBuf> {
-        let xdg_state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-        let user_home = std::env::var_os("HOME").map(PathBuf::from);
-        let base = resolve_effective_runtime_log_dir(
-            &self.root,
-            self.root.join("VERSION.txt").is_file(),
-            xdg_state_home.as_deref(),
-            user_home.as_deref(),
-        )?;
+        #[cfg(windows)]
+        let base = windows_user_data_dir().join("logs/effective-runtime");
+        #[cfg(not(windows))]
+        let base = {
+            let xdg_state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+            let user_home = std::env::var_os("HOME").map(PathBuf::from);
+            resolve_effective_runtime_log_dir(
+                &self.root,
+                self.root.join("VERSION.txt").is_file(),
+                xdg_state_home.as_deref(),
+                user_home.as_deref(),
+            )?
+        };
         let serial = self
             .target_serial
             .as_deref()
@@ -3119,6 +3450,63 @@ mod tests {
             ActiveConfig::balanced_default(),
             presets,
         )
+    }
+
+    #[test]
+    fn refused_start_can_release_only_an_inactive_transport() {
+        let mut inner = default_inner();
+        for state in [STATE_RECONNECTING, STATE_STARTING, STATE_STREAMING, STATE_STOPPING] {
+            inner.state = state.into();
+            assert!(!inner.is_inactive(), "{state} without a PID is still reserved");
+        }
+        for state in [STATE_IDLE, STATE_ERROR] {
+            inner.state = state.into();
+            inner.current_pid = None;
+            assert!(inner.is_inactive());
+            inner.current_pid = Some(42);
+            assert!(!inner.is_inactive());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_without_a_mode_never_turns_a_reconnect_into_desktop_capture() {
+        let launch = LaunchRequest::default();
+        let preview = WindowsProfile::current() == WindowsProfile::Preview;
+        assert_eq!(launch.is_benchmark(), preview);
+        assert_eq!(StartOverrides::default().apply_to(&launch).unwrap(), launch);
+        let invalid = StartOverrides { display_mode: Some("bad-mode".into()), ..Default::default() };
+        assert_eq!(invalid.apply_to(&launch).is_err(), preview);
+        let mirror = StartOverrides { display_mode: Some("duplicate".into()), ..Default::default() };
+        assert!(!mirror.apply_to(&launch).unwrap().is_benchmark());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn synthetic_device_sessions_repair_reverse_mappings_on_disconnect() {
+        let mut inner = default_inner();
+        inner.launch.display_mode = "benchmark_game".into();
+        inner.state = STATE_STREAMING.into();
+        assert!(inner.awaits_client());
+        inner.client_connected = true;
+        assert!(!inner.awaits_client());
+        inner.client_connected = false;
+        assert!(inner.awaits_client());
+        inner.state = STATE_STOPPING.into();
+        assert!(!inner.awaits_client());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_ignores_stale_pid_and_holds_an_exclusive_handle() {
+        let path = std::env::temp_dir().join(format!("wbeamd-test-{}.lock", std::process::id()));
+        std::fs::write(&path, "stale pid").unwrap();
+        let lock = DaemonCore::acquire_lock(&path).unwrap();
+        assert!(matches!(DaemonCore::acquire_lock(&path), Err(CoreError::LockHeld(_))));
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), std::process::id().to_string());
+        drop(DaemonCore::acquire_lock(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -3593,7 +3981,7 @@ mod tests {
 #[cfg(test)]
 mod effective_runtime_log_location_tests {
     use super::resolve_effective_runtime_log_dir;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     #[test]
     fn source_checkout_retains_repo_runtime_snapshots() {
@@ -3607,29 +3995,32 @@ mod effective_runtime_log_location_tests {
     #[test]
     fn installed_runtime_snapshots_use_xdg_state_not_package_root() {
         let root = Path::new("/usr/share/wbeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
+        let state = home.join(".local/state");
         assert_eq!(
             resolve_effective_runtime_log_dir(
                 root,
                 true,
-                Some(Path::new("/home/test/.local/state")),
-                Some(Path::new("/home/test"))
+                Some(&state),
+                Some(&home)
             ),
-            Some(PathBuf::from("/home/test/.local/state/wbeam/logs/effective-runtime"))
+            Some(state.join("wbeam/logs/effective-runtime"))
         );
     }
 
     #[test]
     fn installed_runtime_snapshots_fall_back_to_home_for_bad_xdg() {
         let root = Path::new("/usr/share/wbeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
         for xdg in [None, Some(Path::new("relative")), Some(Path::new(""))] {
             assert_eq!(
                 resolve_effective_runtime_log_dir(
                     root,
                     true,
                     xdg,
-                    Some(Path::new("/home/test"))
+                    Some(&home)
                 ),
-                Some(PathBuf::from("/home/test/.local/state/wbeam/logs/effective-runtime"))
+                Some(home.join(".local/state/wbeam/logs/effective-runtime"))
             );
         }
     }

@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,12 +43,21 @@ pub(crate) async fn shutdown_signal() {
     }
 }
 
-pub(crate) fn workspace_root_from_manifest(manifest_dir: &str) -> PathBuf {
-    let path = Path::new(manifest_dir);
-    // host/rust/crates/wbeamd-server -> repo root is 4 levels up.
-    path.join("../../../../")
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("."))
+pub(crate) fn default_daemon_root() -> PathBuf {
+    #[cfg(windows)]
+    return std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    #[cfg(not(windows))]
+    {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // host/rust/crates/wbeamd-server -> repo root is 4 levels up.
+        path.join("../../../../")
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from("."))
+    }
 }
 
 pub(crate) fn fill_pseudorandom(buf: &mut [u8]) {

@@ -63,4 +63,53 @@ public class TouchSenderTest {
         assertFalse(sender.offer(LIFTED));
         assertNull(sender.next());
     }
+
+    @Test(timeout = 5_000)
+    public void losingFocusCancelsRestingFingersAndDropsStaleMovements() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(sender, 1, 0);
+        byte[] down = TouchMessagesTest.one(0, 10);
+        sender.offer(down);
+        assertSame(down, sender.next());
+        sender.offer(TouchMessagesTest.one(0, 20));
+        gesture.cancel();
+        gesture.cancel();
+        assertNull(gesture.targetFor(1, 0));
+        assertSame(TouchMessages.CANCELLED, sender.next());
+        // The next gesture should receive its original down, with no repeats of the old one.
+        gesture.begin(sender, 1, 0);
+        sender.offer(down);
+        assertSame(down, sender.next());
+    }
+
+    @Test(timeout = 5_000)
+    public void halfTurnOrDisplayReplacementRequiresANewDown() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(sender, 1, 1);
+        gesture.displayRemoved(2);
+        assertSame(sender, gesture.targetFor(1, 1));
+        assertNull(gesture.targetFor(1, 3));
+        assertNull(gesture.targetFor(1, 1));
+        assertSame(TouchMessages.CANCELLED, sender.next());
+        gesture.begin(sender, 1, 3);
+        assertNull(gesture.targetFor(2, 3));
+        assertSame(TouchMessages.CANCELLED, sender.next());
+        gesture.begin(sender, 1, 3);
+        gesture.displayRemoved(1);
+        assertNull(gesture.targetFor(1, 3));
+        assertSame(TouchMessages.CANCELLED, sender.next());
+    }
+
+    @Test(timeout = 5_000)
+    public void focusLossAfterNormalLiftPreservesTheTap() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(sender, 1, 0);
+        byte[] down = TouchMessagesTest.one(0, 10);
+        sender.offer(down);
+        sender.offer(LIFTED);
+        gesture.finish();
+        gesture.cancel();
+        assertSame(down, sender.next());
+        assertSame(LIFTED, sender.next());
+    }
 }

@@ -25,7 +25,7 @@ pub fn is_png(encoder: &str) -> bool {
 
 /// Resolve concrete GStreamer encoder backend from requested mode.
 ///
-/// `h264`   -> `nvenc264` if available, else `x264`, else `openh264`
+/// `h264`   -> first available of `nvenc264`, `mf264` (Windows), `x264`, `openh264`
 /// `h265`   -> `nvenc265` if available, else `x265`, else an error
 /// `rawpng` -> `rawpng`
 ///
@@ -36,6 +36,11 @@ pub fn pick_encoder(requested: &str) -> Result<&'static str> {
     selector::pick_encoder(requested, |name| {
         gst::ElementFactory::find(name).is_some()
     })
+}
+
+#[cfg(windows)]
+pub(crate) fn available_h264_encoders() -> impl Iterator<Item = &'static str> {
+    selector::available_h264_encoders(|factory| gst::ElementFactory::find(factory).is_some())
 }
 
 /// Compute the effective GOP length used by all encoder backends.
@@ -72,7 +77,7 @@ pub fn configure_encoder(
     }
 
     match encoder {
-        "nvenc264" | "x264" | "openh264" => {
+        "nvenc264" | "mf264" | "x264" | "openh264" => {
             h264::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop, fps)
         }
         "nvenc265" | "x265" => {

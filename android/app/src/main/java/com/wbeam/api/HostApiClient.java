@@ -23,7 +23,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Thin HTTP client utilities for the WBeam control API (port 5001).
+ * Thin HTTP client utilities for the WBeam control API.
  * Holds shared OkHttp instances and provides retry-aware request helpers.
  */
 @SuppressWarnings({"java:S1068", "java:S115", "java:S1192"})
@@ -219,15 +219,31 @@ public final class HostApiClient {
             return localApiRequest(method, path, payload);
         }
 
+        return apiRequest(buildRequest(sessionIdentity, method, path, payload));
+    }
+
+    /** A queued sample belongs to the player that collected it, even during a new launch. */
+    public static void postClientMetrics(SessionIdentity source, JSONObject payload)
+            throws IOException, JSONException {
+        if (!source.sameSession(sessionIdentity)) {
+            return;
+        }
+        if (API_IMPL_LOCAL) {
+            localApiRequest(POST_METHOD, CLIENT_METRICS_PATH, payload);
+        } else {
+            apiRequestWithRetry(buildRequest(source, POST_METHOD, CLIENT_METRICS_PATH, payload), 1);
+        }
+    }
+
+    static Request buildRequest(SessionIdentity source, String method, String path, JSONObject payload) {
         RequestBody body = payload != null
             ? RequestBody.create(JSON_MEDIA_TYPE, payload.toString())
                 : null;
-        String sessionPath = appendSessionQuery(path);
-        Request request = new Request.Builder().url(API_BASE + sessionPath)
+        String sessionPath = source.appendTo(normalizePath(path));
+        return new Request.Builder().url(API_BASE + sessionPath)
                 .header("Accept", "application/json")
                 .method(method, body)
                 .build();
-        return apiRequest(request);
     }
 
     public static JSONObject apiRequest(Request request) throws IOException, JSONException {

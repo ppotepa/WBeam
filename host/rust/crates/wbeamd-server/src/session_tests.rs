@@ -492,7 +492,7 @@ async fn a_device_takes_over_the_session_on_its_port_that_has_no_device() {
         ..synthetic("", 7321)
     };
     start(&state, unnamed, json!({})).await;
-    let by_port = state.sessions.resolve_core(None, Some(7321)).await;
+    let by_port = state.sessions.resolve_core(None, Some(7321)).await.unwrap();
 
     start(&state, synthetic("dev-v", 7321), json!({})).await;
     let current = registered(&state, "dev-v").await.unwrap();
@@ -551,7 +551,7 @@ async fn a_stream_of_no_device_is_still_found_by_its_port() {
         ..synthetic("", 7351)
     };
     start(&state, unnamed, json!({})).await;
-    let by_port = state.sessions.resolve_core(None, Some(7351)).await;
+    let by_port = state.sessions.resolve_core(None, Some(7351)).await.unwrap();
 
     let found = state.sessions.find_session(Some("dev-z"), Some(7351)).await;
     assert!(found.is_some_and(|core| Arc::ptr_eq(&core, &by_port)));
@@ -681,7 +681,9 @@ async fn two_starts_at_once_on_a_busy_port_make_one_session() {
     wait_for(&state, "dev-busy", "STREAMING").await;
 
     let paused = state.sessions.paused().await;
-    let session_for_start = || state.sessions.resolve_core(Some("dev-twice"), Some(7421));
+    let session_for_start = || async {
+        state.sessions.resolve_core(Some("dev-twice"), Some(7421)).await.unwrap()
+    };
     // Both wait for the maps, so they go through every step side by side.
     let (first, second, ()) =
         tokio::join!(session_for_start(), session_for_start(), async { drop(paused) });
@@ -695,7 +697,9 @@ async fn two_starts_at_once_on_a_busy_port_make_one_session() {
 async fn two_starts_at_once_on_different_ports_leave_one_session() {
     let state = new_state();
     let paused = state.sessions.paused().await;
-    let on_port = |port| state.sessions.resolve_core(Some("dev-torn"), Some(port));
+    let on_port = |port| async {
+        state.sessions.resolve_core(Some("dev-torn"), Some(port)).await.unwrap()
+    };
     let (first, second, ()) = tokio::join!(on_port(7431), on_port(7432), async { drop(paused) });
     let current = registered(&state, "dev-torn").await.unwrap();
     for core in [first, second] {

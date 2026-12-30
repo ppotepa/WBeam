@@ -1,7 +1,9 @@
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(evdi_legacy_connect)");
     // Only link libevdi when the optional `evdi` feature is enabled.
-    if cfg!(target_os = "linux") && std::env::var_os("CARGO_FEATURE_EVDI").is_some() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::env::var_os("CARGO_FEATURE_EVDI").is_some()
+    {
         println!("cargo:rerun-if-env-changed=WBEAM_EVDI_LIB_DIR");
         if let Some(lib_dir) = evdi_lib_dir() {
             println!("cargo:rustc-link-search=native={}", lib_dir.display());

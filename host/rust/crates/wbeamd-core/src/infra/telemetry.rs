@@ -14,6 +14,10 @@ const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Return the base telemetry directory for this user.
 pub fn telemetry_dir() -> PathBuf {
+    #[cfg(windows)]
+    return crate::windows_user_data_dir().join("telemetry");
+
+    #[cfg(not(windows))]
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         PathBuf::from(xdg).join("wbeam").join("telemetry")
     } else if let Ok(home) = std::env::var("HOME") {
@@ -141,7 +145,10 @@ mod tests {
     #[test]
     fn telemetry_dir_contains_wbeam() {
         let dir = telemetry_dir();
+        #[cfg(not(windows))]
         assert!(dir.to_str().unwrap().contains("wbeam"));
+        #[cfg(windows)]
+        assert_eq!(dir, crate::windows_user_data_dir().join("telemetry"));
     }
 
     fn empty_dir(name: &str) -> PathBuf {
@@ -211,7 +218,8 @@ mod tests {
     fn only_our_files_older_than_a_week_are_removed() {
         const DAY: u64 = 24 * 3600;
         let dir = empty_dir("old");
-        let now = 100 * DAY;
+        // The build drive can be exFAT, which cannot store mtimes before 1980.
+        let now = 946_684_800 + 100 * DAY;
         let ours_old = [
             "run_7.jsonl",
             "run_19700101T000000Z_1.jsonl",
@@ -234,7 +242,7 @@ mod tests {
         }
         open_in(&dir, 1, at(now)).unwrap();
         let mut left: Vec<&str> = [&ours_new[..], &foreign[..]].concat();
-        left.push("run_19700411T000000Z_1.jsonl");
+        left.push("run_20000410T000000Z_1.jsonl");
         left.sort_unstable();
         assert_eq!(names(&dir), left);
         std::fs::remove_dir_all(&dir).unwrap();

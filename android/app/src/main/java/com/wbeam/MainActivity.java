@@ -1,12 +1,15 @@
 package com.wbeam;
 
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceView;
@@ -31,6 +34,7 @@ import com.wbeam.hud.MainHudInputFactory;
 import com.wbeam.hud.MetricSeriesBuffer;
 import com.wbeam.hud.ResourceUsageTracker;
 import com.wbeam.input.ImmersiveModeController;
+import com.wbeam.input.TouchGesture;
 import com.wbeam.input.TouchSender;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
@@ -145,8 +149,21 @@ public class MainActivity extends AppCompatActivity {
     private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
-    /** Null while the finger on the picture is meant for the app itself. */
-    private TouchSender gestureTarget;
+    private final TouchGesture gesture = new TouchGesture();
+    private DisplayManager displays;
+    // A half-turn in sensorLandscape need not trigger onConfigurationChanged or a resize.
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) { gesture.displayRemoved(id); }
+        @Override public void onDisplayChanged(int id) {
+            Display display = previewSurface.getDisplay();
+            if (display == null) {
+                gesture.cancel();
+            } else {
+                gesture.targetFor(display.getDisplayId(), display.getRotation());
+            }
+        }
+    };
     private ImmersiveModeController immersiveModeController;
     private MainHudCoordinator.Input hudInput;
 
@@ -294,7 +311,7 @@ public class MainActivity extends AppCompatActivity {
         refreshConnectionScreen();
     }
 
-    /** Called on the player thread. */
+    /** Dispatched while the reporting player is active. */
     private void onPlayerMetrics(ClientMetricsSample sample) {
         liveStats.onPlayerSample(sample.presentFps, sample.recvBps, SystemClock.elapsedRealtime());
         metricsReporter.push(sample);
@@ -418,6 +435,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        displays = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        if (displays != null) {
+            displays.registerDisplayListener(displayListener, uiHandler);
+        }
         if (statusPoller != null) {
             statusPoller.start();
         }
@@ -426,6 +447,11 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        gesture.cancel();
+        if (displays != null) {
+            displays.unregisterDisplayListener(displayListener);
+            displays = null;
+        }
         if (statusPoller != null) {
             statusPoller.stop();
         }
@@ -437,11 +463,20 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             enforceImmersiveModeIfNeeded();
+        } else {
+            gesture.cancel();
         }
     }
 
     @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        gesture.cancel();
+        super.onConfigurationChanged(configuration);
+    }
+
+    @Override
     protected void onDestroy() {
+        gesture.cancel();
         performLifecycleCleanup();
         super.onDestroy();
     }
@@ -554,21 +589,40 @@ public class MainActivity extends AppCompatActivity {
                 }
         );
         previewSurface.setOnTouchListener(this::onPreviewTouch);
+        previewSurface.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                gesture.cancel();
+            }
+        });
     }
 
     private boolean onPreviewTouch(View picture, MotionEvent event) {
-        boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+        Display display = picture.getDisplay();
+        if (displays == null || display == null || !picture.hasWindowFocus()) {
+            gesture.cancel();
+            return false;
+        }
+        int action = event.getActionMasked();
+        boolean started = action == MotionEvent.ACTION_DOWN;
+        int displayId = display.getDisplayId();
+        int rotation = display.getRotation();
         if (started) {
-            gestureTarget = localVideo.isShowing() ? streamCoordinator.touchSender() : null;
+            gesture.begin(localVideo.isShowing() ? streamCoordinator.touchSender() : null,
+                    displayId, rotation);
         }
         // The whole gesture goes to the connection where it began. Otherwise a picture that
         // stops for a moment could hide from the computer that the finger was lifted.
+        TouchSender gestureTarget = gesture.targetFor(displayId, rotation);
         if (gestureTarget != null) {
             if (started && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
             gestureTarget.send(event, picture.getWidth(), picture.getHeight());
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                gesture.finish();
+            }
             return true;
         }
         return false;
@@ -665,6 +719,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopLiveView() {
+        gesture.cancel();
         if (streamCoordinator != null) {
             streamCoordinator.stopLiveView();
         }

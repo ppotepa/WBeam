@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use super::host_probe::{HostOs, HostProbe};
 #[cfg(unix)]
 use super::x11_monitor_object;
@@ -65,6 +67,8 @@ pub enum RuntimeHandle {
     X11RealOutput(x11_real_output::X11RealOutputHandle),
     #[cfg(unix)]
     X11MonitorObject(x11_monitor_object::X11MonitorObjectHandle),
+    #[cfg(windows)]
+    WindowsVirtualMonitor(std::sync::Arc<windows::VirtualMonitor>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,6 +77,7 @@ pub struct Activation {
     pub capture_region: Option<(i32, i32, u32, u32)>,
     pub using_virtual_x11: bool,
     pub runtime_handle: Option<RuntimeHandle>,
+    pub monitor_handle: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,10 +102,10 @@ pub fn normalize_requested_mode(mode: Option<&str>) -> DisplayMode {
     }
 }
 
-pub fn virtual_monitor_probe(host_probe: &HostProbe) -> VirtualMonitorProbe {
+pub async fn virtual_monitor_probe(host_probe: &HostProbe) -> VirtualMonitorProbe {
     match host_probe.os {
         HostOs::Linux => linux::probe_virtual_monitor(host_probe),
-        HostOs::Windows => windows::probe_virtual_monitor(),
+        HostOs::Windows => windows::probe_virtual_monitor(host_probe).await,
         _ => VirtualMonitorProbe {
             supported: false,
             resolver: "unsupported_host_backend".to_string(),
@@ -114,7 +119,7 @@ pub fn virtual_monitor_probe(host_probe: &HostProbe) -> VirtualMonitorProbe {
     }
 }
 
-pub fn activate_start(
+pub async fn activate_start(
     host_probe: &HostProbe,
     mode: DisplayMode,
     serial_hint: &str,
@@ -122,7 +127,7 @@ pub fn activate_start(
 ) -> Result<Activation, ActivationError> {
     match host_probe.os {
         HostOs::Linux => linux::activate(host_probe, mode, serial_hint, size),
-        HostOs::Windows => windows::activate(host_probe, mode, serial_hint, size),
+        HostOs::Windows => windows::activate(mode, serial_hint, size).await,
         _ => {
             if mode.is_virtual() {
                 Err(ActivationError::Unsupported(format!(
@@ -147,7 +152,11 @@ pub async fn stop_runtime(handle: RuntimeHandle) {
             let _ = x11_monitor_object::destroy(&h);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    match handle {
+        RuntimeHandle::WindowsVirtualMonitor(monitor) => monitor.stop().await,
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = handle;
     }

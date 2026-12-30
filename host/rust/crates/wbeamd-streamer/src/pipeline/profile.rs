@@ -31,11 +31,17 @@ fn profile_with_buffers(
 
 pub(super) fn buffer_profile(mode: StreamMode, fps: u32, mode_png: bool) -> BufferProfile {
     let frame_ns = (1_000_000_000u64 / fps.max(1) as u64).max(1);
-    match mode {
+    let mut profile = match mode {
         StreamMode::Ultra => build_ultra_profile(frame_ns, mode_png),
         StreamMode::Stable => build_stable_profile(frame_ns, mode_png),
         StreamMode::Quality => build_quality_profile(frame_ns, mode_png),
+    };
+    // Drop raw pictures upstream of the encoder. A compressed picture silently
+    // discarded by appsink would invalidate the following delta frames.
+    if cfg!(windows) && !mode_png {
+        profile.appsink_drop = false;
     }
+    profile
 }
 
 fn build_ultra_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
@@ -75,4 +81,13 @@ fn build_quality_profile(frame_ns: u64, mode_png: bool) -> BufferProfile {
         true,
         false,
     )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn appsink_preserves_video_references_but_can_discard_independent_pngs() {
+    for mode in [StreamMode::Ultra, StreamMode::Stable, StreamMode::Quality] {
+        assert!(!buffer_profile(mode, 60, false).appsink_drop);
+    }
+    assert!(buffer_profile(StreamMode::Ultra, 60, true).appsink_drop);
 }

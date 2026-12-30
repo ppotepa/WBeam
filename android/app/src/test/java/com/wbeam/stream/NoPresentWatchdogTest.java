@@ -13,6 +13,16 @@ public class NoPresentWatchdogTest {
 
     private final NoPresentWatchdog watchdog = new NoPresentWatchdog(FLUSH_MS, AFTER_FLUSH_MS, FIRST_PICTURE_MS, 12);
 
+    @Test public void scaleUpdatesContinueAcrossOneSecondWindows() {
+        for (int i = 1; i <= 136; i++) {
+            watchdog.onFrameQueued(i * 16L);
+            watchdog.onFramePresented();
+            int samples = ((i - 1) % 60) + 1;
+            // The first 64th frame has only four timing samples in the new window.
+            assertEquals(i == 69 || i == 133, watchdog.scaleUpdateDue(samples));
+        }
+    }
+
     @Test public void stillScreenNeverCountsAsAStall() {
         watchdog.onFrameQueued(0L);
         assertTrue(watchdog.onFramePresented());

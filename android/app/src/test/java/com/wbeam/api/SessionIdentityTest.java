@@ -1,5 +1,7 @@
 package com.wbeam.api;
 
+import com.wbeam.BuildConfig;
+
 import org.junit.Test;
 
 import okhttp3.HttpUrl;
@@ -63,9 +65,18 @@ public class SessionIdentityTest {
     }
 
     @Test public void launchIdentityUsesTheMappedDevicePortOnlyThroughAdbReverse() {
-        SessionIdentity identity = SessionIdentity.fromLaunch(WIRELESS_SERIAL, 5004, null);
-        assertEquals(5000, identity.streamSocketPort(true));
-        assertEquals(5004, identity.streamSocketPort(false));
+        boolean preview = "com.wbeam.winegui".equals(BuildConfig.APPLICATION_ID);
+        int hostPort = preview ? 25004 : 5004;
+        SessionIdentity identity = SessionIdentity.fromLaunch(WIRELESS_SERIAL, hostPort, null);
+        assertEquals(preview ? 15000 : 5000, identity.streamSocketPort(true));
+        assertEquals(hostPort, identity.streamSocketPort(false));
+        assertEquals(hostPort, identity.getStreamPort());
+        if (preview) {
+            assertEquals(15000, BuildConfig.WBEAM_STREAM_PORT);
+            assertEquals(15001, BuildConfig.WBEAM_CONTROL_PORT);
+            assertEquals("127.0.0.1", BuildConfig.WBEAM_API_HOST);
+            assertEquals("127.0.0.1", BuildConfig.WBEAM_STREAM_HOST);
+        }
     }
 
     @Test public void sameSessionComparesSerialAndPort() {

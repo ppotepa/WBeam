@@ -127,12 +127,13 @@ final class MediaCodecBridge {
             int outputIndex = codec.dequeueOutputBuffer(info, timeoutUs);
             timeoutUs = 0;
             if (outputIndex >= 0) {
-                stats.releasedCount++;
                 boolean renderable = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
                 if (!renderable) {
                     codec.releaseOutputBuffer(outputIndex, false);
                     continue;
                 }
+                // Codec configuration buffers have no matching onQueued() picture.
+                stats.releasedCount++;
                 if (dropLateOutput) {
                     if (latestRenderableIndex >= 0) {
                         codec.releaseOutputBuffer(latestRenderableIndex, false);

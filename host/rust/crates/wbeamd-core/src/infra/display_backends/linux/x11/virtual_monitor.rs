@@ -82,6 +82,7 @@ pub fn activate(
                     display_override: host_probe.display.clone(),
                     capture_region: Some((handle.x, handle.y, handle.width, handle.height)),
                     runtime_handle: Some(RuntimeHandle::X11RealOutput(handle)),
+                    monitor_handle: None,
                     ..Activation::default()
                 });
             }
@@ -101,6 +102,7 @@ pub fn activate(
                     display_override: host_probe.display.clone(),
                     capture_region: Some((handle.x, handle.y, handle.width, handle.height)),
                     runtime_handle: Some(RuntimeHandle::X11MonitorObject(handle)),
+                    monitor_handle: None,
                     ..Activation::default()
                 });
             }

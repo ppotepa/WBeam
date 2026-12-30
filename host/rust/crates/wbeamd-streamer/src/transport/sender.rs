@@ -7,6 +7,8 @@ use std::io::{self, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawSocket, RawSocket};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -25,7 +27,7 @@ use crate::input::TouchInput;
 use crate::packetize::{build_header, build_hello, send_all_vectored};
 use crate::pipeline::request_keyframe;
 
-use super::HELLO_CODEC_PNG;
+use super::{HELLO_CODEC_PNG, HELLO_TOUCH};
 
 /// How long a frame that is partly on the wire may take to finish. Dropping
 /// the rest is no option: the client would read the next frame's header as
@@ -357,7 +359,7 @@ fn write_frame(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> WriteOutc
 /// True once the client closed its end. A static screen writes too little to
 /// notice that, and the next client waits until this one is gone.
 #[cfg(unix)]
-fn client_closed(conn: &TcpStream) -> bool {
+fn client_closed(conn: &TcpStream, _has_input_reader: bool) -> bool {
     let mut byte = 0u8;
     let received = unsafe {
         libc::recv(
@@ -377,21 +379,39 @@ fn client_closed(conn: &TcpStream) -> bool {
     }
 }
 
-#[cfg(not(unix))]
-fn client_closed(_conn: &TcpStream) -> bool {
-    false
+#[cfg(windows)]
+fn client_closed(conn: &TcpStream, has_input_reader: bool) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{POLLERR, POLLHUP, POLLNVAL, POLLRDNORM};
+
+    let ready = match poll_socket(conn.as_raw_socket(), 0) {
+        Ok(ready) => ready,
+        Err(err) => return err.kind() != ErrorKind::Interrupted,
+    };
+    if ready & (POLLERR | POLLHUP | POLLNVAL) != 0 {
+        return true;
+    }
+    // An input reader may consume the pending bytes before a blocking peek.
+    // WSAPoll's terminal flags are safe to check while that reader is active.
+    if has_input_reader || ready & POLLRDNORM == 0 {
+        return false;
+    }
+    match conn.peek(&mut [0u8; 1]) {
+        Ok(bytes) => bytes == 0,
+        Err(err) => !matches!(err.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock),
+    }
 }
 
-#[derive(Clone, Copy)]
 enum QueueMode {
-    DropWhenFull,
+    DropWhenFull { awaiting_keyframe: bool },
     BlockWhenFull,
 }
 
 impl SenderRuntime {
     fn queue_mode(self) -> QueueMode {
         match self.stream_mode {
-            StreamMode::Ultra => QueueMode::DropWhenFull,
+            StreamMode::Ultra => QueueMode::DropWhenFull {
+                awaiting_keyframe: false,
+            },
             StreamMode::Stable | StreamMode::Quality => QueueMode::BlockWhenFull,
         }
     }
@@ -431,13 +451,22 @@ fn enqueue_drop_frame(
     tx: &mpsc::SyncSender<EncodedFrame>,
     frame: EncodedFrame,
     queue_stats: &QueueStats,
+    awaiting_keyframe: &mut bool,
 ) -> bool {
+    // Keep this gate on the producer. Older pictures already in the queue
+    // are still valid, and a repair keyframe can itself hit a full queue.
+    if *awaiting_keyframe && !frame.is_key {
+        queue_stats.record_drop();
+        return true;
+    }
     match tx.try_send(frame) {
         Ok(()) => {
+            *awaiting_keyframe = false;
             queue_stats.record_enqueue();
             true
         }
         Err(TrySendError::Full(_)) => {
+            *awaiting_keyframe = cfg!(windows);
             queue_stats.record_drop();
             true
         }
@@ -473,12 +502,14 @@ fn enqueue_blocking_frame(
 fn enqueue_frame(
     tx: &mpsc::SyncSender<EncodedFrame>,
     frame: EncodedFrame,
-    queue_mode: QueueMode,
+    queue_mode: &mut QueueMode,
     stop: &Arc<AtomicBool>,
     queue_stats: &QueueStats,
 ) -> bool {
     match queue_mode {
-        QueueMode::DropWhenFull => enqueue_drop_frame(tx, frame, queue_stats),
+        QueueMode::DropWhenFull { awaiting_keyframe } => {
+            enqueue_drop_frame(tx, frame, queue_stats, awaiting_keyframe)
+        }
         QueueMode::BlockWhenFull => enqueue_blocking_frame(tx, frame, stop, queue_stats),
     }
 }
@@ -492,7 +523,7 @@ fn spawn_producer(
     queue_stats: QueueStats,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let queue_mode = runtime.queue_mode();
+        let mut queue_mode = runtime.queue_mode();
         while !stop.load(Ordering::Acquire) {
             let Some(sample) = appsink.try_pull_sample(runtime.pull_timeout()) else {
                 continue;
@@ -500,7 +531,7 @@ fn spawn_producer(
             let Some(frame) = producer_frame(sample, runtime.codec_flags, &last_keyframe) else {
                 continue;
             };
-            let queued = enqueue_frame(&tx, frame, queue_mode, &stop, &queue_stats);
+            let queued = enqueue_frame(&tx, frame, &mut queue_mode, &stop, &queue_stats);
             if !queued {
                 break;
             }
@@ -538,14 +569,38 @@ fn wait_for_connection(
     Ok(false)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn poll_socket(socket: RawSocket, timeout_ms: i32) -> io::Result<i16> {
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAGetLastError, WSAPoll, POLLRDNORM, WSAPOLLFD,
+    };
+
+    let mut descriptor = WSAPOLLFD {
+        fd: socket as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    // The TCP listener or stream keeps the Winsock socket alive for the call.
+    let result = unsafe { WSAPoll(&mut descriptor, 1, timeout_ms) };
+    if result < 0 {
+        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok(descriptor.revents)
+}
+
+#[cfg(windows)]
 fn wait_for_connection(
-    _listener: &TcpListener,
+    listener: &TcpListener,
     stop: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> io::Result<bool> {
-    if !stop.load(Ordering::Acquire) {
-        std::thread::sleep(timeout);
+    let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    while !stop.load(Ordering::Acquire) {
+        match poll_socket(listener.as_raw_socket(), timeout_ms) {
+            Ok(events) => return Ok(events != 0),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
     Ok(false)
 }
@@ -766,6 +821,7 @@ fn run_client_session(
     stop: &Arc<AtomicBool>,
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
+    has_input_reader: bool,
 ) {
     let reason = stream_to_client(
         conn,
@@ -777,6 +833,7 @@ fn run_client_session(
         stop,
         fps_counter,
         queue_stats,
+        has_input_reader,
     );
     println!("[wbeam-framed] client disconnected: {reason}");
     (runtime.announce)(&format!(
@@ -795,10 +852,12 @@ fn stream_to_client(
     stop: &Arc<AtomicBool>,
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
+    has_input_reader: bool,
 ) -> String {
+    let touch_flag = if has_input_reader { HELLO_TOUCH } else { 0 };
     let hello = build_hello(
         session_id,
-        runtime.codec_flags,
+        runtime.codec_flags | touch_flag,
         runtime.width,
         runtime.height,
         runtime.fps,
@@ -820,6 +879,11 @@ fn stream_to_client(
     queue_stats.take_lost();
     request_keyframe();
     let mut repair = KeyframeRepair::new(Instant::now());
+    // The cached picture may precede the live stream by many frames. A
+    // Windows encoder can still emit deltas before servicing ForceKeyUnit.
+    // Never hand the new decoder a delta with a missing reference.
+    #[cfg(windows)]
+    let mut awaiting_keyframe = true;
     let mut stats = SessionStats::new();
 
     while !stop.load(Ordering::Acquire) {
@@ -827,7 +891,7 @@ fn stream_to_client(
             return "no more frames".into();
         };
         let Some(frame) = frame_result else {
-            if client_closed(&conn) {
+            if client_closed(&conn, has_input_reader) {
                 return "closed by the client".into();
             }
             if repair.update(queue_stats.take_lost(), Instant::now()) {
@@ -836,11 +900,25 @@ fn stream_to_client(
             stats.maybe_emit(fps_counter, queue_stats, seq);
             continue;
         };
+        #[cfg(windows)]
+        if awaiting_keyframe && !frame.is_key {
+            if client_closed(&conn, has_input_reader) {
+                return "closed by the client".into();
+            }
+            if repair.update(true, Instant::now()) {
+                request_keyframe();
+            }
+            continue;
+        }
         let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
             FrameSendOutcome::Sent => false,
             FrameSendOutcome::Continue => true,
             FrameSendOutcome::Disconnect(reason) => return reason,
         };
+        #[cfg(windows)]
+        {
+            awaiting_keyframe = lost;
+        }
         if repair.update(queue_stats.take_lost() || lost, Instant::now()) {
             request_keyframe();
         }
@@ -876,7 +954,7 @@ fn run_accept_loop(
         };
         // Also keeps touches of one connection from being valid on another.
         let session_id: u64 = rand::thread_rng().gen();
-        let _touches = touch.and_then(|touch| touch.serve(&conn, session_id));
+        let input_reader = touch.and_then(|touch| touch.serve(&conn, session_id));
         run_client_session(
             conn,
             session_id,
@@ -887,6 +965,7 @@ fn run_accept_loop(
             stop,
             fps_counter,
             queue_stats,
+            input_reader.is_some(),
         );
     }
 }
@@ -909,6 +988,7 @@ pub fn spawn_sender(
     fps_counter: Arc<AtomicU64>,
     codec_flags: u8,
     touch: Option<TouchInput>,
+    startup_sample: Option<gst::Sample>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let queue_capacity = sender_queue_capacity(stream_mode);
@@ -916,6 +996,10 @@ pub fn spawn_sender(
         let last_keyframe = Arc::new(Mutex::new(None::<CachedKeyframe>));
         let queue_stats = QueueStats::new();
         let runtime = SenderRuntime::new(fps, &cfg, stream_mode, codec_flags);
+        if let Some(sample) = startup_sample {
+            // Seed the cache before accepting clients of an already-playing pipeline.
+            let _ = producer_frame(sample, codec_flags, &last_keyframe);
+        }
 
         if let Ok(address) = listener.local_addr() {
             println!("[wbeam-framed] listening on {address}");
@@ -1005,6 +1089,7 @@ mod tests {
     }
 
     /// A connected pair whose sending side blocks after about 100 KB.
+    #[cfg(unix)]
     fn narrow_connection() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1051,6 +1136,7 @@ mod tests {
     }
 
     /// The names of the events announced on this thread.
+    #[cfg(unix)]
     fn announced() -> Vec<String> {
         ANNOUNCED.take()
             .iter()
@@ -1059,6 +1145,7 @@ mod tests {
     }
 
     /// Closes the socket with a reset, so that the next write to it fails.
+    #[cfg(unix)]
     fn reset(client: TcpStream) {
         let linger = libc::linger {
             l_onoff: 1,
@@ -1078,6 +1165,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
     }
 
+    #[cfg(unix)]
     fn serve(
         host: TcpStream,
         runtime: SenderRuntime,
@@ -1095,9 +1183,11 @@ mod tests {
             &Arc::new(AtomicBool::new(stop)),
             &Arc::new(AtomicU64::new(0)),
             &QueueStats::new(),
+            false,
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_client_gone_before_the_hello_is_announced_and_withdrawn() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1128,6 +1218,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_client_dropped_after_a_timeout_is_announced_as_gone() {
         init_gst();
@@ -1165,6 +1256,7 @@ mod tests {
         assert!(lines[0].contains("did not take a frame in time"), "{lines:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_session_that_ends_with_the_stream_is_announced_as_over() {
         for stop in [false, true] {
@@ -1177,6 +1269,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_poll_is_logged_no_more_than_once_a_second() {
         const CHILD: &str = "WBEAM_TEST_POLL_FAILS";
@@ -1244,6 +1337,7 @@ mod tests {
         (seq, header[5] & 0x02 != 0, payload)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_short_stall_in_a_frame_does_not_corrupt_the_stream() {
         init_gst();
@@ -1269,6 +1363,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_client_stuck_in_the_middle_of_a_frame_is_disconnected() {
         init_gst();
@@ -1289,6 +1384,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_client_that_accepts_nothing_is_disconnected_after_a_while() {
         init_gst();
@@ -1313,6 +1409,34 @@ mod tests {
         assert!(matches!(send(&mut stats), FrameSendOutcome::Disconnect(_)));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn reconnect_skips_orphan_deltas_until_the_encoder_refreshes() {
+        use std::io::Read;
+        init_gst();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (host, _) = listener.accept().unwrap();
+        let (tx, rx) = mpsc::sync_channel(3);
+        let queue = QueueStats::new();
+        for (key, fill) in [(false, 2), (true, 3), (false, 4)] {
+            tx.send(frame(key, fill, 10)).unwrap();
+            queue.record_enqueue();
+        }
+        drop(tx);
+        let cached = CachedKeyframe { pts_us: 0, buffer: frame(true, 1, 10).buffer };
+        let runtime = SenderRuntime { stream_mode: StreamMode::Stable, ..test_runtime() };
+        run_client_session(
+            host, 1, runtime, &|| true, &rx, &Arc::new(Mutex::new(Some(cached))),
+            &Arc::new(AtomicBool::new(false)), &Arc::new(AtomicU64::new(0)), &queue, false,
+        );
+        client.read_exact(&mut [0u8; 24]).unwrap();
+        for (seq, key, fill) in [(0, true, 1), (1, true, 3), (2, false, 4)] {
+            assert_eq!(read_frame(&mut client), (seq, key, vec![fill; 10]));
+        }
+    }
+
     #[test]
     fn on_a_static_screen_a_new_client_gets_a_picture_and_a_closed_one_leaves() {
         init_gst();
@@ -1326,9 +1450,14 @@ mod tests {
         })));
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe_requests = Arc::new(AtomicU64::new(0));
+        let listener = crate::transport::bind::bind_listener("127.0.0.1:0".parse().unwrap())
+            .unwrap();
 
         for client_number in 1..=2 {
-            let (host, mut client) = narrow_connection();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let ConnectionOutcome::Connected(host) = accept_client(&listener, test_runtime(), 40, &stop) else {
+                panic!("could not accept local test client");
+            };
             client
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
@@ -1355,6 +1484,7 @@ mod tests {
                 &stop,
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
+                false,
             );
             assert!(started_at.elapsed() < Duration::from_secs(2));
             let (seq, is_key, payload) = reader.join().unwrap();
@@ -1363,6 +1493,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_accept_does_not_end_the_sender() {
         use std::os::fd::AsRawFd;
@@ -1404,6 +1535,30 @@ mod tests {
         assert_eq!(due, [true, false, false, true, false, true]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn overflow_skips_deltas_until_a_repair_keyframe_reaches_the_queue() {
+        init_gst();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let stats = QueueStats::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut mode = test_runtime().queue_mode();
+        let mut enqueue = |key| {
+            assert!(enqueue_frame(&tx, frame(key, 1, 8), &mut mode, &stop, &stats));
+        };
+        enqueue(false);
+        enqueue(false); // Lost reference.
+        enqueue(true); // Repair also lost.
+        assert!(!rx.try_recv().unwrap().is_key);
+        enqueue(false);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(stats.snapshot_and_reset().2, 3);
+        enqueue(true);
+        assert!(rx.try_recv().unwrap().is_key);
+        enqueue(false);
+        assert!(!rx.try_recv().unwrap().is_key);
+    }
+
     #[test]
     fn enqueue_drop_mode_counts_drop_without_blocking() {
         init_gst();
@@ -1424,14 +1579,14 @@ mod tests {
         assert!(enqueue_frame(
             &tx,
             frame,
-            QueueMode::DropWhenFull,
+            &mut test_runtime().queue_mode(),
             &stop,
             &queue_stats
         ));
         assert!(enqueue_frame(
             &tx,
             another,
-            QueueMode::DropWhenFull,
+            &mut test_runtime().queue_mode(),
             &stop,
             &queue_stats
         ));
@@ -1461,7 +1616,7 @@ mod tests {
         assert!(enqueue_frame(
             &tx,
             first,
-            QueueMode::BlockWhenFull,
+            &mut QueueMode::BlockWhenFull,
             &stop,
             &queue_stats
         ));
@@ -1469,7 +1624,7 @@ mod tests {
         assert!(!enqueue_frame(
             &tx,
             second,
-            QueueMode::BlockWhenFull,
+            &mut QueueMode::BlockWhenFull,
             &stop,
             &queue_stats
         ));

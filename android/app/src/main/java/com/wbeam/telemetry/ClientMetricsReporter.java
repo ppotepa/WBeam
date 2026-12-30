@@ -5,6 +5,7 @@ import android.util.Log;
 
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
+import com.wbeam.api.SessionIdentity;
 
 import java.util.concurrent.ExecutorService;
 
@@ -22,7 +23,6 @@ public final class ClientMetricsReporter {
 
     private long lastPostAt = 0L;
     private boolean postInFlight = false;
-    private ClientMetricsSample pendingMetrics;
 
     public ClientMetricsReporter(ExecutorService ioExecutor) {
         this.ioExecutor = ioExecutor;
@@ -37,25 +37,18 @@ public final class ClientMetricsReporter {
         if (metrics == null) {
             return;
         }
-        ClientMetricsSample metricsToPost;
+        SessionIdentity source = HostApiClient.getSessionIdentity();
         synchronized (this) {
-            pendingMetrics = metrics;
             long now = SystemClock.elapsedRealtime();
             if (postInFlight || now - lastPostAt < CLIENT_METRICS_INTERVAL_MS) {
                 return;
             }
-            metricsToPost = pendingMetrics;
-            pendingMetrics = null;
             postInFlight = true;
             lastPostAt = now;
         }
 
-        if (metricsToPost == null) {
-            return;
-        }
-
         try {
-            ioExecutor.execute(() -> postMetrics(metricsToPost));
+            ioExecutor.execute(() -> postMetrics(source, metrics));
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             synchronized (this) {
                 postInFlight = false;
@@ -64,9 +57,9 @@ public final class ClientMetricsReporter {
         }
     }
 
-    private void postMetrics(ClientMetricsSample metrics) {
+    private void postMetrics(SessionIdentity source, ClientMetricsSample metrics) {
         try {
-            HostApiClient.apiRequestWithRetry("POST", "/v1/client-metrics", metrics.toJson(), 1);
+            HostApiClient.postClientMetrics(source, metrics.toJson());
         } catch (Exception e) {
             String msg = e.getMessage();
             if (msg == null) {

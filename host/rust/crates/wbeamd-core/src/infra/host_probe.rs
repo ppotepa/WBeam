@@ -1,17 +1,18 @@
 //! Host environment probing used to select or validate streaming mode.
 //!
-//! The current streamer implementation supports Wayland ScreenCast portal.
-//! This module centralizes host/session/desktop detection so startup checks
-//! and future backend routing can use one abstraction.
+//! This module centralizes host, session, and desktop detection for startup
+//! checks and backend selection.
 
 use std::env;
 use std::fs;
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(not(windows))]
 use super::session_env::SessionEnv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub enum HostOs {
 pub enum SessionKind {
     Wayland,
     X11,
+    WindowsDesktop,
     Tty,
     Unknown,
 }
@@ -41,6 +43,7 @@ pub enum DesktopFlavor {
     Mate,
     Lxde,
     Lxqt,
+    Windows,
     Unknown,
 }
 
@@ -48,6 +51,7 @@ pub enum DesktopFlavor {
 pub enum CaptureMode {
     WaylandPortal,
     X11Gst,
+    Windows,
     /// Kernel-level EVDI virtual display (user-requested override, not auto-detected).
     Evdi,
     UnsupportedHost,
@@ -73,6 +77,7 @@ pub struct KnownHost {
     /// `None` when the answer is given and never changes.
     looked_at: Mutex<Option<Instant>>,
     looking: AtomicBool,
+    detect: Box<dyn Fn() -> HostProbe + Send + Sync>,
 }
 
 impl KnownHost {
@@ -81,14 +86,46 @@ impl KnownHost {
             probe: Mutex::new(probe),
             looked_at: Mutex::new(looked_at),
             looking: AtomicBool::new(false),
+            detect: Box::new(HostProbe::detect),
         }
     }
 
     /// The same for all sessions of the daemon.
+    #[cfg(not(windows))]
     pub fn shared() -> Arc<Self> {
         static SHARED: OnceLock<Arc<KnownHost>> = OnceLock::new();
         let first = || Arc::new(Self::new(HostProbe::detect(), Some(Instant::now())));
         Arc::clone(SHARED.get_or_init(first))
+    }
+
+    #[cfg(windows)]
+    pub fn shared(
+        root: std::path::PathBuf,
+        configured_streamer: Option<std::path::PathBuf>,
+    ) -> Arc<Self> {
+        static SHARED: OnceLock<Arc<KnownHost>> = OnceLock::new();
+        Arc::clone(SHARED.get_or_init(|| {
+            let detect = move || {
+                let mut probe = HostProbe::detect();
+                if probe.capture_mode == CaptureMode::Windows {
+                    let streamer =
+                        super::process::windows_streamer_bin(&root, configured_streamer.as_deref());
+                    if !super::process::probe_windows_streamer(&streamer) {
+                        probe.capture_mode = CaptureMode::UnsupportedHost;
+                    }
+                }
+                probe
+            };
+            let mut probe = HostProbe::detect();
+            probe.capture_mode = CaptureMode::UnsupportedHost;
+            let host = Arc::new(Self {
+                detect: Box::new(detect),
+                ..Self::new(probe, Some(Instant::now()))
+            });
+            // GStreamer can take time to populate its registry on first run.
+            host.refresh();
+            host
+        }))
     }
 
     pub fn fixed(probe: HostProbe) -> Arc<Self> {
@@ -98,18 +135,38 @@ impl KnownHost {
     /// Never waits: a new look happens in the background and counts next time.
     pub fn get(self: &Arc<Self>) -> HostProbe {
         let probe = lock(&self.probe).clone();
-        if self.is_due(&probe) && !self.looking.swap(true, Ordering::AcqRel) {
-            let host = Arc::clone(self);
-            std::thread::spawn(move || {
-                host.update(HostProbe::detect());
-                host.looking.store(false, Ordering::Release);
-            });
+        if self.is_due(&probe) {
+            self.refresh();
         }
+        #[cfg(windows)]
+        let probe = if probe.capture_mode == CaptureMode::Windows && !windows_desktop::is_usable() {
+            HostProbe { capture_mode: CaptureMode::UnsupportedHost, ..probe }
+        } else {
+            probe
+        };
         probe
     }
 
+    fn refresh(self: &Arc<Self>) {
+        if self.looking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let host = Arc::clone(self);
+        std::thread::spawn(move || {
+            host.update((host.detect)());
+            host.looking.store(false, Ordering::Release);
+        });
+    }
+
     fn is_due(&self, probe: &HostProbe) -> bool {
-        probe.is_incomplete() && lock(&self.looked_at).is_some_and(|at| at.elapsed() >= LOOK_AGAIN_AFTER)
+        let after = if probe.capture_mode == CaptureMode::Windows {
+            Duration::from_secs(30)
+        } else if probe.is_incomplete() {
+            LOOK_AGAIN_AFTER
+        } else {
+            return false;
+        };
+        lock(&self.looked_at).is_some_and(|at| at.elapsed() >= after)
     }
 
     fn update(&self, probe: HostProbe) {
@@ -139,6 +196,7 @@ impl HostBackendResolver for DefaultHostBackendResolver {
     fn resolve_capture_mode(&self, facts: &HostFacts) -> CaptureMode {
         match (facts.os, facts.session) {
             (HostOs::Linux, SessionKind::Wayland) => CaptureMode::WaylandPortal,
+            (HostOs::Windows, SessionKind::WindowsDesktop) if !facts.is_remote => CaptureMode::Windows,
             _ => CaptureMode::UnsupportedHost,
         }
     }
@@ -158,7 +216,8 @@ pub struct HostProbe {
 impl HostProbe {
     /// Whether the desktop was not there yet, or is one that we don't know.
     fn is_incomplete(&self) -> bool {
-        self.desktop == DesktopFlavor::Unknown
+        (self.os == HostOs::Windows && self.capture_mode == CaptureMode::UnsupportedHost)
+            || self.desktop == DesktopFlavor::Unknown
             || matches!(self.session, SessionKind::Tty | SessionKind::Unknown)
     }
 
@@ -194,9 +253,11 @@ impl HostProbe {
 
     pub fn unsupported_reason(&self) -> String {
         match self.capture_mode {
-            CaptureMode::WaylandPortal => "streaming is supported".to_string(),
+            CaptureMode::WaylandPortal | CaptureMode::Evdi | CaptureMode::Windows => "streaming is supported".to_string(),
             CaptureMode::X11Gst => "Legacy X11 capture is unavailable in this release; use EVDI or Wayland Portal".to_string(),
-            CaptureMode::Evdi => "streaming is supported".to_string(),
+            CaptureMode::UnsupportedHost if self.os == HostOs::Windows => {
+                "Windows capture requires a local interactive desktop, an active display, and a Windows streamer with H.264 support".to_string()
+            }
             CaptureMode::UnsupportedHost => format!(
                 "unsupported host environment: os={} session={} desktop={}",
                 self.os_name(),
@@ -219,6 +280,7 @@ impl HostProbe {
         match self.session {
             SessionKind::Wayland => "wayland",
             SessionKind::X11 => "x11",
+            SessionKind::WindowsDesktop => "windows_desktop",
             SessionKind::Tty => "tty",
             SessionKind::Unknown => "unknown",
         }
@@ -235,6 +297,7 @@ impl HostProbe {
             DesktopFlavor::Mate => "mate",
             DesktopFlavor::Lxde => "lxde",
             DesktopFlavor::Lxqt => "lxqt",
+            DesktopFlavor::Windows => "windows",
             DesktopFlavor::Unknown => "unknown",
         }
     }
@@ -244,6 +307,7 @@ impl HostProbe {
             CaptureMode::WaylandPortal => "wayland_portal",
             CaptureMode::X11Gst => "x11_gst",
             CaptureMode::Evdi => "evdi",
+            CaptureMode::Windows => "windows",
             CaptureMode::UnsupportedHost => "unsupported_host",
         }
     }
@@ -251,7 +315,7 @@ impl HostProbe {
     /// Returns only the release-supported capture backends. X11 remains a
     /// dormant legacy implementation and must not be advertised or selected.
     pub fn available_backends(&self) -> Vec<&'static str> {
-        release_backends(self.capture_mode, Self::evdi_device_available())
+        release_backends(self.capture_mode, self.os == HostOs::Linux && Self::evdi_device_available())
     }
 
     /// Reports usable EVDI capability only after a DRM card node exists.
@@ -267,8 +331,10 @@ impl HostProbe {
 // process environment so it can be tested without a DRM device.
 fn release_backends(default: CaptureMode, evdi_available: bool) -> Vec<&'static str> {
     let mut backends = Vec::new();
-    if default == CaptureMode::WaylandPortal {
-        backends.push("wayland_portal");
+    match default {
+        CaptureMode::WaylandPortal => backends.push("wayland_portal"),
+        CaptureMode::Windows => return vec!["windows"],
+        _ => {}
     }
     if evdi_available {
         backends.push("evdi");
@@ -350,6 +416,20 @@ mod release_capture_policy_tests {
         assert!(release_backends(CaptureMode::X11Gst, false).is_empty());
         assert_eq!(release_backends(CaptureMode::X11Gst, true), vec!["evdi"]);
     }
+
+    #[test]
+    fn windows_release_policy_requires_a_local_interactive_desktop() {
+        let mut facts = facts(SessionKind::WindowsDesktop);
+        facts.os = HostOs::Windows;
+        let resolve = |facts: &HostFacts| DefaultHostBackendResolver.resolve_capture_mode(facts);
+        assert_eq!(resolve(&facts), CaptureMode::Windows);
+        assert_eq!(release_backends(resolve(&facts), false), ["windows"]);
+        facts.is_remote = true;
+        assert_eq!(resolve(&facts), CaptureMode::UnsupportedHost);
+        facts.is_remote = false;
+        facts.session = SessionKind::Unknown;
+        assert_eq!(resolve(&facts), CaptureMode::UnsupportedHost);
+    }
 }
 
 fn evdi_card_exists(platform_devices: &Path, dev_dri: &Path) -> bool {
@@ -419,6 +499,22 @@ mod evdi_detection_tests {
 impl HostFacts {
     pub fn detect() -> Self {
         let os = detect_os();
+        #[cfg(windows)]
+        return Self {
+            os,
+            session: if windows_desktop::is_usable() { SessionKind::WindowsDesktop } else { SessionKind::Unknown },
+            desktop: DesktopFlavor::Windows,
+            is_remote: windows_desktop::is_remote(),
+            display: None,
+            wayland_display: None,
+        };
+
+        #[cfg(not(windows))]
+        Self::detect_unix(os)
+    }
+
+    #[cfg(not(windows))]
+    fn detect_unix(os: HostOs) -> Self {
         let env = SessionEnv::read();
         let session = detect_session(os, &env);
         let desktop = detect_desktop(&env);
@@ -461,6 +557,87 @@ fn detect_os() -> HostOs {
     }
 }
 
+#[cfg(windows)]
+mod windows_desktop {
+    use std::{ffi::c_void, ptr};
+
+    const DESKTOP_READOBJECTS: u32 = 0x0001;
+    const SM_CMONITORS: i32 = 80;
+    const SM_REMOTESESSION: i32 = 0x1000;
+    const UOI_FLAGS: i32 = 1;
+    const UOI_NAME: i32 = 2;
+    const WSF_VISIBLE: u32 = 1;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct UserObjectFlags {
+        inherit: i32,
+        reserved: i32,
+        flags: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn GetProcessWindowStation() -> *mut c_void;
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut c_void;
+        fn CloseDesktop(desktop: *mut c_void) -> i32;
+        fn GetUserObjectInformationW(
+            object: *mut c_void,
+            index: i32,
+            buffer: *mut c_void,
+            length: u32,
+            written: *mut u32,
+        ) -> i32;
+    }
+
+    pub(super) fn is_remote() -> bool {
+        // SAFETY: this API takes a numeric metric and uses no caller memory.
+        unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+    }
+
+    pub(super) fn is_usable() -> bool {
+        // SAFETY: the buffers passed to User32 have the declared sizes and
+        // the input desktop handle is closed exactly once on success.
+        unsafe {
+            if is_remote() || GetSystemMetrics(SM_CMONITORS) < 1 {
+                return false;
+            }
+            let station = GetProcessWindowStation();
+            let mut flags = UserObjectFlags::default();
+            let mut required_size = 0;
+            if station.is_null()
+                || GetUserObjectInformationW(
+                    station,
+                    UOI_FLAGS,
+                    ptr::from_mut(&mut flags).cast(),
+                    std::mem::size_of_val(&flags) as u32,
+                    &mut required_size,
+                ) == 0
+                || flags.flags & WSF_VISIBLE == 0
+            {
+                return false;
+            }
+            let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+            if desktop.is_null() {
+                return false;
+            }
+            let mut name = [0u16; 64];
+            let read = GetUserObjectInformationW(
+                desktop,
+                UOI_NAME,
+                name.as_mut_ptr().cast(),
+                std::mem::size_of_val(&name) as u32,
+                &mut required_size,
+            );
+            CloseDesktop(desktop);
+            let len = name.iter().position(|ch| *ch == 0).unwrap_or(name.len());
+            read != 0 && String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("default")
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn detect_session(os: HostOs, env: &SessionEnv) -> SessionKind {
     if os != HostOs::Linux {
         return SessionKind::Unknown;
@@ -497,6 +674,7 @@ fn detect_session(os: HostOs, env: &SessionEnv) -> SessionKind {
     }
 }
 
+#[cfg(not(windows))]
 fn has_wayland_socket() -> bool {
     let Some(uid) = current_uid() else {
         return false;
@@ -520,6 +698,7 @@ fn has_wayland_socket() -> bool {
     false
 }
 
+#[cfg(not(windows))]
 fn current_uid() -> Option<u32> {
     if let Some(uid) = env::var("UID").ok().and_then(|raw| raw.parse::<u32>().ok()) {
         return Some(uid);
@@ -534,6 +713,7 @@ fn current_uid() -> Option<u32> {
         .ok()
 }
 
+#[cfg(not(windows))]
 fn has_x11_socket() -> bool {
     let entries = match fs::read_dir("/tmp/.X11-unix") {
         Ok(v) => v,
@@ -550,6 +730,7 @@ fn has_x11_socket() -> bool {
     false
 }
 
+#[cfg(not(windows))]
 fn detect_x11_display(env: &SessionEnv) -> Option<String> {
     if let Some(value) = env.get("DISPLAY") {
         return Some(value.to_string());
@@ -573,6 +754,7 @@ fn detect_x11_display(env: &SessionEnv) -> Option<String> {
     best.map(|n| format!(":{n}"))
 }
 
+#[cfg(not(windows))]
 fn detect_desktop(env: &SessionEnv) -> DesktopFlavor {
     let desktop = env
         .get("XDG_CURRENT_DESKTOP")

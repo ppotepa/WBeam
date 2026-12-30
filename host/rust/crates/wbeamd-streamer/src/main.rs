@@ -1,8 +1,17 @@
 mod capture;
 mod cli;
 mod encode;
+#[cfg(target_os = "linux")]
 mod gnome;
+#[cfg(target_os = "linux")]
 mod input;
+#[cfg(windows)]
+mod input {
+    mod wire;
+    mod windows;
+
+    pub(crate) use windows::TouchInput;
+}
 mod packetize;
 mod pipeline;
 mod transport;
@@ -23,11 +32,15 @@ use gst::prelude::*;
 use gstreamer as gst;
 
 use capture::{prepare_capture, PreparedCapture};
-use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
+use cli::{resolve_profile, Args, ResolvedConfig};
+#[cfg(target_os = "linux")]
+use cli::CaptureBackend;
 use encode::{backend_is_hevc, is_png, pick_encoder};
-use input::{Picture, TouchInput};
+use input::TouchInput;
+#[cfg(target_os = "linux")]
+use input::Picture;
 use pipeline::{make_pipeline, on_first_encoded_frame};
-use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG, HELLO_TOUCH};
+use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_CODEC_PNG};
 
 /// One line that names the failing element, for the daemon's `last_error`.
 fn describe_pipeline_error(error: &gst::message::Error) -> String {
@@ -48,6 +61,7 @@ fn describe_exit(err: &anyhow::Error) -> String {
 }
 
 /// A missing permission or an unknown desktop must not cost the picture.
+#[cfg(target_os = "linux")]
 async fn start_touch(
     address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture,
 ) -> Option<TouchInput> {
@@ -99,12 +113,48 @@ async fn start_touch(
 }
 
 /// The screen that the user picked in the desktop's sharing window.
+#[cfg(target_os = "linux")]
 async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
     let PreparedCapture::Wayland(stream) = capture else {
         anyhow::bail!("this picture does not show a display");
     };
     let position = stream.position.context("the desktop does not say which screen it shares")?;
     gnome::monitor_at(position).await
+}
+
+#[cfg(windows)]
+async fn start_touch(
+    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture,
+) -> Option<TouchInput> {
+    let PreparedCapture::Windows(monitor) = capture else {
+        return None;
+    };
+    if !address.ip().is_loopback() {
+        return None;
+    }
+    let scaled_to = (!cfg.skip_videoscale).then_some((cfg.width, cfg.height));
+    TouchInput::start(address.port(), *monitor, scaled_to)
+        .inspect_err(|err| eprintln!("[wbeam-input] touch is off: {err:#}"))
+        .ok()
+        .flatten()
+}
+
+#[cfg(windows)]
+async fn probe_windows(args: &Args) -> Result<()> {
+    gst::init()?;
+    let cfg = resolve_profile(args)?;
+    let capture = prepare_capture(&cfg).await?;
+    let encoder = if cfg.encoder == "h264" {
+        pipeline::windows::probe_h264(&capture, &cfg, args.framed)?
+    } else {
+        let encoder = pick_encoder(&cfg.encoder)?;
+        let _ = make_pipeline(&capture, &cfg, &args.debug_dir, 0, args.framed)?;
+        encoder
+    };
+    println!(
+        "WBEAM_EVENT:{{\"event\":\"windows_capabilities\",\"capture_backend\":\"windows\",\"encoder\":\"{encoder}\"}}"
+    );
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -120,6 +170,11 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
+    #[cfg(windows)]
+    if args.probe_windows {
+        return probe_windows(&args).await;
+    }
+
     let stream_bind_env = std::env::var("WBEAM_STREAM_BIND_ADDR").ok();
     let stream_allow_env = std::env::var("WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM").ok();
     let listen_address = transport::bind::resolve_bind_address(
@@ -132,14 +187,22 @@ async fn run() -> Result<()> {
     // Fail before capture consent/setup if the policy or socket is unavailable.
     let listener = transport::bind::bind_listener(listen_address)
         .with_context(|| format!("bind video listener at {listen_address}"))?;
+    #[cfg(windows)]
+    let startup = pipeline::windows::Startup::new();
+    #[cfg(windows)]
+    startup.measure("auto", "gst-init", || Ok(gst::init()?))?;
+    #[cfg(not(windows))]
     gst::init()?;
 
     let cfg = resolve_profile(&args)?;
+    #[cfg(target_os = "linux")]
+    let wayland_source = format!(" wayland_source={:?}", cfg.wayland_source_type);
+    #[cfg(windows)]
+    let wayland_source = "";
     println!(
-        "[wbeam] preset=default mode={:?} capture={:?} wayland_source={:?} size={}x{} fps={} bitrate={}kbps encoder={} cursor={} skip_videoscale={} benchmark_game={}",
+        "[wbeam] preset=default mode={:?} capture={:?}{wayland_source} size={}x{} fps={} bitrate={}kbps encoder={} cursor={} skip_videoscale={} benchmark_game={}",
         cfg.stream_mode,
         cfg.capture_backend,
-        cfg.wayland_source_type,
         cfg.width,
         cfg.height,
         cfg.fps,
@@ -150,12 +213,37 @@ async fn run() -> Result<()> {
         cfg.benchmark_game
     );
     // Before capture, which may ask the user to pick a screen.
+    #[cfg(windows)]
+    let selected_encoder = startup.measure(&cfg.encoder, "select", || pick_encoder(&cfg.encoder))?;
+    #[cfg(not(windows))]
     let selected_encoder = pick_encoder(&cfg.encoder)?;
     let capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
 
-    let (pipeline, appsink, fps_counter) =
-        make_pipeline(&capture, &cfg, &args.debug_dir, args.debug_fps, args.framed)?;
+    #[cfg(windows)]
+    let ready_h264 = if cfg.encoder == "h264" {
+        Some(pipeline::windows::start_h264(
+            &startup,
+            &capture,
+            &cfg,
+            &args.debug_dir,
+            args.debug_fps,
+            args.framed,
+        )?)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let ready_h264 = None;
+    let (selected_encoder, (pipeline, appsink, fps_counter), startup_sample) = match ready_h264 {
+        Some((encoder, built, first_sample)) => (encoder, built, Some(first_sample)),
+        None => (
+            selected_encoder,
+            make_pipeline(&capture, &cfg, &args.debug_dir, args.debug_fps, args.framed)?,
+            None,
+        ),
+    };
+    let already_playing = startup_sample.is_some();
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
@@ -168,13 +256,16 @@ async fn run() -> Result<()> {
         0x00
     };
     let touch = start_touch(listen_address, &cfg, &capture).await;
-    let touch_bit = if touch.is_some() { HELLO_TOUCH } else { 0 };
-    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
+    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode);
 
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
     let announcement = capture.streaming_announcement(listen_address);
-    on_first_encoded_frame(&appsink, move || println!("{announcement}"));
+    if already_playing {
+        println!("{announcement}");
+    } else {
+        on_first_encoded_frame(&appsink, move || println!("{announcement}"));
+    }
 
     let sender_handle = spawn_sender(
         appsink,
@@ -186,6 +277,7 @@ async fn run() -> Result<()> {
         fps_counter,
         codec_flags,
         touch,
+        startup_sample,
     );
 
     let main_loop = glib::MainLoop::new(None, false);
@@ -216,16 +308,20 @@ async fn run() -> Result<()> {
         );
     }
 
-    if let Err(err) = pipeline.set_state(gst::State::Playing) {
-        // The element that refused explains why on the bus.
-        let reason = bus.pop_filtered(&[gst::MessageType::Error]).and_then(|msg| {
-            match msg.view() {
-                gst::MessageView::Error(error) => Some(describe_pipeline_error(error)),
-                _ => None,
-            }
-        });
-        let _ = pipeline.set_state(gst::State::Null);
-        anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
+    if !already_playing {
+        if let Err(err) = pipeline.set_state(gst::State::Playing) {
+            // The element that refused explains why on the bus.
+            let reason = bus.pop_filtered(&[gst::MessageType::Error]).and_then(|msg| {
+                match msg.view() {
+                    gst::MessageView::Error(error) => Some(describe_pipeline_error(error)),
+                    _ => None,
+                }
+            });
+            stop_flag.store(true, Ordering::Release);
+            let _ = sender_handle.join();
+            let _ = pipeline.set_state(gst::State::Null);
+            anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
+        }
     }
     main_loop.run();
 

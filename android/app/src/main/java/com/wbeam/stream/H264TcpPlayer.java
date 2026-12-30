@@ -79,7 +79,6 @@ public final class H264TcpPlayer {
     private final int            decodeWidth;
     private final int            decodeHeight;
     private final long           frameUs;
-    private final int            frameBufferBudgetFrames;
 
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
@@ -112,11 +111,6 @@ public final class H264TcpPlayer {
         this.decodeWidth    = decodeWidth;
         this.decodeHeight   = decodeHeight;
         this.frameUs        = frameUs;
-        this.frameBufferBudgetFrames = StreamBufferMath.computeFrameBufferBudget(
-                frameUs,
-                PNG_BUFFER_MIN_FRAMES,
-                PNG_BUFFER_MAX_FRAMES
-        );
     }
 
     private static String resolveHost() {
@@ -240,18 +234,19 @@ public final class H264TcpPlayer {
         // Use authoritative geometry from Hello v2; fall back to UI-side config for v1 servers.
         int resolvedWidth = resolveDimension(hello.width, decodeWidth);
         int resolvedHeight = resolveDimension(hello.height, decodeHeight);
+        long resolvedFrameUs = hello.frameDurationUs(frameUs);
         Log.i(TAG, String.format(Locale.US,
-                "WBTP hello session=0x%016x codec=%s mode=%s geometry=%dx%d%s",
+                "WBTP hello session=0x%016x codec=%s mode=%s geometry=%dx%d%s frameUs=%d",
                 streamSessionId, codecLabel, modeLabel,
                 resolvedWidth, resolvedHeight,
-                (hello.width > 0) ? "" : " (fallback)"));
+                (hello.width > 0) ? "" : " (fallback)", resolvedFrameUs));
         statusListener.onVideoSize(resolvedWidth, resolvedHeight);
         if ((helloFlags & HELLO_TOUCH) != 0) {
             startTouch(streamSessionId);
         }
 
         if (isPng) {
-            framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode);
+            framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode, resolvedFrameUs);
             return;
         }
 
@@ -262,7 +257,7 @@ public final class H264TcpPlayer {
                 surface,
                 statusListener,
                 runtimeState,
-                frameUs,
+                resolvedFrameUs,
                 resolvedWidth,
                 resolvedHeight,
                 HELLO_CODEC_HEVC,
@@ -307,14 +302,15 @@ public final class H264TcpPlayer {
         return fallbackDimension;
     }
 
-    private void framedDecodeLoopPng(InputStream input, byte[] hdrBuf, byte[] payloadBuf, boolean isUltraMode) throws IOException {
+    private void framedDecodeLoopPng(InputStream input, byte[] hdrBuf, byte[] payloadBuf,
+                                     boolean isUltraMode, long resolvedFrameUs) throws IOException {
         PlayerRuntimeState runtimeState = new PlayerRuntimeState();
         FramedPngLoop.Config config = new FramedPngLoop.Config(
                 TAG,
                 surface,
                 statusListener,
                 runtimeState,
-                frameUs,
+                resolvedFrameUs,
                 FRAME_HEADER_SIZE,
                 FRAME_MAGIC,
                 FRAME_RESYNC_SCAN_LIMIT,
@@ -323,7 +319,8 @@ public final class H264TcpPlayer {
                 NO_PRESENT_HARD_RESET_MS,
                 STATE_CONNECTING,
                 STATE_STREAMING,
-                frameBufferBudgetFrames
+                StreamBufferMath.computeFrameBufferBudget(resolvedFrameUs, PNG_BUFFER_MIN_FRAMES,
+                        PNG_BUFFER_MAX_FRAMES)
         );
         new FramedPngLoop(config).run(input, hdrBuf, payloadBuf, isUltraMode);
     }

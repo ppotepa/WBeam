@@ -52,6 +52,25 @@ if (!wbeamDefaultAppName) {
 def wbeamAppNameRaw = (project.findProperty("WBEAM_APP_NAME") ?: System.getenv("WBEAM_ANDROID_APP_NAME") ?: wbeamDefaultAppName).toString().trim()
 def wbeamAppName = wbeamAppNameRaw.isEmpty() ? wbeamDefaultAppName : wbeamAppNameRaw.replace("\"", "")
 
+// Keep the normal assembleDebug/assembleRelease task names and APK paths. A
+// preview is selected explicitly at build time, independent of host env vars.
+def profile = (project.findProperty("WBEAM_PROFILE") ?: "standard").toString().trim()
+if (!(profile in ["standard", "winegui"])) {
+    throw new GradleException("WBEAM_PROFILE must be standard or winegui")
+}
+def preview = profile == "winegui"
+if (preview) {
+    wbeamAppIdSuffix = ".winegui"
+    wbeamAppName = "WayBeam Preview"
+    wbeamHost = wbeamApiHost = wbeamStreamHost = "127.0.0.1"
+    wbeamApiImpl = "host"
+    wbeamAndroidSerial = ""
+    wbeamControlPort = 15001
+    wbeamStreamPort = 15000
+} else if (wbeamAppIdSuffix == ".winegui") {
+    throw new GradleException("Use -PWBEAM_PROFILE=winegui for the isolated preview package")
+}
+
 // Debug remains independent; release requires protected keystore variables.
 def versionCodeInput = (project.findProperty("WBEAM_VERSION_CODE") ?: System.getenv("WBEAM_VERSION_CODE") ?: "1").toString()
 def wbeamVersionCode = Integer.parseInt(versionCodeInput)
@@ -98,6 +117,7 @@ android {
         buildConfigField "String", "WBEAM_ANDROID_SERIAL", "\"${wbeamAndroidSerial}\""
         buildConfigField "int", "WBEAM_CONTROL_PORT", "${wbeamControlPort}"
         buildConfigField "int", "WBEAM_STREAM_PORT", "${wbeamStreamPort}"
+        buildConfigField "int", "WBEAM_DEVICE_STREAM_PORT", preview ? "15000" : "5000"
     }
 
     buildTypes {

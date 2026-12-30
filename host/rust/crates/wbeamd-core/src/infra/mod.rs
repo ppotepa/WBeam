@@ -7,6 +7,8 @@ pub mod process;
 pub mod session_env;
 pub mod telemetry;
 pub mod virtual_display;
+#[cfg(windows)]
+pub mod windows_profile;
 #[cfg(unix)]
 pub mod x11_backend;
 #[cfg(unix)]
