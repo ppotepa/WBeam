@@ -9,3 +9,5 @@ pub mod process;
 pub mod session_env;
 pub mod sockets;
 pub mod telemetry;
+#[cfg(windows)]
+pub mod windows_profile;

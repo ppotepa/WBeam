@@ -36,15 +36,19 @@ public class WbtpProtocolTest {
     };
 
     private void hello(int version, int flags, int extra) throws IOException {
+        hello(version, flags, extra, 2560, 1600, 60);
+    }
+
+    private void hello(int version, int flags, int extra, int width, int height, int fps) throws IOException {
         out.writeBytes("WBS1");
         out.writeByte(version);
         out.writeByte(flags);
         out.writeShort(16 + extra);
         out.writeLong(0x8102030405060708L);
         if (extra >= 8) {
-            out.writeShort(2560);
-            out.writeShort(1600);
-            out.writeShort(60);
+            out.writeShort(width);
+            out.writeShort(height);
+            out.writeShort(fps);
             out.write(new byte[extra - 6]);
         }
     }
@@ -65,6 +69,16 @@ public class WbtpProtocolTest {
 
     private WbtpProtocol.FrameHeader header(InputStream in) throws IOException {
         return WbtpProtocol.readFrameHeader(in, new byte[WbtpProtocol.FRAME_HEADER_SIZE], 1024);
+    }
+
+    @Test public void reconnectUsesTheNewFrameRateWithTheNewGeometry() throws IOException {
+        hello(3, 0, 8, 1280, 720, 30);
+        hello(3, 0, 8, 1920, 1080, 60);
+        hello(3, 0, 8, 1920, 1080, 0);
+        InputStream in = stream();
+        assertEquals(30, WbtpProtocol.readHello(in).resolvedFps(60));
+        assertEquals(60, WbtpProtocol.readHello(in).resolvedFps(30));
+        assertEquals(25, WbtpProtocol.readHello(in).resolvedFps(25));
     }
 
     @Test public void theHelloSaysWhatIsComing() throws IOException {

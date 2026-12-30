@@ -355,6 +355,8 @@ fn attach_capture_probe(first: &gst::Element, link: Arc<Link>) {
     });
 }
 
+pub(super) type BuiltPipeline<C = Arc<Control>> = (gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>, C);
+
 /// Build the full capture -> encode -> appsink pipeline.
 ///
 /// The returned counter is incremented by a pad probe on the appsink's sink pad
@@ -364,7 +366,7 @@ pub fn make_pipeline(
     cfg: &ResolvedConfig,
     encoder: &Encoder,
     framed: bool,
-) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>, Arc<Control>)> {
+) -> Result<BuiltPipeline> {
     let pipeline = gst::Pipeline::with_name("wbeam-capture-pipeline");
     let runtime = PipelineRuntime::new(capture, cfg, encoder.clone(), framed);
     let elements = create_pipeline_elements(capture, cfg, &runtime)?;
@@ -434,8 +436,9 @@ mod tests {
     }
 
     fn test_config() -> ResolvedConfig {
-        use crate::cli::{CaptureBackend, StreamMode, WaylandSourceType};
-        use ashpd::desktop::screencast::CursorMode;
+        use crate::cli::{CaptureBackend, StreamMode, CursorMode};
+        #[cfg(target_os = "linux")]
+        use crate::cli::WaylandSourceType;
 
         ResolvedConfig {
             width: 1280,
@@ -448,6 +451,10 @@ mod tests {
             stream_mode: StreamMode::Ultra,
             skip_videoscale: false,
             capture_backend: CaptureBackend::Auto,
+            #[cfg(windows)]
+            monitor_index: None,
+            #[cfg(windows)]
+            monitor_handle: None,
             benchmark_game: true,
             intra_only: false,
             queue_max_buffers: 1,
@@ -459,9 +466,13 @@ mod tests {
             videorate_drop_only: false,
             pipewire_keepalive_ms: 12,
             h264_gop: 30,
+            #[cfg(target_os = "linux")]
             restore_token_file: None,
+            #[cfg(target_os = "linux")]
             portal_persist_mode: 2,
+            #[cfg(target_os = "linux")]
             wayland_source_type: WaylandSourceType::Monitor,
+            #[cfg(target_os = "linux")]
             display_id: 1,
             dpi: 96,
         }
@@ -790,7 +801,9 @@ mod tests {
         appsrc.set_format(gst::Format::Time);
         appsrc.set_caps(Some(
             &gst::Caps::builder("video/x-raw")
-                .field("format", "I420")
+                // Match production negotiation. NVIDIA takes NV12, while
+                // the software encoders take planar I420 of the same size.
+                .field("format", choice.raw_format())
                 .field("width", 320i32)
                 .field("height", 240i32)
                 .field("framerate", gst::Fraction::new(60, 1))

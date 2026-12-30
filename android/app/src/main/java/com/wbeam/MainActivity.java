@@ -5,6 +5,7 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -41,6 +43,7 @@ import com.wbeam.input.ImmersiveModeController;
 import com.wbeam.input.Keys;
 import com.wbeam.input.MessageSender;
 import com.wbeam.input.PictureInput;
+import com.wbeam.input.TouchGesture;
 import com.wbeam.input.TypingView;
 import com.wbeam.share.ClipboardSync;
 import com.wbeam.share.SystemClipboard;
@@ -109,8 +112,21 @@ public class MainActivity extends AppCompatActivity {
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
     private ImmersiveModeController immersiveModeController;
-    /** Null while the finger on the picture is meant for the app itself. */
-    private PictureInput gestureTarget;
+    private final TouchGesture gesture = new TouchGesture();
+    private DisplayManager displays;
+    // A half-turn can leave both the configuration and the layout unchanged.
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) { gesture.displayRemoved(id); }
+        @Override public void onDisplayChanged(int id) {
+            Display display = previewSurface.getDisplay();
+            if (display == null) {
+                gesture.cancel();
+            } else {
+                gesture.targetFor(display.getDisplayId(), display.getRotation());
+            }
+        }
+    };
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -152,7 +168,8 @@ public class MainActivity extends AppCompatActivity {
         SessionIdentity previous = HostApiClient.getSessionIdentity();
         if (applySession(extrasOf(intent))) {
             CableLink.replacedByAdb();
-            if (!HostApiClient.getSessionIdentity().sameSession(previous)) {
+            SessionIdentity current = HostApiClient.getSessionIdentity();
+            if (!current.sameAuthorization(previous)) {
                 forgetSession();
             }
         }
@@ -182,9 +199,25 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         // Also after Android's question about the cable, which ends here.
-        CableLink.openAttached(this);
+        if (!BuildConfig.WBEAM_PREVIEW) {
+            CableLink.openAttached(this);
+        }
+        displays = ContextCompat.getSystemService(this, DisplayManager.class);
+        if (displays != null) {
+            displays.registerDisplayListener(displayListener, uiHandler);
+        }
         statusPoller.start(); // at once, also after a launch for another session
         immersiveModeController.enforceImmersiveModeIfNeeded();
+    }
+
+    @Override
+    protected void onPause() {
+        gesture.cancel();
+        if (displays != null) {
+            displays.unregisterDisplayListener(displayListener);
+            displays = null;
+        }
+        super.onPause();
     }
 
     @Override
@@ -196,6 +229,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onConfigurationChanged(Configuration configuration) {
+        gesture.cancel();
         super.onConfigurationChanged(configuration);
         CableLink.screenChanged();
     }
@@ -212,6 +246,9 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && immersiveModeController != null) {
             immersiveModeController.enforceImmersiveModeIfNeeded();
+        }
+        if (!hasFocus) {
+            gesture.cancel();
         }
         PictureInput input = hasFocus || streamCoordinator == null ? null : input();
         if (input != null) {
@@ -232,7 +269,7 @@ public class MainActivity extends AppCompatActivity {
         CableLink.listen(null);
         statusPoller.stop();
         liveBar.hide();
-        streamCoordinator.stopLiveView(); // joins the player thread
+        stopLiveView(); // joins the player thread
         sound.stop();
         controlExecutor.shutdown();
         telemetryExecutor.shutdown();
@@ -281,7 +318,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** Drops everything known about the previous session after a switch to another one. */
     private void forgetSession() {
-        streamCoordinator.stopLiveView();
+        stopLiveView();
         statusPoller.resetSession();
         localVideo.reset();
         liveStats.reset();
@@ -365,8 +402,13 @@ public class MainActivity extends AppCompatActivity {
         );
         typing = findViewById(R.id.typing);
         typing.setTarget(this::input);
-        previewSurface.addOnLayoutChangeListener(
-                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> liftPicture());
+        previewSurface.addOnLayoutChangeListener((v, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                gesture.cancel();
+            }
+            liftPicture();
+        });
         TextView version = findViewById(R.id.startupBuildVersion);
         version.setText(getString(R.string.version_label, BuildConfig.WBEAM_BUILD_REV));
 
@@ -393,7 +435,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void surfaceDestroyed(SurfaceHolder holder) {
-                streamCoordinator.stopLiveView();
+                stopLiveView();
                 surface = null;
             }
         });
@@ -450,18 +492,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean onPreviewTouch(View picture, MotionEvent event) {
-        boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+        Display display = picture.getDisplay();
+        if (displays == null || display == null || !picture.hasWindowFocus()) {
+            gesture.cancel();
+            return false;
+        }
+        int action = event.getActionMasked();
+        boolean started = action == MotionEvent.ACTION_DOWN;
+        int displayId = display.getDisplayId();
+        int rotation = display.getRotation();
         if (started) {
-            gestureTarget = input();
+            gesture.begin(input(), displayId, rotation);
         }
         // The whole gesture goes to the connection where it began. Otherwise a picture that
         // stops for a moment could hide from the computer that the finger was lifted.
+        PictureInput gestureTarget = gesture.targetFor(displayId, rotation);
         if (gestureTarget != null) {
+            if (action == MotionEvent.ACTION_CANCEL) {
+                gesture.cancel();
+                return true;
+            }
             if (started) {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
             gestureTarget.motion(event, picture.getWidth(), picture.getHeight());
+            if (action == MotionEvent.ACTION_UP) {
+                gesture.finish();
+            }
             return true;
         }
         return false;
@@ -534,7 +592,7 @@ public class MainActivity extends AppCompatActivity {
             daemon.buildRevision = health.optString("build_revision", daemon.buildRevision);
         }
         if (!LocalVideoState.isActive(state)) {
-            streamCoordinator.stopLiveView();
+            stopLiveView();
         }
         refreshConnectionScreen();
     }
@@ -546,7 +604,7 @@ public class MainActivity extends AppCompatActivity {
         hostError = null;
         localVideo.reset();
         daemon.markDisconnected();
-        streamCoordinator.stopLiveView();
+        stopLiveView();
         if (wasReachable) {
             deviceInfo = deviceLine(R.string.device_no_answer, e.getMessage());
         }
@@ -569,17 +627,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void disconnect() {
+        SessionIdentity source = HostApiClient.getSessionIdentity();
         controlExecutor.execute(() -> {
             try {
-                JSONObject status = HostApiClient.stop();
+                JSONObject status = HostApiClient.stop(source);
+                if (status == null) return;
                 uiHandler.post(() -> {
-                    if (activityTornDown) return;
-                    streamCoordinator.stopLiveView();
+                    if (activityTornDown || !source.sameAuthorization(HostApiClient.getSessionIdentity())) return;
+                    stopLiveView();
                     applyDaemonStatus(status, null);
                     Toast.makeText(this, R.string.disconnected, Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> showStopFailure(e));
+                uiHandler.post(() -> {
+                    if (source.sameAuthorization(HostApiClient.getSessionIdentity())) {
+                        showStopFailure(e);
+                    }
+                });
             }
         });
     }
@@ -605,6 +669,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // ── Player ─────────────────────────────────────────────────────────────────
+
+    private void stopLiveView() {
+        gesture.cancel();
+        streamCoordinator.stopLiveView();
+    }
 
     private MainStreamCoordinator createStreamCoordinator(ClientMetricsReporter metricsReporter) {
         return new MainStreamCoordinator(previewSurface, new MainStreamCoordinator.Listener() {

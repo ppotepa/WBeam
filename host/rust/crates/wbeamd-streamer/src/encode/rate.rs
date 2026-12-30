@@ -59,6 +59,8 @@ impl Rate {
                 set(enc, "bitrate", kbps);
                 set(enc, "cpb-size", hardware::burst_kbit(kbps));
             }
+            #[cfg(windows)]
+            (Kind::MediaFoundation, _) => set(enc, "bitrate", kbps),
             (Kind::Vulkan, _) => set(enc, "bitrate", kbps),
             (Kind::OpenH264, _) => {
                 // The maximum must never be below the target in between.

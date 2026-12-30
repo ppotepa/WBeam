@@ -7,6 +7,10 @@ use std::io::{self, ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawSocket;
+#[cfg(windows)]
+use super::windows::{read_ready, write_ready};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -20,7 +24,7 @@ use gstreamer_app as gst_app;
 
 use crate::cli::ResolvedConfig;
 use crate::cli::StreamMode;
-use crate::input::{session, TouchInput};
+use crate::input::TouchInput;
 use crate::packetize::{build_aux_header, build_header, build_hello, send_all_vectored};
 use crate::pipeline::request_keyframe;
 
@@ -293,6 +297,21 @@ fn write_frame(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> WriteOutc
         if sent > moved {
             (moved_at, moved) = (Instant::now(), sent);
         }
+        // WinSock may accept bytes before a blocking write times out without
+        // returning their count. A nonblocking write and a separate wait let
+        // us resume at exactly the first byte the peer has not been sent.
+        #[cfg(windows)]
+        if err.kind() == ErrorKind::TimedOut {
+            return WriteOutcome::Failed(err);
+        }
+        #[cfg(windows)]
+        if err.kind() == ErrorKind::WouldBlock {
+            match write_ready(conn) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return WriteOutcome::Failed(error),
+            }
+        }
         match err.kind() {
             ErrorKind::Interrupted => {}
             ErrorKind::WouldBlock | ErrorKind::TimedOut if sent == 0 => {
@@ -337,9 +356,26 @@ fn client_closed(conn: &TcpStream) -> bool {
     }
 }
 
-#[cfg(not(unix))]
-fn client_closed(_conn: &TcpStream) -> bool {
-    false
+#[cfg(windows)]
+fn client_closed(conn: &TcpStream) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{POLLERR, POLLHUP, POLLNVAL, POLLRDNORM};
+
+    let ready = match read_ready(conn.as_raw_socket(), 0) {
+        Ok(ready) => ready,
+        Err(err) => return err.kind() != ErrorKind::Interrupted,
+    };
+    if ready & (POLLERR | POLLHUP | POLLNVAL) != 0 {
+        return true;
+    }
+    // The socket is nonblocking, so a concurrent reader can safely
+    // consume these bytes before our peek.
+    if ready & POLLRDNORM == 0 {
+        return false;
+    }
+    match conn.peek(&mut [0u8; 1]) {
+        Ok(bytes) => bytes == 0,
+        Err(err) => !matches!(err.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock),
+    }
 }
 
 fn producer_frame(
@@ -438,6 +474,10 @@ fn spawn_producer(
             let Some(frame) = producer_frame(sample, &last_keyframe, &link, runtime.announce) else {
                 continue;
             };
+            #[cfg(test)]
+            if queue_stats.depth.load(Ordering::Acquire) >= sender_queue_capacity(runtime.stream_mode) as i64 {
+                link.queue_full.store(true, Ordering::Release);
+            }
             let queued = enqueue_frame(&tx, frame, &stop, &queue_stats);
             if !queued {
                 break;
@@ -476,14 +516,19 @@ fn wait_for_connection(
     Ok(false)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn wait_for_connection(
-    _listener: &TcpListener,
+    listener: &TcpListener,
     stop: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> io::Result<bool> {
-    if !stop.load(Ordering::Acquire) {
-        std::thread::sleep(timeout);
+    let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    while !stop.load(Ordering::Acquire) {
+        match read_ready(listener.as_raw_socket(), timeout_ms) {
+            Ok(events) => return Ok(events != 0),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
     Ok(false)
 }
@@ -508,6 +553,27 @@ fn limit_send_buffer(stream: &TcpStream) {
     }
 }
 
+#[cfg(windows)]
+fn socket_buffer(stream: &TcpStream, option: i32, bytes: i32) -> i32 {
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET};
+    // The stream and buffer length stay alive for this WinSock call.
+    unsafe {
+        setsockopt(
+            stream.as_raw_socket() as usize,
+            SOL_SOCKET,
+            option,
+            (&bytes as *const i32).cast(),
+            std::mem::size_of_val(&bytes) as i32,
+        )
+    }
+}
+
+#[cfg(windows)]
+fn limit_send_buffer(stream: &TcpStream) {
+    use windows_sys::Win32::Networking::WinSock::SO_SNDBUF;
+    let _ = socket_buffer(stream, SO_SNDBUF, 512 * 1024);
+}
+
 fn accept_client(
     listener: &TcpListener,
     runtime: SenderRuntime,
@@ -524,7 +590,6 @@ fn accept_client(
         Ok((stream, addr)) => {
             let _ = stream.set_nodelay(true);
             let _ = stream.set_nonblocking(false);
-            #[cfg(unix)]
             limit_send_buffer(&stream);
             let _ = stream.set_write_timeout(
                 runtime
@@ -722,6 +787,10 @@ fn stream_to_client(
     }
     println!("[wbeam-framed] session_id=0x{session_id:016x}");
 
+    #[cfg(windows)]
+    if let Err(error) = conn.set_nonblocking(true) {
+        return format!("cannot prepare the video socket: {error}");
+    }
     drain_ultra_reconnect_queue(runtime, rx, queue_stats);
     // Sound and text of before this client are stale.
     link.aux.clear();
@@ -827,8 +896,16 @@ fn run_accept_loop(
             ConnectionOutcome::Connected(conn, address) => match key() {
                 Some(key) => {
                     let size = link.size();
+                    #[cfg(windows)]
+                    let flags = if touch.is_some_and(|touch| touch.allowed(&key)) {
+                        HELLO_AUTH | super::HELLO_TOUCH
+                    } else {
+                        HELLO_AUTH
+                    };
+                    #[cfg(unix)]
+                    let flags = HELLO_AUTH;
                     door.admit(conn, address, &key, size, |session_id| {
-                        runtime.hello(session_id, HELLO_AUTH, size).to_vec()
+                        runtime.hello(session_id, flags, size).to_vec()
                     })
                 }
                 // Without one, any program that reaches this port could watch.
@@ -874,10 +951,15 @@ fn serve_client(
     if let (Some(decoder), Some(paste)) = (client.decoder.as_mut(), link.paster()) {
         decoder.on_clipboard(move |text| drop(paste.send(text)));
     }
+    #[cfg(target_os = "linux")]
     let _reader = client.decoder.take().map(|decoder| match touch {
         Some(touch) => (touch.serve(&client.conn, decoder), None),
         None => (None, Listener::new(&client.conn, decoder)),
     });
+    #[cfg(windows)]
+    let _reader = touch.and_then(|touch| touch.serve(&client.conn, &mut client.decoder));
+    #[cfg(windows)]
+    let _feedback = client.decoder.take().and_then(|decoder| Listener::new(&client.conn, decoder));
     link.set_connected(true);
     run_client_session(
         client,
@@ -904,22 +986,27 @@ fn serve_client(
 pub fn spawn_sender(
     appsink: gst_app::AppSink,
     listener: TcpListener,
-    fps: u32,
     cfg: ResolvedConfig,
-    stream_mode: StreamMode,
     stop: Arc<AtomicBool>,
     fps_counter: Arc<AtomicU64>,
     codec_flags: u8,
     touch: Option<TouchInput>,
     link: Arc<Link>,
+    session_key: fn(u16) -> Option<String>,
+    #[cfg(windows)] startup_sample: Option<gst::Sample>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let queue_capacity = sender_queue_capacity(stream_mode);
+        let queue_capacity = sender_queue_capacity(cfg.stream_mode);
         let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(queue_capacity);
         let last_keyframe = Arc::new(Mutex::new(None::<CachedKeyframe>));
         let queue_stats = QueueStats::new();
-        let runtime = SenderRuntime::new(fps, &cfg, stream_mode, codec_flags);
+        let runtime = SenderRuntime::new(cfg.fps, &cfg, cfg.stream_mode, codec_flags);
 
+        #[cfg(windows)]
+        if let Some(sample) = startup_sample {
+            // The Windows encoder trial already consumed the first keyframe.
+            let _ = producer_frame(sample, &last_keyframe, &link, runtime.announce);
+        }
         let mut port = 0;
         if let Ok(address) = listener.local_addr() {
             println!("[wbeam-framed] listening on {address}");
@@ -949,7 +1036,7 @@ pub fn spawn_sender(
             &fps_counter,
             &queue_stats,
             touch.as_ref(),
-            &|| session::read(port).and_then(|session| session.key),
+            &|| session_key(port),
             &link,
         );
 
@@ -1011,11 +1098,25 @@ mod tests {
         }
     }
 
-    /// A connected pair whose sending side blocks after about 100 KB.
+    // WinSock loopback can buffer several MiB despite the small socket
+    // options below. Each frame must exceed that window to test a stall.
+    #[cfg(windows)]
+    const PRESSURE_FRAME: usize = 8 * 1024 * 1024;
+    #[cfg(unix)]
+    const PRESSURE_FRAME: usize = 600_000;
+
+    /// A connected pair whose sending side blocks within PRESSURE_FRAME.
     fn narrow_connection() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (host, _) = listener.accept().unwrap();
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Networking::WinSock::{SO_RCVBUF, SO_SNDBUF};
+            assert_eq!(socket_buffer(&host, SO_SNDBUF, 32 * 1024), 0);
+            assert_eq!(socket_buffer(&client, SO_RCVBUF, 32 * 1024), 0);
+        }
+        #[cfg(unix)]
         for (socket, option) in [(&host, libc::SO_SNDBUF), (&client, libc::SO_RCVBUF)] {
             let bytes: libc::c_int = 32 * 1024;
             let rc = unsafe {
@@ -1031,6 +1132,8 @@ mod tests {
         }
         host.set_write_timeout(Some(Duration::from_millis(40)))
             .unwrap();
+        #[cfg(windows)]
+        host.set_nonblocking(true).unwrap();
         (host, client)
     }
 
@@ -1079,6 +1182,7 @@ mod tests {
     }
 
     /// Closes the socket with a reset, so that the next write to it fails.
+    #[cfg(unix)]
     fn reset(client: TcpStream) {
         let linger = libc::linger {
             l_onoff: 1,
@@ -1119,6 +1223,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_client_gone_before_the_hello_is_announced_and_withdrawn() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1214,6 +1319,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_failing_poll_is_logged_no_more_than_once_a_second() {
         const CHILD: &str = "WBEAM_TEST_POLL_FAILS";
         if std::env::var_os(CHILD).is_some() {
@@ -1350,10 +1456,10 @@ mod tests {
         use std::io::Read;
         init_gst();
         let (mut host, mut client) = narrow_connection();
-        // 320 KB/s: the frame is on its way for longer than a stall may last.
+        // The frame is on its way for longer than a stall may last.
         let reader = thread::spawn(move || {
-            let mut left = 22 + 600_000;
-            let mut piece = [0u8; 16 * 1024];
+            let mut left = 22 + PRESSURE_FRAME;
+            let mut piece = vec![0u8; PRESSURE_FRAME / 40];
             while left > 0 {
                 let take = left.min(piece.len());
                 client.read_exact(&mut piece[..take]).unwrap();
@@ -1363,7 +1469,7 @@ mod tests {
         });
         let (mut seq, mut stats) = (0, SessionStats::new());
         let started_at = Instant::now();
-        let outcome = send_frame(&mut host, test_runtime(), frame(true, 1, 600_000), &mut seq, &mut stats);
+        let outcome = send_frame(&mut host, test_runtime(), frame(true, 1, PRESSURE_FRAME), &mut seq, &mut stats);
         assert!(matches!(outcome, FrameSendOutcome::Sent));
         assert!(started_at.elapsed() > PARTIAL_FRAME_GRACE);
         reader.join().unwrap();
@@ -1382,7 +1488,7 @@ mod tests {
             let outcome = send_frame(
                 &mut host,
                 test_runtime(),
-                frame(fill == 1, fill, 600_000),
+                frame(fill == 1, fill, PRESSURE_FRAME),
                 &mut seq,
                 &mut stats,
             );
@@ -1404,7 +1510,7 @@ mod tests {
             let outcome = send_frame(
                 &mut host,
                 test_runtime(),
-                frame(is_key, 1, 600_000),
+                frame(is_key, 1, PRESSURE_FRAME),
                 &mut seq,
                 &mut stats,
             );
@@ -1702,6 +1808,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_failing_accept_does_not_end_the_sender() {
         use std::os::fd::AsRawFd;
         init_gst();
@@ -1854,38 +1961,52 @@ mod tests {
         pipeline.set_state(gst::State::Playing).unwrap();
         let listener = crate::transport::listen(0).unwrap();
         let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        // It takes 3 MB each second of the 18 that there are.
-        let reader = thread::spawn(move || {
-            let mut chunk = vec![0; 64 * 1024];
-            while device.read(&mut chunk).is_ok_and(|count| count > 0) {
-                thread::sleep(Duration::from_millis(20));
-            }
-        });
-        let args = crate::cli::Args::parse_from(["wbeamd-streamer", "--capture-backend", "evdi"]);
-        let cfg = crate::cli::resolve_profile(&args).unwrap();
+        let backend = if cfg!(windows) { "windows" } else { "evdi" };
+        let args = crate::cli::Args::parse_from(["wbeamd-streamer", "--capture-backend", backend]);
+        let mut cfg = crate::cli::resolve_profile(&args).unwrap();
+        cfg.stream_mode = StreamMode::Quality;
         let stop = Arc::new(AtomicBool::new(false));
+        let link = Arc::new(Link::new(640, 480));
         let sender = spawn_sender(
             appsink,
             listener,
-            60,
             cfg,
-            // This way of streaming waits for the device instead of dropping.
-            StreamMode::Quality,
             Arc::clone(&stop),
             Arc::default(),
             0,
             None,
-            Arc::new(Link::default()),
+            Arc::clone(&link),
+            |_| keyed(),
+            #[cfg(windows)]
+            None,
         );
-        // Long enough to fill the socket and then the queue.
-        thread::sleep(Duration::from_secs(3));
+        // Establish a real session before throttling it. A client without a
+        // proof never gets a frame and cannot exercise a full send queue.
+        device.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        join(&mut device);
+        assert_eq!(read_frame(&mut device).2.len(), 640 * 480);
+        // Stop reading until the producer finds the send queue full. Stop at
+        // that point, before a stalled connection would end the stream itself.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !link.queue_full.load(Ordering::Acquire) {
+            assert!(link.connected(), "the device left before the queue filled");
+            assert!(Instant::now() < deadline, "the send queue did not fill");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(link.connected(), "the slow device was disconnected before stop");
         stop.store(true, Ordering::Release);
+        // The sender can finish its in-flight frame and release the producer.
+        let reader = thread::spawn(move || {
+            let mut chunk = vec![0; 64 * 1024];
+            while device.read(&mut chunk).is_ok_and(|count| count > 0) {}
+        });
         let deadline = Instant::now() + Duration::from_secs(10);
         while !sender.is_finished() {
             assert!(Instant::now() < deadline, "the stream does not stop");
             thread::sleep(Duration::from_millis(20));
         }
         pipeline.set_state(gst::State::Null).unwrap();
-        let _ = reader.join();
+        sender.join().unwrap();
+        reader.join().unwrap();
     }
 }

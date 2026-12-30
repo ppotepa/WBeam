@@ -321,7 +321,7 @@ impl Kscreen {
     }
 
     /// A stand-in for kscreen-doctor.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn running(command: Vec<OsString>) -> Self {
         Self {
             command,

@@ -25,6 +25,7 @@ final class NoPresentWatchdog {
     private int queuedFrames;
     private boolean showing;
     private boolean flushed;
+    private int framesSinceScaleUpdate;
 
     /**
      * @param flushMs           wait before the decoder is flushed
@@ -48,6 +49,16 @@ final class NoPresentWatchdog {
     synchronized void onFrameQueued(long nowMs) {
         startWaiting(nowMs);
         queuedFrames++;
+        framesSinceScaleUpdate++;
+    }
+
+    /** The one-second statistics window may contain fewer than 64 pictures. */
+    synchronized boolean scaleUpdateDue(int samplesInWindow) {
+        if (framesSinceScaleUpdate < 64 || samplesInWindow <= 8) {
+            return false;
+        }
+        framesSinceScaleUpdate = 0;
+        return true;
     }
 
     /** A frame arrived but cannot be decoded before a keyframe. */

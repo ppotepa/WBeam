@@ -2480,6 +2480,7 @@ dependencies = [
 name = "wbeamd-core"
 version = "0.2.0"
 dependencies = [
+ "getrandom 0.4.1",
  "hostname",
  "nix 0.30.1",
  "serde",
@@ -2496,6 +2497,7 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "clap",
+ "getrandom 0.4.1",
  "hmac",
  "serde",
  "serde_json",
@@ -2531,6 +2533,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "wbtp-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

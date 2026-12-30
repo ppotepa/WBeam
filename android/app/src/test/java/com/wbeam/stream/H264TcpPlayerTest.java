@@ -1,5 +1,6 @@
 package com.wbeam.stream;
 
+import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.SessionIdentity;
@@ -59,6 +60,13 @@ public class H264TcpPlayerTest {
         }
     }
 
+    // A fake adb reverse on a free port, so the Preview tests never touch a real port 15000.
+    private static H264TcpPlayer testPlayer(StatusListener listener, int localPort) {
+        return BuildConfig.WBEAM_PREVIEW
+                ? new H264TcpPlayer(null, listener, localPort, HostApiClient.getSessionIdentity().getKey())
+                : new H264TcpPlayer(null, listener);
+    }
+
     private interface Computer {
         void talk(Socket app, Seen screen) throws Exception;
     }
@@ -71,7 +79,10 @@ public class H264TcpPlayerTest {
             HostApiClient.setSessionIdentity(
                     SessionIdentity.fromLaunch("TESTPAD1", streamer.getLocalPort(), KEY));
             Seen screen = new Seen();
-            H264TcpPlayer player = new H264TcpPlayer(null, screen);
+            H264TcpPlayer player = testPlayer(screen, streamer.getLocalPort());
+            // A delayed handshake must keep using the key of its own connection.
+            HostApiClient.setSessionIdentity(SessionIdentity.fromLaunch("TESTPAD1",
+                    streamer.getLocalPort(), "ffeeddccbbaa99887766554433221100"));
             player.setViewSize(800, 500);
             player.start();
             try (Socket app = streamer.accept()) {
@@ -136,7 +147,7 @@ public class H264TcpPlayerTest {
             streamer.setSoTimeout(5_000);
             HostApiClient.setSessionIdentity(
                     SessionIdentity.fromLaunch("TESTPAD1", streamer.getLocalPort(), null));
-            H264TcpPlayer player = new H264TcpPlayer(null, new Silent());
+            H264TcpPlayer player = testPlayer(new Silent(), streamer.getLocalPort());
             player.start();
             try {
                 streamer.accept().close();

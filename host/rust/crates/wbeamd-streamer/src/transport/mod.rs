@@ -3,17 +3,21 @@ mod handshake;
 mod latency;
 mod link;
 mod sender;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 use std::net::{Ipv4Addr, TcpListener};
 
 use crate::cli::StreamMode;
 
-/// The video is for this computer only: `adb` carries it to the device.
 /// HELLO byte[5]: the computer's sound comes along.
+#[cfg(target_os = "linux")]
 pub(crate) const HELLO_AUDIO: u8 = 0x40;
 /// HELLO byte[5]: the clipboard is shared.
+#[cfg(target_os = "linux")]
 pub(crate) const HELLO_CLIPBOARD: u8 = 0x80;
 
+/// The video is for this computer only: `adb` carries it to the device.
 pub(crate) fn listen(port: u16) -> std::io::Result<TcpListener> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     // The sender must notice that the stream stops while nobody connects.

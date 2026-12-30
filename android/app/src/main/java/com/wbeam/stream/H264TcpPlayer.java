@@ -8,6 +8,7 @@ import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.AuxSink;
 import com.wbeam.api.HostApiClient;
+import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.StatusListener;
 import com.wbeam.input.MessageSender;
 
@@ -65,7 +66,8 @@ public final class H264TcpPlayer {
     private static final int  NO_PRESENT_MIN_IN_FRAMES_FLUSH      = 12;
 
     // ── Instance fields ───────────────────────────────────────────────────────
-    private final int            port = HostApiClient.getSessionIdentity().getStreamPort();
+    private final int            port;
+    private final String         key;
     private final Surface        surface;
     private final StatusListener statusListener;
 
@@ -97,6 +99,17 @@ public final class H264TcpPlayer {
     // ── Constructor ───────────────────────────────────────────────────────────
 
     public H264TcpPlayer(Surface surface, StatusListener statusListener) {
+        this(surface, statusListener, HostApiClient.getSessionIdentity());
+    }
+
+    private H264TcpPlayer(Surface surface, StatusListener statusListener, SessionIdentity source) {
+        this(surface, statusListener, source.streamSocketPort(), source.getKey());
+    }
+
+    // The local port and key belong to one launch, including while a reconnect is in progress.
+    H264TcpPlayer(Surface surface, StatusListener statusListener, int port, String key) {
+        this.port           = port;
+        this.key            = key;
         this.surface        = surface;
         this.statusListener = statusListener;
     }
@@ -173,7 +186,7 @@ public final class H264TcpPlayer {
                 (hello.flags & HELLO_MODE_MASK) == HELLO_MODE_ULTRA,
                 hello.width > 0 ? hello.width : DEFAULT_WIDTH,
                 hello.height > 0 ? hello.height : DEFAULT_HEIGHT,
-                hello.fps > 0 ? hello.fps : DEFAULT_FPS);
+                hello.resolvedFps(DEFAULT_FPS));
         Log.i(TAG, String.format(Locale.US,
                 "WBTP hello session=0x%016x codec=%s flags=0x%02x geometry=%dx%d fps=%d",
                 hello.sessionId, video.hevc ? "HEVC" : "AVC", hello.flags,
@@ -336,7 +349,6 @@ public final class H264TcpPlayer {
      * has proven that it has the key too. Without one, nothing is sent at all.
      */
     private void startMessages(InputStream input, int helloFlags, long sessionId) throws IOException {
-        String key = HostApiClient.getSessionIdentity().getKey();
         Socket current = socket;
         // The computer picks a new number for each connection. A repeated one comes from
         // somebody in between who collects several signatures for the same place.

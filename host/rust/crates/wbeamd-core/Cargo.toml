@@ -15,3 +15,6 @@ wbeamd-api = { path = "../wbeamd-api" }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.4"

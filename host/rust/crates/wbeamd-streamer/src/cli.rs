@@ -1,8 +1,23 @@
 //! CLI argument parser and default configuration resolution for wbeamd-streamer.
 
 use anyhow::{Context, Result};
-use ashpd::desktop::screencast::CursorMode;
 use clap::{Parser, ValueEnum};
+
+#[cfg(target_os = "linux")]
+pub(crate) use ashpd::desktop::screencast::CursorMode;
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorMode {
+    Hidden,
+    Embedded,
+    Metadata,
+}
+
+#[cfg(windows)]
+const DEFAULT_ENCODER: &str = "h264";
+#[cfg(not(windows))]
+const DEFAULT_ENCODER: &str = "h265";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum StreamMode {
@@ -14,16 +29,24 @@ pub enum StreamMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CaptureBackend {
     Auto,
+    #[cfg(windows)]
+    Windows,
+    #[cfg(target_os = "linux")]
     WaylandPortal,
+    #[cfg(target_os = "linux")]
     Evdi,
     /// A new display from GNOME itself.
+    #[cfg(target_os = "linux")]
     Gnome,
     /// A new display from KDE itself.
+    #[cfg(target_os = "linux")]
     Kde,
     /// A new display from Sway.
+    #[cfg(target_os = "linux")]
     Wlroots,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum WaylandSourceType {
     Monitor,
@@ -33,9 +56,10 @@ pub enum WaylandSourceType {
 #[derive(Debug, Parser, Clone)]
 #[command(
     name = "wbeamd-streamer",
-    about = "Host screencast (Wayland Portal/EVDI) -> WBTP framed sender"
+    about = "Host screencast -> WBTP framed sender"
 )]
 pub struct Args {
+    #[cfg(target_os = "linux")]
     /// Print whether KDE lets this program add a display (kde=yes or kde=no).
     #[arg(long)]
     pub probe_kde: bool,
@@ -54,7 +78,7 @@ pub struct Args {
     pub fps: Option<u32>,
     #[arg(long)]
     pub bitrate_kbps: Option<u32>,
-    #[arg(long, default_value = "h265",
+    #[arg(long, default_value = DEFAULT_ENCODER,
             value_parser = ["h264", "h265"])]
     pub encoder: String,
     #[arg(long, default_value = "hidden", value_parser = ["hidden", "embedded", "metadata"])]
@@ -67,19 +91,39 @@ pub struct Args {
     pub skip_videoscale: bool,
     #[arg(long, value_enum, default_value_t = CaptureBackend::Auto)]
     pub capture_backend: CaptureBackend,
+    /// Zero-based DXGI monitor index. The default is the primary monitor.
+    #[cfg(windows)]
+    #[arg(long, value_parser = clap::value_parser!(i32).range(0..), conflicts_with = "monitor_handle")]
+    pub monitor_index: Option<i32>,
+    /// Decimal HMONITOR of a specific monitor in the Windows desktop session.
+    #[cfg(windows)]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pub monitor_handle: Option<u64>,
+    /// Check if the Windows capture and encoder elements can build a pipeline.
+    #[cfg(windows)]
+    #[arg(long, conflicts_with = "benchmark_game")]
+    pub probe_windows: bool,
+    /// Use built-in synthetic benchmark scene instead of desktop capture.
+    #[cfg(windows)]
+    #[arg(long, default_value_t = false)]
+    pub benchmark_game: bool,
     /// All-Intra mode: every frame is a full keyframe (gop-size=1).
     /// Mathematically eliminates P-frame reference artifacts at the cost of
     /// ~3-4x higher bitrate vs. P-frame HEVC — well within 300 Mbps USB.
     #[arg(long, default_value_t = false)]
     pub intra_only: bool,
+    #[cfg(target_os = "linux")]
     #[arg(long)]
     pub restore_token_file: Option<String>,
+    #[cfg(target_os = "linux")]
     #[arg(long, default_value_t = 2)]
     pub portal_persist_mode: u32,
+    #[cfg(target_os = "linux")]
     /// The screen to mirror on GNOME, such as DP-1; without it the main one.
     #[arg(long)]
     pub monitor: Option<String>,
 
+    #[cfg(target_os = "linux")]
     #[arg(long, value_enum, default_value_t = WaylandSourceType::Monitor)]
     pub wayland_source_type: WaylandSourceType,
 }
@@ -97,7 +141,10 @@ pub struct ResolvedConfig {
     pub stream_mode: StreamMode,
     pub skip_videoscale: bool,
     pub capture_backend: CaptureBackend,
-    /// Always false; pipeline/ still sets it.
+    #[cfg(windows)]
+    pub monitor_index: Option<i32>,
+    #[cfg(windows)]
+    pub monitor_handle: Option<u64>,
     #[allow(dead_code)]
     pub benchmark_game: bool,
     /// When true, gop-size is forced to 1 — every frame is an IDR.
@@ -111,12 +158,17 @@ pub struct ResolvedConfig {
     pub videorate_drop_only: bool,
     pub pipewire_keepalive_ms: i32,
     pub h264_gop: u32,
+    #[cfg(target_os = "linux")]
     pub restore_token_file: Option<String>,
+    #[cfg(target_os = "linux")]
     pub portal_persist_mode: u32,
+    #[cfg(target_os = "linux")]
     pub wayland_source_type: WaylandSourceType,
+    #[cfg(target_os = "linux")]
     /// Serial number of the EVDI display. The desktop remembers the position
     /// of a display by it, and a touch screen is tied to it.
     pub display_id: u32,
+    #[cfg_attr(windows, allow(dead_code))]
     /// The desktop chooses the size of text and buttons by it.
     pub dpi: u32,
 }
@@ -163,6 +215,7 @@ fn defaults() -> ProfileDefaults {
 // A standalone streamer has no host daemon to choose a backend for it.
 // AUTO is safe only when a Wayland session can use Portal; DISPLAY may
 // describe XWayland and says nothing about what can be captured.
+#[cfg(target_os = "linux")]
 fn resolve_release_capture_backend(
     requested: CaptureBackend,
     session: Option<&str>,
@@ -192,7 +245,7 @@ fn resolve_release_capture_backend(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod release_capture_backend_tests {
     use super::*;
 
@@ -261,6 +314,7 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
         .context("--size must be WIDTHxHEIGHT")?;
     // The encoders need even numbers, and the desktop makes a display of exactly this.
+    #[cfg(target_os = "linux")]
     let (w, h) = match args.capture_backend {
         CaptureBackend::Gnome | CaptureBackend::Kde | CaptureBackend::Wlroots => (w & !1, h & !1),
         _ => (w, h),
@@ -272,6 +326,18 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         _ => CursorMode::Metadata,
     };
 
+    #[cfg(windows)]
+    if !args.benchmark_game {
+        anyhow::ensure!(
+            cursor_mode != CursorMode::Metadata,
+            "Windows capture supports hidden or embedded cursor modes"
+        );
+        anyhow::ensure!(
+            args.monitor_handle.is_none_or(|handle| usize::try_from(handle).is_ok()),
+            "--monitor-handle does not fit the streamer's architecture"
+        );
+    }
+
     Ok(ResolvedConfig {
         width: w,
         height: h,
@@ -282,12 +348,24 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         cursor_mode,
         stream_mode: args.stream_mode.unwrap_or(defaults.stream_mode),
         skip_videoscale: args.skip_videoscale,
+        #[cfg(target_os = "linux")]
         capture_backend: resolve_release_capture_backend(
             args.capture_backend,
             std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
             std::env::var_os("WAYLAND_DISPLAY").is_some(),
         )?,
+        #[cfg(target_os = "linux")]
         benchmark_game: false,
+        #[cfg(windows)]
+        capture_backend: match args.capture_backend {
+            CaptureBackend::Auto | CaptureBackend::Windows => CaptureBackend::Windows,
+        },
+        #[cfg(windows)]
+        monitor_index: args.monitor_index,
+        #[cfg(windows)]
+        monitor_handle: args.monitor_handle,
+        #[cfg(windows)]
+        benchmark_game: args.benchmark_game,
         intra_only: args.intra_only,
         queue_max_buffers: defaults.queue_max_buffers,
         queue_max_time_ms: defaults.queue_max_time_ms,
@@ -298,13 +376,17 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         videorate_drop_only: defaults.videorate_drop_only,
         pipewire_keepalive_ms: defaults.pipewire_keepalive_ms,
         h264_gop: defaults.h264_gop,
+        #[cfg(target_os = "linux")]
         restore_token_file: args
             .restore_token_file
             .as_ref()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
+        #[cfg(target_os = "linux")]
         portal_persist_mode: args.portal_persist_mode.min(2),
+        #[cfg(target_os = "linux")]
         wayland_source_type: args.wayland_source_type,
+        #[cfg(target_os = "linux")]
         display_id: crate::input::session::read(args.port)
             .and_then(|session| session.display_id)
             .unwrap_or(1),
@@ -318,7 +400,8 @@ mod bitrate_tests {
 
     fn bitrate(args: &[&str]) -> u32 {
         // Named, so that no desktop session has to be there.
-        let base = ["wbeamd-streamer", "--capture-backend", "evdi"];
+        let backend = if cfg!(windows) { "windows" } else { "evdi" };
+        let base = ["wbeamd-streamer", "--capture-backend", backend];
         let args = Args::parse_from(base.iter().chain(args));
         resolve_profile(&args).unwrap().bitrate_kbps
     }
@@ -335,4 +418,19 @@ mod bitrate_tests {
             assert_eq!(bitrate(&["--fps", fps]), expected, "{fps} fps");
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_capture_is_explicit_and_loopback_only() {
+    let parse = |extra: &[&str]| Args::try_parse_from(["wbeamd-streamer"].iter().chain(extra));
+    let args = parse(&["--monitor-handle", "1", "--dpi", "96", "--device-name", "Tablet"]).unwrap();
+    let cfg = resolve_profile(&args).unwrap();
+    assert_eq!(cfg.capture_backend, CaptureBackend::Windows);
+    assert_eq!(cfg.monitor_handle, Some(1));
+    assert_eq!(cfg.encoder, "h264");
+    assert!(parse(&["--stream-bind-address", "0.0.0.0"]).is_err());
+    assert!(parse(&["--capture-backend", "evdi"]).is_err());
+    assert!(parse(&["--monitor-index", "0", "--monitor-handle", "1"]).is_err());
+    assert!(resolve_profile(&parse(&["--cursor-mode", "metadata"]).unwrap()).is_err());
 }

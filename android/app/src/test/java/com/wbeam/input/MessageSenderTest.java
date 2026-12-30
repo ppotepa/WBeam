@@ -106,6 +106,16 @@ public class MessageSenderTest {
         assertSame(LIFTED, last);
     }
 
+    @Test(timeout = 5_000)
+    public void aStallCannotJoinTwoGesturesWithAReusedPointerId() {
+        for (int i = 0; i < 2048; i++) {
+            sender.offer(i % 2 == 0 ? ClientMessagesTest.one(0, i) : LIFTED);
+        }
+        skipAuth();
+        assertSame(ClientMessages.CANCELLED, sender.next());
+        assertSame(LIFTED, sender.next());
+    }
+
     @Test
     public void aClosedSenderTakesNothing() {
         sender.close();

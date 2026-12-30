@@ -16,6 +16,20 @@ async fn write_rates(mut streamer: ChildStdin, mut rates: mpsc::UnboundedReceive
 }
 
 impl DaemonCore {
+    #[cfg(windows)]
+    pub(crate) fn rust_streamer_bin_path(&self) -> Result<PathBuf, CoreError> {
+        let configured = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN").map(PathBuf::from);
+        let path = proc::windows_streamer_bin(&self.root, configured.as_deref());
+        if path.is_file() {
+            return Ok(path);
+        }
+        Err(CoreError::Spawn(format!(
+            "Windows streamer not found at {}; place wbeamd-streamer.exe beside the daemon or set WBEAM_RUST_STREAMER_BIN",
+            path.display()
+        )))
+    }
+
+    #[cfg(not(windows))]
     /// The streamer of an installed package is in `<root>/bin`, the one of a
     /// source checkout in its build directory.
     pub(crate) fn rust_streamer_bin_path(&self) -> Result<PathBuf, CoreError> {
@@ -40,6 +54,7 @@ impl DaemonCore {
 
     /// File for the portal token that lets a restart skip the consent dialog.
     /// A token for a virtual display is useless for a monitor and vice versa.
+    #[cfg(not(windows))]
     pub(crate) fn restore_token_file(&self, virtual_source: bool) -> PathBuf {
         let session_suffix = self
             .target_serial
@@ -71,10 +86,15 @@ impl DaemonCore {
         launch_size: &str,
         dpi: Option<u32>,
         capture_backend: &str,
-        wayland_virtual_source: bool,
-        restore_token_file: &Path,
+        #[cfg(not(windows))] wayland_virtual_source: bool,
+        #[cfg(not(windows))] restore_token_file: &Path,
     ) -> Command {
         let mut cmd = Command::new(rust_streamer_bin);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(proc::CREATE_NO_WINDOW);
+            cmd.kill_on_drop(true);
+        }
         cmd.arg("--capture-backend")
             .arg(match capture_backend {
                 "wayland_portal" => "wayland-portal",
@@ -82,6 +102,8 @@ impl DaemonCore {
                 "gnome" => "gnome",
                 "kde" => "kde",
                 "wlroots" => "wlroots",
+                #[cfg(windows)]
+                "windows" => "windows",
                 _ => "auto",
             })
             .arg("--port")
@@ -95,8 +117,9 @@ impl DaemonCore {
             .arg("--fps")
             .arg(cfg.fps.to_string())
             .arg("--bitrate-kbps")
-            .arg(cfg.bitrate_kbps.to_string())
-            .arg("--restore-token-file")
+            .arg(cfg.bitrate_kbps.to_string());
+        #[cfg(not(windows))]
+        cmd.arg("--restore-token-file")
             .arg(restore_token_file)
             .arg("--portal-persist-mode")
             .arg("2")
@@ -109,6 +132,7 @@ impl DaemonCore {
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
+        #[cfg(not(windows))]
         infra::session_env::SessionEnv::read().hand_to(cmd.as_std_mut());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -123,6 +147,17 @@ impl DaemonCore {
                 let err = CoreError::Spawn(err.to_string());
                 self.mark_start_failed(err.to_string()).await;
                 return Err(err);
+            }
+        };
+
+        #[cfg(windows)]
+        let job = match proc::windows_job::own_streamer(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.kill().await;
+                let error = CoreError::Spawn(format!("Create streamer job: {error}"));
+                self.mark_start_failed(error.to_string()).await;
+                return Err(error);
             }
         };
 
@@ -148,6 +183,12 @@ impl DaemonCore {
             tokio::spawn(write_rates(stdin, receiver));
             rates
         });
+        #[cfg(windows)]
+        let (child_stop, stop_requested, exited) = proc::ChildStop::new();
+        #[cfg(windows)]
+        {
+            inner.child_stop = Some(child_stop);
+        }
         inner.current_pid = Some(pid);
         // The start timeout covers the streamer, not the preparations before it.
         inner.run_started_at = Some(Instant::now());
@@ -157,9 +198,13 @@ impl DaemonCore {
 
         let exit_tx = self.exit_tx.clone();
         tokio::spawn(async move {
-            let exit_code = child
-                .wait()
-                .await
+            #[cfg(windows)]
+            let exit = proc::ChildStop::wait(&mut child, stop_requested, exited).await;
+            #[cfg(windows)]
+            drop(job);
+            #[cfg(not(windows))]
+            let exit = child.wait().await;
+            let exit_code = exit
                 .ok()
                 .and_then(|status| status.code())
                 .unwrap_or(-1);

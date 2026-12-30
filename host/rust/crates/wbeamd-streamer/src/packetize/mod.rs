@@ -119,6 +119,11 @@ fn send_all_vectored_inner(
     while *sent < header.len() + payload.len() {
         let header_left = &header[(*sent).min(header.len())..];
         let payload_left = &payload[sent.saturating_sub(header.len())..];
+        // On WinSock a single large write may be queued in full even on
+        // a nonblocking socket with a small SO_SNDBUF. Check for backpressure
+        // between chunks, especially when sending a large keyframe.
+        #[cfg(windows)]
+        let payload_left = &payload_left[..payload_left.len().min(64 * 1024)];
         let bufs = [IoSlice::new(header_left), IoSlice::new(payload_left)];
 
         let written = stream.write_vectored(&bufs)?;

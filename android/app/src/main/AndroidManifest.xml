@@ -28,10 +28,10 @@
             </intent-filter>
             <!-- Android asks whether the app may talk to the computer on the cable. -->
             <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+                <action android:name="${accessoryAction}" />
             </intent-filter>
             <meta-data
-                android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:name="${accessoryAction}"
                 android:resource="@xml/accessory_filter" />
         </activity>
 

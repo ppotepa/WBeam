@@ -40,13 +40,19 @@ impl DaemonCore {
             Vec::new()
         };
         let inner = self.inner.lock().await;
-        let evdi_available = crate::infra::host_probe::HostProbe::evdi_device_available();
+        let evdi_available = host_probe.os == host_probe::HostOs::Linux
+            && host_probe::HostProbe::evdi_device_available();
         let portal_can_extend = host_probe
             .supports_capture_backend("wayland_portal")
             .then(crate::infra::portal_sources::can_add_display)
             .flatten();
         HostProbeResponse {
             base: self.base_from_inner(&inner),
+            #[cfg(windows)]
+            windows_profile: match WindowsProfile::current() {
+                WindowsProfile::Standard => "standard",
+                WindowsProfile::Preview => "winegui",
+            },
             ok: true,
             os: host_probe.os_name().to_string(),
             session: host_probe.session_name().to_string(),

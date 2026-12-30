@@ -34,18 +34,24 @@ mod settings;
 mod status;
 mod stream_output;
 mod streamer;
+#[cfg(windows)]
+use infra::windows_profile::WindowsProfile;
+#[cfg(windows)]
+use wbeamd_api::VirtualDisplayProbeResponse;
 
 pub use launch::{LaunchRequest, StartOverrides};
 use lifecycle::StartReason;
 use settings::{
-    default_config_from_presets, load_wbeam_config, prepare_restore_token_file,
-    runtime_config_path_for_session, same_settings, user_runtime_dir, user_state_dir,
+    default_config_from_presets, load_wbeam_config,
+    runtime_config_path_for_session, same_settings,
     wbeam_setting, wbeam_setting_u64,
 };
+#[cfg(not(windows))]
+use settings::{prepare_restore_token_file, user_runtime_dir, user_state_dir};
 use stream_output::is_periodic_status_line;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use launch::{landscape_size, picture_dpi, playable_size, select_launch_size};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use reconnect::device_gone;
 #[cfg(test)]
 use stream_output::parse_effective_runtime_line;
@@ -84,6 +90,7 @@ const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
 // the user service). Effective runtime snapshots must live beside the daemon
 // tracing logs in user state, not under the package tree. The resolver is pure
 // so source and installed behavior can be unit-tested without environment I/O.
+#[cfg(any(not(windows), test))]
 fn resolve_effective_runtime_log_dir(
     root: &Path,
     packaged: bool,
@@ -105,6 +112,45 @@ fn now_unix_ms() -> u128 {
         Ok(dur) => dur.as_millis(),
         Err(_) => 0,
     }
+}
+
+/// The server checks this before opening its log, lock or credentials. The
+/// streamer reads these credentials from the same local Windows profile.
+#[cfg(windows)]
+pub fn windows_runtime_dir() -> Option<PathBuf> {
+    windows_runtime_dir_for(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        WindowsProfile::from_env().ok()?,
+    )
+}
+
+#[cfg(windows)]
+fn windows_runtime_dir_for(
+    local: Option<PathBuf>,
+    home: Option<PathBuf>,
+    profile: WindowsProfile,
+) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let root = local.filter(|path| path.is_absolute())
+        .or_else(|| home.map(|path| path.join("AppData/Local")))?;
+    if !root.is_absolute()
+        || !matches!(root.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    {
+        return None;
+    }
+    let base = root.join("WayBeam");
+    Some(match profile {
+        WindowsProfile::Standard => base,
+        WindowsProfile::Preview => base.join("Preview"),
+    })
+}
+
+#[cfg(windows)]
+pub fn windows_user_data_dir() -> PathBuf {
+    windows_runtime_dir().expect("validate Windows runtime directory before starting the process")
 }
 
 #[derive(Debug, Error)]
@@ -143,6 +189,14 @@ struct Inner {
     last_streaming_line_at: Option<Instant>,
     metrics: MetricsSnapshot,
     current_pid: Option<u32>,
+    #[cfg(windows)]
+    child_stop: Option<proc::ChildStop>,
+    #[cfg(windows)]
+    display_runtime: Option<display_backends::RuntimeHandle>,
+    #[cfg(windows)]
+    touch_session_epoch_ms: Option<u128>,
+    #[cfg(windows)]
+    owns_session_key: bool,
     pipe_reader_handles: Vec<tokio::task::AbortHandle>,
     run_id: u64,
     telemetry_file: Option<File>, // P2.3: JSONL export
@@ -189,6 +243,14 @@ impl Inner {
             last_streaming_line_at: None,
             metrics: MetricsSnapshot::default(),
             current_pid: None,
+            #[cfg(windows)]
+            child_stop: None,
+            #[cfg(windows)]
+            display_runtime: None,
+            #[cfg(windows)]
+            touch_session_epoch_ms: None,
+            #[cfg(windows)]
+            owns_session_key: false,
             pipe_reader_handles: Vec::new(),
             run_id: 0,
             telemetry_file: None, // P2.3
@@ -216,6 +278,18 @@ impl Inner {
             self.state.as_str(),
             STATE_STARTING | STATE_STREAMING | STATE_RECONNECTING
         )
+    }
+
+    fn is_inactive(&self) -> bool {
+        self.current_pid.is_none() && matches!(self.state.as_str(), STATE_IDLE | STATE_ERROR)
+    }
+
+    fn stream_process(&self) -> Option<proc::StreamProcess> {
+        Some(proc::StreamProcess {
+            pid: self.current_pid?,
+            #[cfg(windows)]
+            stop: self.child_stop.clone()?,
+        })
     }
 
     /// A stream runs, or restarts by itself, and nothing receives it.
@@ -258,24 +332,17 @@ impl Inner {
 }
 
 pub struct InstanceLock {
-    file: Option<File>,
+    #[cfg(unix)]
+    file: File,
     #[cfg(windows)]
-    path: PathBuf,
+    _file: File,
 }
 
+#[cfg(unix)]
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(file) = self.file.as_ref() {
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
-        #[cfg(windows)]
-        {
-            // Close handle before cleanup, otherwise Windows keeps the file in-use.
-            self.file.take();
-            let _ = std::fs::remove_file(&self.path);
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -297,6 +364,8 @@ pub struct DaemonCore {
     stop_requests: Arc<watch::Sender<u64>>,
     /// Set once a stop removed this session; it must not start again.
     closed: Arc<watch::Sender<bool>>,
+    #[cfg(windows)]
+    windows_reverse: Arc<adb::WindowsReverse>,
     auto_start: bool,
     reconnect_backoff: Duration,
     stop_cooldown: Duration,
@@ -336,14 +405,20 @@ impl DaemonCore {
         };
         #[cfg(windows)]
         let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            // An exclusive Win32 handle is released even after a crash. Keep
+            // the file so closing the handle cannot race another daemon opening it.
             match OpenOptions::new()
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .read(true)
                 .write(true)
+                .share_mode(0)
                 .open(path)
             {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if e.raw_os_error() == Some(32) => {
                     return Err(CoreError::LockHeld(path.display().to_string()));
                 }
                 Err(e) => return Err(CoreError::Io(e.to_string())),
@@ -356,9 +431,10 @@ impl DaemonCore {
             .map_err(|e| CoreError::Io(e.to_string()))?;
 
         Ok(InstanceLock {
-            file: Some(file),
+            #[cfg(unix)]
+            file,
             #[cfg(windows)]
-            path: path.to_path_buf(),
+            _file: file,
         })
     }
 
@@ -374,6 +450,13 @@ impl DaemonCore {
         target_serial: Option<String>,
     ) -> Self {
         let settings = load_wbeam_config(&root);
+        #[cfg(not(windows))]
+        let host = host_probe::KnownHost::shared();
+        #[cfg(windows)]
+        let host = host_probe::KnownHost::shared(
+            root.clone(),
+            wbeam_setting(&settings, "WBEAM_RUST_STREAMER_BIN").map(PathBuf::from),
+        );
         Self::with_environment(
             root,
             stream_port,
@@ -381,7 +464,7 @@ impl DaemonCore {
             session_label,
             target_serial,
             settings,
-            host_probe::KnownHost::shared(),
+            host,
             Duration::from_secs(1),
         )
     }
@@ -442,6 +525,8 @@ impl DaemonCore {
             lifecycle: Arc::new(Mutex::new(())),
             stop_requests: Arc::new(watch::Sender::new(0)),
             closed: Arc::new(watch::Sender::new(false)),
+            #[cfg(windows)]
+            windows_reverse: Arc::default(),
             auto_start: true,
             reconnect_backoff,
             stop_cooldown: Duration::from_secs(12),
@@ -481,15 +566,37 @@ impl DaemonCore {
         core
     }
 
+    #[cfg(windows)]
+    pub async fn virtual_probe(&self) -> VirtualDisplayProbeResponse {
+        let host_probe = self.host.get();
+        let backend = host_probe.capture_mode_name().to_string();
+        let probe = display_backends::windows::probe_virtual_monitor(&host_probe).await;
+
+        VirtualDisplayProbeResponse {
+            base: self.base_from_inner(&*self.inner.lock().await),
+            ok: true,
+            host_backend: backend,
+            virtual_supported: probe.supported,
+            resolver: probe.resolver,
+            missing_deps: probe.missing_deps,
+            install_hint: probe.hint,
+        }
+    }
+
     fn effective_runtime_log_path(&self) -> Option<PathBuf> {
-        let xdg_state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-        let user_home = std::env::var_os("HOME").map(PathBuf::from);
-        let base = resolve_effective_runtime_log_dir(
-            &self.root,
-            self.root.join("VERSION.txt").is_file(),
-            xdg_state_home.as_deref(),
-            user_home.as_deref(),
-        )?;
+        #[cfg(windows)]
+        let base = windows_user_data_dir().join("logs/effective-runtime");
+        #[cfg(not(windows))]
+        let base = {
+            let xdg_state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+            let user_home = std::env::var_os("HOME").map(PathBuf::from);
+            resolve_effective_runtime_log_dir(
+                &self.root,
+                self.root.join("VERSION.txt").is_file(),
+                xdg_state_home.as_deref(),
+                user_home.as_deref(),
+            )?
+        };
         let serial = self
             .target_serial
             .as_deref()
@@ -559,6 +666,78 @@ mod tests {
             ActiveConfig::balanced_default(),
             presets,
         )
+    }
+
+    #[test]
+    fn refused_start_can_release_only_an_inactive_transport() {
+        let mut inner = default_inner();
+        for state in [STATE_RECONNECTING, STATE_STARTING, STATE_STREAMING, STATE_STOPPING] {
+            inner.state = state.into();
+            assert!(!inner.is_inactive(), "{state} without a PID is still reserved");
+        }
+        for state in [STATE_IDLE, STATE_ERROR] {
+            inner.state = state.into();
+            inner.current_pid = None;
+            assert!(inner.is_inactive());
+            inner.current_pid = Some(42);
+            assert!(!inner.is_inactive());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_credentials_require_a_local_user_directory_and_separate_profiles() {
+        let local = PathBuf::from(r"D:\Users\WayBeamTest\AppData\Local");
+        let home = PathBuf::from(r"D:\Users\WayBeamTest");
+        let standard = windows_runtime_dir_for(Some(local.clone()), None, WindowsProfile::Standard);
+        assert_eq!(standard, Some(local.join("WayBeam")));
+        let preview = windows_runtime_dir_for(None, Some(home), WindowsProfile::Preview);
+        assert_eq!(preview, Some(local.join("WayBeam/Preview")));
+        for invalid in [r"relative", r"\rooted", r"\\server\share", r"\\?\UNC\server\share"] {
+            assert!(windows_runtime_dir_for(Some(invalid.into()), None, WindowsProfile::Preview).is_none());
+        }
+        assert!(windows_runtime_dir_for(None, None, WindowsProfile::Standard).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_without_a_mode_never_turns_a_reconnect_into_desktop_capture() {
+        let launch = LaunchRequest::default();
+        let preview = WindowsProfile::current() == WindowsProfile::Preview;
+        assert_eq!(launch.is_benchmark(), preview);
+        assert_eq!(StartOverrides::default().apply_to(&launch).unwrap(), launch);
+        let invalid = StartOverrides { display_mode: Some("bad-mode".into()), ..Default::default() };
+        assert_eq!(invalid.apply_to(&launch).is_err(), preview);
+        let mirror = StartOverrides { display_mode: Some("duplicate".into()), ..Default::default() };
+        assert!(!mirror.apply_to(&launch).unwrap().is_benchmark());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn synthetic_device_sessions_repair_reverse_mappings_on_disconnect() {
+        let mut inner = default_inner();
+        inner.launch.display_mode = "benchmark_game".into();
+        inner.state = STATE_STREAMING.into();
+        assert!(inner.awaits_client());
+        inner.client_connected = true;
+        assert!(!inner.awaits_client());
+        inner.client_connected = false;
+        assert!(inner.awaits_client());
+        inner.state = STATE_STOPPING.into();
+        assert!(!inner.awaits_client());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_ignores_stale_pid_and_holds_an_exclusive_handle() {
+        let path = std::env::temp_dir().join(format!("wbeamd-test-{}.lock", std::process::id()));
+        std::fs::write(&path, "stale pid").unwrap();
+        let lock = DaemonCore::acquire_lock(&path).unwrap();
+        assert!(matches!(DaemonCore::acquire_lock(&path), Err(CoreError::LockHeld(_))));
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), std::process::id().to_string());
+        drop(DaemonCore::acquire_lock(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -742,7 +921,7 @@ mod tests {
 #[cfg(test)]
 mod effective_runtime_log_location_tests {
     use super::resolve_effective_runtime_log_dir;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     #[test]
     fn source_checkout_retains_repo_runtime_snapshots() {
@@ -756,29 +935,32 @@ mod effective_runtime_log_location_tests {
     #[test]
     fn installed_runtime_snapshots_use_xdg_state_not_package_root() {
         let root = Path::new("/usr/lib/waybeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
+        let state = home.join(".local/state");
         assert_eq!(
             resolve_effective_runtime_log_dir(
                 root,
                 true,
-                Some(Path::new("/home/test/.local/state")),
-                Some(Path::new("/home/test"))
+                Some(&state),
+                Some(&home)
             ),
-            Some(PathBuf::from("/home/test/.local/state/wbeam/logs/effective-runtime"))
+            Some(state.join("wbeam/logs/effective-runtime"))
         );
     }
 
     #[test]
     fn installed_runtime_snapshots_fall_back_to_home_for_bad_xdg() {
         let root = Path::new("/usr/lib/waybeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
         for xdg in [None, Some(Path::new("relative")), Some(Path::new(""))] {
             assert_eq!(
                 resolve_effective_runtime_log_dir(
                     root,
                     true,
                     xdg,
-                    Some(Path::new("/home/test"))
+                    Some(&home)
                 ),
-                Some(PathBuf::from("/home/test/.local/state/wbeam/logs/effective-runtime"))
+                Some(home.join(".local/state/wbeam/logs/effective-runtime"))
             );
         }
     }

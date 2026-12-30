@@ -71,6 +71,15 @@ pub(super) fn configure(
         return;
     }
 
+    #[cfg(windows)]
+    if kind == Kind::MediaFoundation {
+        set(enc, "bitrate", bitrate_kbps);
+        set(enc, "low-latency", true);
+        set(enc, "bframes", 0u32);
+        set(enc, "gop-size", gop);
+        return;
+    }
+
     // x264 software fallback.
     // The bitrate is a ceiling here, not a target. With a constant bitrate each
     // frame gets the same small share, and a desktop that changes and then stands

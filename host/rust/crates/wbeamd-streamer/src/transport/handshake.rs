@@ -182,11 +182,17 @@ impl Listener {
         let stopped = Arc::clone(&stop);
         let worker = thread::spawn(move || {
             let mut chunk = [0u8; 1024];
+            #[cfg(windows)]
+            let mut reader = super::windows::Input(&conn_for_thread);
+            #[cfg(unix)]
+            let mut reader = &conn_for_thread;
             while !stopped.load(Ordering::Acquire) {
-                match (&conn_for_thread).read(&mut chunk) {
+                match reader.read(&mut chunk) {
                     Ok(0) => return,
                     Ok(count) => drop(decoder.push(&chunk[..count])),
                     Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    #[cfg(windows)]
+                    Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
                     Err(_) => return,
                 }
             }

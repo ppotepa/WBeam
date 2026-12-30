@@ -4,6 +4,7 @@ import android.util.Log;
 
 import com.wbeam.ClientMetricsSample;
 import com.wbeam.api.HostApiClient;
+import com.wbeam.api.SessionIdentity;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -26,15 +27,16 @@ public final class ClientMetricsReporter {
             return;
         }
         try {
-            ioExecutor.execute(() -> post(metrics));
+            SessionIdentity source = HostApiClient.getSessionIdentity();
+            ioExecutor.execute(() -> post(source, metrics));
         } catch (RejectedExecutionException shuttingDown) {
             postInFlight.set(false);
         }
     }
 
-    private void post(ClientMetricsSample metrics) {
+    private void post(SessionIdentity source, ClientMetricsSample metrics) {
         try {
-            HostApiClient.postClientMetrics(metrics.toJson());
+            HostApiClient.postClientMetrics(source, metrics.toJson());
         } catch (Exception e) {
             Log.w(TAG, "client-metrics post failed: " + e);
         } finally {

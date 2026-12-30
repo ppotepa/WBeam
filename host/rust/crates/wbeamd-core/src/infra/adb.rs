@@ -3,25 +3,42 @@
 //! `adb reverse` lets the Android app reach the stream and control ports of
 //! this computer.
 
+#[cfg(not(windows))]
 use std::collections::HashMap;
 use std::io;
 use std::process::{ExitStatus, Stdio};
+#[cfg(not(windows))]
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
 
 use tokio::process::Command;
-use tracing::{debug, warn};
+#[cfg(not(windows))]
+use tracing::debug;
+use tracing::warn;
 
 use crate::domain::device_name::device_of;
 use crate::infra::cable;
+#[cfg(windows)]
+use crate::infra::windows_profile::WindowsProfile;
 
 /// A start waits for `wm size`, so a hung adb must not hold the session forever.
 const ADB_TIMEOUT: Duration = Duration::from_secs(8);
 const REVERSE_PAUSE: Duration = Duration::from_millis(800);
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::WindowsReverse;
+#[cfg(windows)]
+pub use windows::{windows_recover_port, windows_reverse_port_available};
+
 /// One task at a time renews the mappings of a device; the value is when.
+#[cfg(not(windows))]
 type ReverseSlot = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
+#[cfg(not(windows))]
 fn reverse_slot(serial: &str) -> ReverseSlot {
     static SLOTS: OnceLock<StdMutex<HashMap<String, ReverseSlot>>> = OnceLock::new();
     let mut slots = SLOTS
@@ -33,6 +50,7 @@ fn reverse_slot(serial: &str) -> ReverseSlot {
 
 /// Make the stream and control ports of this computer reachable on the device,
 /// under the same numbers.
+#[cfg(not(windows))]
 pub async fn ensure_usb_reverse(
     stream_port: u16,
     control_port: u16,
@@ -108,9 +126,10 @@ async fn run_quiet(command: &mut Command) -> io::Result<ExitStatus> {
         .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "timed out")))
 }
 
+#[cfg(not(windows))]
 async fn apply_adb_reverse(serial: &str, port: u16, reason: &str) {
     let mapping = format!("tcp:{port}");
-    let mut command = Command::new("adb");
+    let mut command = adb_command();
     command.args(["-s", serial, "reverse", &mapping, &mapping]);
     match run_quiet(&mut command).await {
         Ok(s) if s.success() => {}
@@ -127,6 +146,26 @@ pub async fn device_model(target_serial: Option<&str>) -> Option<String> {
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
     let model = shell_query(&serial, &["getprop", "ro.product.model"]).await?;
     Some(model.trim().to_string()).filter(|model| !model.is_empty())
+}
+
+fn adb_command() -> Command {
+    #[cfg(windows)]
+    {
+        use super::process::{sibling_executable, CREATE_NO_WINDOW};
+        use std::path::PathBuf;
+
+        let executable = std::env::var_os("WBEAM_ADB_BIN")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| sibling_executable("adb.exe"))
+            .or_else(|| sibling_executable("platform-tools/adb.exe"))
+            .unwrap_or_else(|| PathBuf::from("adb.exe"));
+        let mut command = Command::new(executable);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    Command::new("adb")
 }
 
 /// The device's screen, as large as apps are drawn on it.
@@ -235,9 +274,66 @@ pub async fn device_ready(serial: &str) -> Option<bool> {
     Some(listed_name(ready_serials().await?, serial).is_some())
 }
 
+#[cfg(windows)]
+pub(crate) fn is_usb_serial(serial: &str) -> bool {
+    !serial.is_empty()
+        && !serial.starts_with("emulator-")
+        && !serial.contains(':')
+        && !serial.contains("._adb")
+}
+
+/// Android appends " (2)", " (3)", ... when the original mDNS announcement
+/// is still cached. Keep the entire TLS instance including the random token.
+/// A device serial alone does not distinguish wired and wireless transports.
+#[cfg(windows)]
+fn mdns_instance(serial: &str) -> Option<&str> {
+    let name = serial.strip_prefix("adb-")?.strip_suffix("._adb-tls-connect._tcp")?;
+    let instance = match name.rsplit_once(" (") {
+        Some((base, suffix)) => {
+            let digits = suffix.strip_suffix(')')?;
+            if digits.starts_with('0') || !digits.bytes().all(|c| c.is_ascii_digit())
+                || !digits.parse::<u32>().is_ok_and(|number| number >= 2)
+            {
+                return None;
+            }
+            base
+        }
+        None => name,
+    };
+    let (device, token) = instance.rsplit_once('-')?;
+    (!device.is_empty() && !token.is_empty()
+        && instance.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+        .then_some(instance)
+}
+
+#[cfg(windows)]
+pub fn same_transport(a: &str, b: &str) -> bool {
+    a == b || mdns_instance(a).is_some_and(|instance| mdns_instance(b) == Some(instance))
+}
+
+#[cfg(windows)]
+fn windows_listed_name(
+    ready: &[String],
+    serial: &str,
+    profile: WindowsProfile,
+) -> Option<usize> {
+    let mut matching = ready.iter().enumerate()
+        .filter(|(_, candidate)| same_transport(candidate, serial));
+    if let Some((index, _)) = matching.next() {
+        // Never pick an alias based on the order of two announcements.
+        return matching.next().is_none().then_some(index);
+    }
+    // The standard app supports a wireless session continuing over a cable.
+    // Preview measurements must remain on the selected transport.
+    if profile == WindowsProfile::Standard && mdns_instance(serial).is_some() {
+        return ready.iter().position(|name| is_usb_serial(name) && name == device_of(serial));
+    }
+    None
+}
+
 /// Serials of the devices that adb can use; `None` when it does not say.
 async fn ready_serials() -> Option<Vec<String>> {
-    let mut command = Command::new("adb");
+    let mut command = adb_command();
     command.arg("devices");
     Some(parse_ready_serials(&adb_query(command).await?))
 }
@@ -245,9 +341,21 @@ async fn ready_serials() -> Option<Vec<String>> {
 /// The name under which the device of `serial` is listed: that one or, failing
 /// that, another of its names.
 fn listed_name(mut ready: Vec<String>, serial: &str) -> Option<String> {
+    #[cfg(windows)]
+    if WindowsProfile::current() == WindowsProfile::Preview {
+        let index = windows_listed_name(&ready, serial, WindowsProfile::Preview)?;
+        return Some(ready.swap_remove(index));
+    }
     let index = ready.iter().position(|name| name == serial).or_else(|| {
-        let device = device_of(serial);
-        ready.iter().position(|name| device_of(name) == device)
+        #[cfg(windows)]
+        {
+            windows_listed_name(&ready, serial, WindowsProfile::current())
+        }
+        #[cfg(not(windows))]
+        {
+            let device = device_of(serial);
+            ready.iter().position(|name| device_of(name) == device)
+        }
     })?;
     Some(ready.swap_remove(index))
 }
@@ -264,7 +372,7 @@ async fn current_name(serial: &str) -> String {
 /// when that name does not answer.
 async fn shell_query(serial: &str, args: &[&str]) -> Option<String> {
     let ask = |name: &str| {
-        let mut command = Command::new("adb");
+        let mut command = adb_command();
         command.args(["-s", name, "shell"]).args(args);
         adb_query(command)
     };
@@ -339,6 +447,49 @@ fn parse_ready_serials(raw: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reverse_keeps_touch_on_usb_and_preview_on_its_selected_transport() {
+        use WindowsProfile::{Preview, Standard};
+        let usb = "TESTPAD1";
+        let wifi = "adb-TESTPAD1-xYz._adb-tls-connect._tcp";
+        let renamed_wifi = "adb-TESTPAD1-xYz (2)._adb-tls-connect._tcp";
+        assert_eq!(listed_name(vec![wifi.to_string()], usb), None);
+        assert_eq!(windows_listed_name(&[usb.into()], wifi, Standard), Some(0));
+        assert_eq!(windows_listed_name(&[usb.into()], wifi, Preview), None);
+        assert_eq!(windows_listed_name(&[usb.into(), renamed_wifi.into()], wifi, Standard), Some(1));
+        assert_eq!(windows_listed_name(&[usb.into(), renamed_wifi.into()], wifi, Preview), Some(1));
+        assert_eq!(listed_name(vec![renamed_wifi.to_string()], wifi).as_deref(), Some(renamed_wifi));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_migration_requires_one_exact_tls_instance() {
+        let wifi = "adb-TEST-PAD1-xYz._adb-tls-connect._tcp";
+        let next = "adb-TEST-PAD1-xYz (2)._adb-tls-connect._tcp";
+        let third = "adb-TEST-PAD1-xYz (3)._adb-tls-connect._tcp";
+        assert!(same_transport(wifi, next));
+        assert!(same_transport(third, next));
+        assert_eq!(
+            windows_listed_name(&[wifi.into(), next.into()], wifi, WindowsProfile::Preview),
+            None
+        );
+        assert_eq!(listed_name(vec![next.into(), third.into()], wifi), None);
+        assert_eq!(listed_name(vec![next.into()], wifi).as_deref(), Some(next));
+        for invalid in [
+            "adb-TEST-PAD1-other (2)._adb-tls-connect._tcp",
+            "adb-TEST-PAD1-xYz (1)._adb-tls-connect._tcp",
+            "adb-TEST-PAD1-xYz (2)._adb-tls-pairing._tcp",
+            "adb-TEST-PAD1-xYz (2) (3)._adb-tls-connect._tcp",
+            "adb-TEST-PAD1-xYz (02)._adb-tls-connect._tcp",
+            "adb-TEST-PAD1-xYz (x)._adb-tls-connect._tcp",
+            "192.168.1.1:5555",
+        ] {
+            assert!(!same_transport(wifi, invalid), "{invalid}");
+            assert!(listed_name(vec![invalid.into()], wifi).is_none());
+        }
+    }
+
     #[test]
     fn wireless_serial_with_spaces_is_kept_whole() {
         let raw = "List of devices attached\n\
@@ -360,10 +511,16 @@ mod tests {
         let listed = |ready: &[&String], serial: &str| {
             listed_name(ready.iter().map(|name| name.to_string()).collect(), serial)
         };
+        #[cfg(not(windows))]
         assert_eq!(listed(&[&new, &old], &old), Some(old.clone()));
+        #[cfg(windows)]
+        assert_eq!(listed(&[&new, &old], &old), (WindowsProfile::current() == WindowsProfile::Standard).then_some(old.clone()));
         assert_eq!(listed(&[&new], &old), Some(new.clone()));
         let cable = "TESTPAD1".to_string();
+        #[cfg(not(windows))]
         assert_eq!(listed(&[&cable], &old), Some(cable.clone()));
+        #[cfg(windows)]
+        assert_eq!(listed(&[&cable], &old), (WindowsProfile::current() == WindowsProfile::Standard).then_some(cable));
         let address = "192.168.1.20:41235".to_string();
         assert_eq!(listed(&[&address, &new], "192.168.1.20:5555"), None);
         assert_eq!(listed(&[&address], &old), None);

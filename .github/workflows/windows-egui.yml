@@ -1,0 +1,42 @@
+name: Windows egui verification
+
+# Manual while runner allocation is paused, consistent with the integration workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Windows build tools
+        shell: pwsh
+        run: |
+          rustup target add ${{ matrix.target }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet tool install wix --version 5.0.2 --tool-path "$env:RUNNER_TEMP\wix-tools"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP\wix-tools" >> $env:GITHUB_PATH
+      - name: Test release and assemble desktop
+        shell: pwsh
+        run: |
+          ./scripts/windows/build.ps1 -Arch ${{ matrix.arch }} -OutDir "$env:RUNNER_TEMP\waybeam"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WayBeam-${{ matrix.arch }}-unsigned
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/waybeam/packages/*.zip
+            ${{ runner.temp }}/waybeam/packages/*.msi

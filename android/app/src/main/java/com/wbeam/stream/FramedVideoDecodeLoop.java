@@ -2,6 +2,8 @@ package com.wbeam.stream;
 
 import android.media.MediaCodec;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
@@ -79,7 +81,9 @@ final class FramedVideoDecodeLoop {
 
     /** Frames queued that have not come out again; a decoder need not give back every one. */
     private final AtomicInteger inDecoder = new AtomicInteger();
-    private final AtomicInteger shownFrames = new AtomicInteger();
+    private final AtomicInteger submittedFrames = new AtomicInteger();
+    private final VideoFrameCounters frames =
+            new VideoFrameCounters(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE);
     private final AtomicInteger skippedFrames = new AtomicInteger();
     private final PresentationMetrics presentation = new PresentationMetrics();
 
@@ -119,6 +123,15 @@ final class FramedVideoDecodeLoop {
         MediaCodec codec = DecoderSupport.open(mime, video.width, video.height, surface, lowLatency);
         DecoderOutput output = new DecoderOutput(outputOf(codec), new OutputReport());
         try {
+            // Android 14 guarantees a callback for each frame rendered to the surface.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    codec.setOnFrameRenderedListener((source, pts, time) -> frames.onSurfaceRendered(),
+                            new Handler(Looper.getMainLooper()));
+                } catch (IllegalStateException | UnsupportedOperationException failure) {
+                    Log.w(tag, "Surface callbacks unavailable, present_fps will remain zero", failure);
+                }
+            }
             askForFrameRate();
             output.start();
             readFrames(input, streamSocket, codec, output, payloadBuf);
@@ -149,7 +162,6 @@ final class FramedVideoDecodeLoop {
     ) throws IOException {
         byte[] hdrBuf = new byte[WbtpProtocol.FRAME_HEADER_SIZE];
         long bytes = 0L;
-        long inFrames = 0L;
         long droppedSec = 0L;
         int maxPayloadSeen = 0;
         long waitGateDrops = 0L;
@@ -166,7 +178,6 @@ final class FramedVideoDecodeLoop {
         // P90 decode time so that slow devices (ARM v7, low-end SoCs) do not
         // trigger false flush/reconnect cycles during normal decode.
         // Update every 64 queued frames to amortise the percentile cost.
-        long nextAdaptiveUpdateAt = 64L;
         final long frameBudgetMs = Math.max(1L, frameUs / 1_000L);
         final int seqGapBudget = StreamBufferMath.computeSeqGapBudget(frameUs, video.ultra);
         final DecoderInputWait inputWait = new DecoderInputWait(timeoutUs -> {
@@ -223,6 +234,7 @@ final class FramedVideoDecodeLoop {
             }
             if (seqU32 < expectedSeq) {
                 WbtpFrameIo.skipFully(input, streamReadScratch, payloadLen);
+                frames.onReceived();
                 bytes += WbtpProtocol.FRAME_HEADER_SIZE + payloadLen;
                 droppedSec++;
                 continue;
@@ -246,13 +258,14 @@ final class FramedVideoDecodeLoop {
                     throw new DecoderException("decoder cannot take a frame of " + payloadLen + " bytes");
                 }
                 decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
-                inFrames++;
+                frames.onReceived();
                 onQueued();
                 expectedSeq = seqU32 + 1;
             } else {
                 payloadBuf = WbtpPayloadBuffer.ensureCapacity(payloadBuf, payloadLen, PAYLOAD_HARD_CAP,
                         tag, "WBTP payload buffer grow seq=" + seqU32 + " payload=" + payloadLen + " ");
                 WbtpFrameIo.readFully(input, payloadBuf, payloadLen);
+                frames.onReceived();
 
                 boolean isRecovery = frameIsKey || StreamNalUtils.containsRecoveryNal(
                         payloadBuf, payloadLen, video.hevc, RESYNC_SCAN_LIMIT);
@@ -279,7 +292,6 @@ final class FramedVideoDecodeLoop {
                     long t0 = SystemClock.elapsedRealtimeNanos();
                     if (MediaCodecBridge.queueNal(codec, inputIndex, payloadBuf, payloadLen, ptsUs)) {
                         decodeNsBuf[(decodeNsBufN++) & 127] = SystemClock.elapsedRealtimeNanos() - t0;
-                        inFrames++;
                         onQueued();
                     } else {
                         // The frames after this one refer to it.
@@ -302,8 +314,7 @@ final class FramedVideoDecodeLoop {
             long nowMs = SystemClock.elapsedRealtime();
 
             // Update the scale every 64 queued frames.
-            if (inFrames >= nextAdaptiveUpdateAt && decodeNsBufN > 8) {
-                nextAdaptiveUpdateAt = inFrames + 64L;
+            if (watchdog.scaleUpdateDue(decodeNsBufN)) {
                 double p90Ms = StreamBufferMath.percentileMs(
                         decodeNsBuf, Math.min(decodeNsBufN, 128), 0.90, decodeNsScratch);
                 // Capped at 3x to prevent runaway.
@@ -314,6 +325,8 @@ final class FramedVideoDecodeLoop {
 
             if (nowMs - lastLog >= 1000) {
                 int skipped = skippedFrames.getAndSet(0);
+                frames.onOutput(submittedFrames.getAndSet(0), skipped);
+                VideoFrameCounters.Window window = frames.takeWindow();
                 runtimeState.addDroppedTotal(droppedSec);
                 // Only the ultra mode counts pictures that a newer one replaced as late.
                 runtimeState.addTooLateTotal(video.ultra ? skipped : 0);
@@ -321,9 +334,9 @@ final class FramedVideoDecodeLoop {
                 double sampleSeconds = Math.max(0.001, (nowMs - lastLog) / 1000.0);
                 int samples = Math.min(decodeNsBufN, 128);
                 statusListener.onClientMetrics(new ClientMetricsSample(
-                        inFrames / sampleSeconds,
-                        inFrames / sampleSeconds,
-                        shownFrames.getAndSet(0) / sampleSeconds,
+                        window.received / sampleSeconds,
+                        window.decoded / sampleSeconds,
+                        window.presented / sampleSeconds,
                         (long) (bytes / sampleSeconds),
                         StreamBufferMath.percentileMs(decodeNsBuf, samples, 0.50, decodeNsScratch),
                         StreamBufferMath.percentileMs(decodeNsBuf, samples, 0.95, decodeNsScratch),
@@ -340,7 +353,6 @@ final class FramedVideoDecodeLoop {
                         (runtimeState.getSessionConnectId() << 32) | (runtimeState.nextSampleSeq() & 0xFFFFFFFFL)
                 ));
                 bytes = 0;
-                inFrames = 0;
                 droppedSec = 0;
                 maxPayloadSeen = 0;
                 decodeNsBufN = 0;
@@ -384,7 +396,7 @@ final class FramedVideoDecodeLoop {
         @Override
         public void onShown(long ptsUs, long releaseStartNs, long releaseEndNs) {
             onPictureOut();
-            shownFrames.incrementAndGet();
+            submittedFrames.incrementAndGet();
             presentation.record(releaseStartNs, releaseEndNs);
             synchronized (watchdog) {
                 runtimeState.onFramePresented(SystemClock.elapsedRealtime(), ptsUs / frameUs);

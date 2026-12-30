@@ -24,8 +24,6 @@ mod selector;
 pub use rate::Rate;
 pub use selector::{Encoder, Kind};
 
-/// The element that encodes `requested` (`h264` or `h265`) at this size: the
-/// first that encodes test pictures, hardware before software.
 /// Whether `encoder` really encodes pictures of this size.
 pub fn try_encoder(
     encoder: &Encoder,
@@ -41,6 +39,16 @@ pub fn try_encoder(
     })
 }
 
+pub(crate) fn installed_encoders(requested: &str) -> Result<Vec<Encoder>> {
+    let installed: Vec<String> =
+        gst::ElementFactory::factories_with_type(gst::ElementFactoryType::VIDEO_ENCODER, gst::Rank::NONE)
+            .iter()
+            .map(|factory| factory.name().to_string())
+            .collect();
+    selector::candidates(requested, &installed)
+}
+
+/// The first encoder to produce test pictures at this size, hardware before software.
 pub fn pick_encoder(
     requested: &str,
     width: u32,
@@ -49,12 +57,7 @@ pub fn pick_encoder(
     bitrate_kbps: u32,
     nv_preset: &str,
 ) -> Result<Encoder> {
-    let installed: Vec<String> =
-        gst::ElementFactory::factories_with_type(gst::ElementFactoryType::VIDEO_ENCODER, gst::Rank::NONE)
-            .iter()
-            .map(|factory| factory.name().to_string())
-            .collect();
-    let (chosen, refused) = selector::choose(selector::candidates(requested, &installed)?, |encoder| {
+    let (chosen, refused) = selector::choose(installed_encoders(requested)?, |encoder| {
         try_encoder(encoder, width, height, fps, bitrate_kbps, nv_preset)
     });
     for (factory, why) in &refused {

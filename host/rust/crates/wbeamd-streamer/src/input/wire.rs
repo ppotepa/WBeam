@@ -74,6 +74,7 @@ pub(crate) struct Pen {
     pub tilt: (i8, i8),
 }
 
+#[cfg(target_os = "linux")]
 pub(super) mod pen {
     pub const IN_RANGE: u8 = 1;
     pub const TIP: u8 = 2;

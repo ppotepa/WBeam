@@ -10,6 +10,9 @@ use super::latency::{lock, CaptureTimes};
 
 #[derive(Default)]
 pub(crate) struct Link {
+    /// A shutdown test waits for the producer to find its send queue full.
+    #[cfg(test)]
+    pub(super) queue_full: Arc<AtomicBool>,
     pub(crate) captures: CaptureTimes,
     pub(crate) aux: AuxQueue,
     /// Frames left out before the encoder since they were last reported.
@@ -31,10 +34,12 @@ impl Link {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn on_paste(&self, to: UnboundedSender<String>) {
         let _ = self.paste.set(to);
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn shares_clipboard(&self) -> bool {
         self.paste.get().is_some()
     }
@@ -44,6 +49,7 @@ impl Link {
         self.paste.get().cloned()
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
     }

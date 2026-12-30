@@ -70,6 +70,23 @@ public final class MessageSender {
         return picture;
     }
 
+    /** Discard only the interrupted stroke. Keep completed taps, AUTH and other message types. */
+    synchronized void cancelFingers() {
+        if (closed) {
+            return;
+        }
+        for (Iterator<byte[]> old = waiting.descendingIterator(); old.hasNext(); ) {
+            byte[] queued = old.next();
+            if (kind(queued) == FINGERS) {
+                if (!ClientMessages.anyFinger(queued)) {
+                    break;
+                }
+                old.remove();
+            }
+        }
+        offer(ClientMessages.CANCELLED);
+    }
+
     /** A message about fingers, pen or mouse. */
     synchronized boolean offer(byte[] message) {
         if (closed) {
@@ -83,11 +100,23 @@ public final class MessageSender {
         if (moving[kind] && wasMoving && waiting.peekLast() == before) {
             waiting.pollLast();
         } else if (waiting.size() >= MAX_WAITING) {
-            // Keeps the end state right: the last message of each kind says who is down now.
+            // A discarded lift must not join gestures that reuse a pointer ID.
+            boolean discardedFingers = false;
             for (Iterator<byte[]> old = waiting.iterator(); old.hasNext(); ) {
                 byte[] queued = old.next();
-                if (kind(queued) >= 0 && queued != latest[kind(queued)]) {
+                int queuedKind = kind(queued);
+                if (queuedKind == FINGERS) {
+                    discardedFingers = true;
                     old.remove();
+                } else if (queuedKind >= 0 && queued != latest[queuedKind]) {
+                    old.remove();
+                }
+            }
+            if (discardedFingers) {
+                waiting.addLast(ClientMessages.CANCELLED);
+                moving[FINGERS] = false;
+                if (kind != FINGERS && ClientMessages.anyFinger(latest[FINGERS])) {
+                    waiting.addLast(latest[FINGERS]);
                 }
             }
         }

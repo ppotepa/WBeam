@@ -122,6 +122,19 @@ public final class PictureInput {
             sender.post(ClientMessages.key(code, false));
         }
         keysDown.clear();
+        releasePointers();
+    }
+
+    /** Abandon a gesture when its view has moved or lost focus. Held keys are independent. */
+    void cancelGesture() {
+        if (fingersDown) {
+            sender.cancelFingers();
+            fingersDown = false;
+        }
+        releasePointers();
+    }
+
+    private void releasePointers() {
         if (fingersDown) {
             sender.offer(ClientMessages.CANCELLED);
             fingersDown = false;

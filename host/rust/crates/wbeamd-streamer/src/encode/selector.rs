@@ -8,6 +8,8 @@ use anyhow::Result;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Nvenc,
+    #[cfg(windows)]
+    MediaFoundation,
     Va,
     Vulkan,
     X264,
@@ -27,6 +29,8 @@ impl Encoder {
     /// The pixel format that the element takes from the converter.
     pub fn raw_format(&self) -> &'static str {
         match self.kind {
+            #[cfg(windows)]
+            Kind::MediaFoundation => "NV12",
             Kind::Nvenc | Kind::Va | Kind::Vulkan => "NV12",
             Kind::X264 | Kind::X265 | Kind::OpenH264 => "I420",
         }
@@ -63,6 +67,8 @@ pub(super) fn candidates(requested: &str, installed: &[String]) -> Result<Vec<En
     let va = |end: &str| Some(("varenderD", format!("{codec}{end}")));
     let mut order = vec![
         (Kind::Nvenc, format!("nv{codec}enc"), None),
+        #[cfg(windows)]
+        (Kind::MediaFoundation, "mfh264enc".to_string(), None),
         (Kind::Va, format!("va{codec}enc"), va("enc")),
         (Kind::Va, format!("va{codec}lpenc"), va("lpenc")),
     ];
@@ -73,6 +79,10 @@ pub(super) fn candidates(requested: &str, installed: &[String]) -> Result<Vec<En
         order.push((Kind::Vulkan, "vulkanh264enc".into(), vulkan));
         order.push((Kind::X264, "x264enc".into(), None));
         order.push((Kind::OpenH264, "openh264enc".into(), None));
+    }
+    #[cfg(windows)]
+    if hevc {
+        order.retain(|(kind, ..)| *kind != Kind::MediaFoundation);
     }
     let mut found = Vec::new();
     for (kind, plain, card) in order {
@@ -125,6 +135,16 @@ mod tests {
     fn names(requested: &str, installed: &[&str]) -> Vec<String> {
         let installed: Vec<String> = installed.iter().map(|name| name.to_string()).collect();
         candidates(requested, &installed).unwrap().into_iter().map(|e| e.factory).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_prefers_hardware_and_media_foundation_is_h264_only() {
+        let available = ["x264enc", "mfh264enc", "nvh264enc", "openh264enc"];
+        assert_eq!(names("h264", &available), ["nvh264enc", "mfh264enc", "x264enc", "openh264enc"]);
+        assert!(names("h265", &available).is_empty());
+        let mf = candidates("h264", &["mfh264enc".into()]).unwrap();
+        assert_eq!(mf[0].raw_format(), "NV12");
     }
 
     #[test]

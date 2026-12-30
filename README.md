@@ -10,6 +10,7 @@
   <a href="#install">Install</a> ·
   <a href="#first-picture">First picture</a> ·
   <a href="docs/USER_GUIDE.md">User guide</a> ·
+  <a href="docs/WINDOWS.md">Windows preview</a> ·
   <a href="docs/USER_GUIDE.md#problems">Help</a>
 </p>
 

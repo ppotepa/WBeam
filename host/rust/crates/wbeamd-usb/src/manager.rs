@@ -14,6 +14,7 @@ use tracing::{info, warn};
 
 use crate::tunnel::{self, Ends};
 use crate::usb::{self, Kind, Plugged};
+use crate::Session;
 
 /// How long a switched device may be away until it is back as an accessory.
 const SWITCHING: Duration = Duration::from_secs(10);
@@ -69,16 +70,6 @@ pub struct Hello {
     pub density: u32,
     pub h264: Option<Limit>,
     pub h265: Option<Limit>,
-}
-
-/// What the app needs to run a stream, as the launch intent carries it over adb.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Session {
-    pub serial: String,
-    pub stream_port: u16,
-    pub control_port: u16,
-    pub key: String,
-    pub input: bool,
 }
 
 struct Tunnel {

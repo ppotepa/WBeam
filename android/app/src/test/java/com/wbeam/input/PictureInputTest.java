@@ -2,6 +2,8 @@ package com.wbeam.input;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 
 import android.view.MotionEvent;
 
@@ -219,6 +221,53 @@ public class PictureInputTest {
         input.key(46, false);
         input.releaseAll();
         assertEquals("[key 29 down, key 46 down, key 46 up, key 29 up]", sent().toString());
+    }
+
+    @Test public void losingFocusDropsPendingMovesAndStopsRepeatingTheFinger() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(input, 1, 0);
+        apply(motion(MotionEvent.ACTION_DOWN, 0, 10, FINGER));
+        assertEquals("[touch 1]", sent().toString());
+        apply(motion(MotionEvent.ACTION_MOVE, 1, 20, FINGER));
+        input.key(29, true);
+        gesture.cancel();
+        gesture.cancel();
+        assertNull(gesture.targetFor(1, 0));
+        apply(motion(MotionEvent.ACTION_MOVE, 2, 30, FINGER));
+        assertEquals("[key 29 down, cancel]", sent().toString());
+        gesture.begin(input, 1, 0);
+        apply(motion(MotionEvent.ACTION_DOWN, 3, 40, FINGER));
+        assertEquals("[touch 1]", sent().toString());
+    }
+
+    @Test public void halfTurnOrDisplayReplacementRequiresANewDown() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(input, 1, 1);
+        apply(motion(MotionEvent.ACTION_DOWN, 0, 10, FINGER));
+        gesture.displayRemoved(2);
+        assertSame(input, gesture.targetFor(1, 1));
+        assertNull(gesture.targetFor(1, 3));
+        assertNull(gesture.targetFor(1, 1));
+        assertEquals("[cancel]", sent().toString());
+        gesture.begin(input, 1, 3);
+        apply(motion(MotionEvent.ACTION_DOWN, 1, 10, FINGER));
+        assertNull(gesture.targetFor(2, 3));
+        assertEquals("[cancel]", sent().toString());
+        gesture.begin(input, 1, 3);
+        apply(motion(MotionEvent.ACTION_DOWN, 2, 10, FINGER));
+        gesture.displayRemoved(1);
+        assertNull(gesture.targetFor(1, 3));
+        assertEquals("[cancel]", sent().toString());
+    }
+
+    @Test public void focusLossAfterNormalLiftPreservesTheTap() {
+        TouchGesture gesture = new TouchGesture();
+        gesture.begin(input, 1, 0);
+        apply(motion(MotionEvent.ACTION_DOWN, 0, 10, FINGER));
+        apply(motion(MotionEvent.ACTION_UP, 1, 10, FINGER));
+        gesture.finish();
+        gesture.cancel();
+        assertEquals("[touch 1, touch 0]", sent().toString());
     }
 
     @Test public void losingTheFocusLetsGoOfFingersAndPen() {

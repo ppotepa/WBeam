@@ -2,6 +2,12 @@
 
 use super::*;
 
+#[cfg(windows)]
+fn user_wbeam_config_path() -> Option<PathBuf> {
+    Some(windows_user_data_dir().join("wbeam.conf"))
+}
+
+#[cfg(not(windows))]
 fn user_wbeam_config_path() -> Option<PathBuf> {
     let base = std::env::var("XDG_CONFIG_HOME")
         .ok()
@@ -121,6 +127,7 @@ pub(crate) fn wbeam_setting_u64(settings: &HashMap<String, String>, key: &str, d
 }
 
 /// `$XDG_RUNTIME_DIR`, which only this user can read.
+#[cfg(not(windows))]
 pub(crate) fn user_runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -128,6 +135,7 @@ pub(crate) fn user_runtime_dir() -> Option<PathBuf> {
 }
 
 /// Where WayBeam keeps what has to survive a logout.
+#[cfg(not(windows))]
 pub(crate) fn user_state_dir() -> Option<PathBuf> {
     let absolute = |name| {
         std::env::var_os(name)
@@ -142,6 +150,7 @@ pub(crate) fn user_state_dir() -> Option<PathBuf> {
 /// Create the token file so that only this user can read what the streamer
 /// writes into it: whoever has the token can record the screen unasked. An
 /// empty file counts as no token; `forget` drops a stored one.
+#[cfg(not(windows))]
 pub(crate) fn prepare_restore_token_file(path: &Path, forget: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

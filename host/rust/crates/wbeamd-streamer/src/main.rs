@@ -1,24 +1,46 @@
+#[cfg(target_os = "linux")]
+mod capture;
+#[cfg(windows)]
+#[path = "capture/windows.rs"]
 mod capture;
 mod cli;
+#[cfg(target_os = "linux")]
 mod clipboard;
 mod encode;
+#[cfg(target_os = "linux")]
 mod gnome;
+#[cfg(target_os = "linux")]
 mod input;
+#[cfg(windows)]
+mod input {
+    pub(crate) mod session;
+    pub(crate) mod wire;
+    mod windows;
+    pub(crate) use windows::TouchInput;
+}
 mod packetize;
 mod pipeline;
+#[cfg(target_os = "linux")]
 mod sound;
 mod transport;
 
 use std::cell::RefCell;
 use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+#[cfg(target_os = "linux")]
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
+    Arc,
 };
+#[cfg(target_os = "linux")]
+use std::sync::mpsc;
+#[cfg(target_os = "linux")]
 use std::thread;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -27,25 +49,37 @@ use gst::glib;
 use gst::prelude::*;
 use gstreamer as gst;
 
-use capture::{
-    prepare_capture, GnomeView, PipeWireStream, PreparedCapture, Remote, Source, NEW_DISPLAY_SIZE,
-};
-use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
+use capture::{prepare_capture, PreparedCapture};
+#[cfg(target_os = "linux")]
+use capture::{GnomeView, PipeWireStream, Remote, Source, NEW_DISPLAY_SIZE};
+use cli::{resolve_profile, Args, ResolvedConfig};
+#[cfg(target_os = "linux")]
+use cli::CaptureBackend;
 use encode::pick_encoder;
+#[cfg(target_os = "linux")]
 use gnome::SharedPlacement;
-use input::{PenScreen, Picture, TouchInput, Viewed};
+use input::TouchInput;
+#[cfg(target_os = "linux")]
+use input::{PenScreen, Picture, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
-use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_CODEC_HEVC, HELLO_TOUCH};
+use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC};
+#[cfg(target_os = "linux")]
+use transport::{HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
+#[cfg(target_os = "linux")]
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
 /// The size that a restart takes over, see `parse_view`.
+#[cfg(target_os = "linux")]
 const NEW_VIEW: &str = "WBEAM_VIEW";
 /// Set for the second try, so that there is no third.
+#[cfg(target_os = "linux")]
 const SECOND_TRY: &str = "WBEAM_SECOND_TRY";
 /// Time for GNOME to set the mode of a new display.
+#[cfg(target_os = "linux")]
 const NEW_MODE_SETTLES: Duration = Duration::from_secs(1);
 /// A turn of the device reports several sizes; only the last counts.
+#[cfg(target_os = "linux")]
 const VIEW_SETTLES: Duration = Duration::from_millis(400);
 
 /// One line that names the failing element, for the daemon's `last_error`.
@@ -67,6 +101,7 @@ fn describe_exit(err: &anyhow::Error) -> String {
 }
 
 /// The desktop's own session and where its display is, for as long as we run.
+#[cfg(target_os = "linux")]
 struct Cast {
     remote: Remote,
     ended: Arc<AtomicBool>,
@@ -79,6 +114,7 @@ struct Cast {
 
 /// Follows the display of GNOME's session. A new one stays where the user put
 /// it, and becomes the main screen when the user wants that.
+#[cfg(target_os = "linux")]
 fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -> Option<Cast> {
     // Sway is followed like KDE: a new size starts anew.
     if let PreparedCapture::Wlroots(screen) = capture {
@@ -134,6 +170,7 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
 }
 
 /// Called when the user moves the top bar back.
+#[cfg(target_os = "linux")]
 fn forget_main_screen(port: u16, session: input::session::Session) -> Box<dyn FnMut() + Send> {
     Box::new(move || {
         if let Err(err) = input::session::forget_main_screen(port, &session) {
@@ -143,6 +180,7 @@ fn forget_main_screen(port: u16, session: input::session::Session) -> Box<dyn Fn
 }
 
 /// A missing permission or an unknown desktop must not cost the picture.
+#[cfg(target_os = "linux")]
 async fn start_touch(
     address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture, cast: Option<&mut Cast>,
     viewed: &Viewed,
@@ -207,6 +245,7 @@ async fn start_touch(
 }
 
 /// The screen that the user picked in the desktop's sharing window.
+#[cfg(target_os = "linux")]
 async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
     let PreparedCapture::Wayland(PipeWireStream { source: Source::Portal { position, .. }, .. }) =
         capture
@@ -217,12 +256,56 @@ async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
     gnome::monitor_at(position).await
 }
 
+#[cfg(windows)]
+fn start_touch(
+    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture,
+) -> Option<TouchInput> {
+    let PreparedCapture::Windows(monitor) = capture else {
+        return None;
+    };
+    if !address.ip().is_loopback() {
+        return None;
+    }
+    let scaled_to = (!cfg.skip_videoscale).then_some((cfg.width, cfg.height));
+    TouchInput::start(address.port(), *monitor, scaled_to)
+        .inspect_err(|err| eprintln!("[wbeam-input] touch is off: {err:#}"))
+        .ok()
+        .flatten()
+}
+
+#[cfg(windows)]
+fn windows_encoder(cfg: &ResolvedConfig) -> Result<encode::Encoder> {
+    pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)
+}
+
+#[cfg(windows)]
+fn probe_windows(args: &Args) -> Result<()> {
+    gst::init()?;
+    let cfg = resolve_profile(args)?;
+    let capture = prepare_capture(&cfg);
+    let encoder = if cfg.encoder == "h264" {
+        pipeline::windows::probe_h264(&capture, &cfg, args.framed)?
+    } else {
+        let encoder = windows_encoder(&cfg)?;
+        let _ = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+        encoder.factory
+    };
+    println!(
+        "WBEAM_EVENT:{{\"event\":\"windows_capabilities\",\"capture_backend\":\"windows\",\"encoder\":\"{encoder}\"}}"
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let err = match run().await {
+        #[cfg(target_os = "linux")]
         Ok(None) => return ExitCode::SUCCESS,
+        #[cfg(windows)]
+        Ok(_) => return ExitCode::SUCCESS,
         // Everything is put back, as at any end, and KWin removes the display as
         // our connection closes. The app connects to the new start.
+        #[cfg(target_os = "linux")]
         Ok(Some(view)) => {
             let failed = start_again(|command| _ = command.env(NEW_VIEW, view).env_remove(SECOND_TRY));
             anyhow::Error::new(failed).context("cannot change the size of the display")
@@ -236,6 +319,12 @@ async fn main() -> ExitCode {
 /// The new view to start again with, if KDE's display has to change its size.
 async fn run() -> Result<Option<String>> {
     let args = Args::parse();
+    #[cfg(windows)]
+    if args.probe_windows {
+        probe_windows(&args)?;
+        return Ok(None);
+    }
+    #[cfg(target_os = "linux")]
     if args.probe_kde {
         println!("kde={}", if capture::kde_available() { "yes" } else { "no" });
         return Ok(None);
@@ -246,89 +335,140 @@ async fn run() -> Result<Option<String>> {
     let listen_address = listener.local_addr()?;
     // A service that dies takes its streamer along: the signal with which it
     // stops one itself, so sound and display are put back the same way.
+    #[cfg(target_os = "linux")]
     let service = read_service(std::io::BufReader::new(std::io::stdin()), || {
         // SAFETY: a signal to this very process.
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     });
+    #[cfg(windows)]
+    let service_gone = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let service = {
+        let gone = Arc::clone(&service_gone);
+        read_service(std::io::BufReader::new(std::io::stdin()), move || gone.store(true, Ordering::Release))
+    };
+    #[cfg(windows)]
+    let startup = pipeline::windows::Startup::new();
+    #[cfg(windows)]
+    startup.measure("auto", "gst-init", || Ok(gst::init()?))?;
+    #[cfg(target_os = "linux")]
     gst::init()?;
 
-    let mut cfg = resolve_profile(&args)?;
-    // The size of the start, also after a restart for another size.
-    let asked = (cfg.width, cfg.height);
-    let view = std::env::var(NEW_VIEW).ok().and_then(|value| parse_view(&value));
-    if let Some(((width, height), _)) = view {
-        (cfg.width, cfg.height) = (width, height);
-        println!("[wbeam] picture size now {width}x{height}");
-    }
-    println!(
-        "[wbeam] preset=default mode={:?} capture={:?} wayland_source={:?} size={}x{} fps={} bitrate={}kbps encoder={} cursor={} skip_videoscale={}",
-        cfg.stream_mode,
-        cfg.capture_backend,
-        cfg.wayland_source_type,
-        cfg.width,
-        cfg.height,
-        cfg.fps,
-        cfg.bitrate_kbps,
-        cfg.encoder,
-        args.cursor_mode,
-        cfg.skip_videoscale
-    );
-    // Before capture, which may ask the user to pick a screen.
-    let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
-    let mut capture = prepare_capture(&cfg, args.monitor.as_deref(), args.device_name.as_deref()).await?;
-    capture.announce_startup();
-    let mut cast = follow_cast(listen_address.port(), &cfg, &mut capture);
-    let flows = Arc::new(AtomicBool::new(false));
-    if cast.is_some() {
-        expect_a_picture(Arc::clone(&flows));
-    }
+    #[cfg(target_os = "linux")]
+    let (cfg, asked, view, capture, mut cast, flows, built) = {
+        let mut cfg = resolve_profile(&args)?;
+        // The size of the start, also after a restart for another size.
+        let asked = (cfg.width, cfg.height);
+        let view = std::env::var(NEW_VIEW).ok().and_then(|value| parse_view(&value));
+        if let Some(((width, height), _)) = view {
+            (cfg.width, cfg.height) = (width, height);
+            println!("[wbeam] picture size now {width}x{height}");
+        }
+        println!(
+            "[wbeam] preset=default mode={:?} capture={:?} wayland_source={:?} size={}x{} fps={} bitrate={}kbps encoder={} cursor={} skip_videoscale={}",
+            cfg.stream_mode,
+            cfg.capture_backend,
+            cfg.wayland_source_type,
+            cfg.width,
+            cfg.height,
+            cfg.fps,
+            cfg.bitrate_kbps,
+            cfg.encoder,
+            args.cursor_mode,
+            cfg.skip_videoscale
+        );
+        // Before capture, which may ask the user to pick a screen.
+        let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
+        let mut capture = prepare_capture(&cfg, args.monitor.as_deref(), args.device_name.as_deref()).await?;
+        capture.announce_startup();
+        let cast = follow_cast(listen_address.port(), &cfg, &mut capture);
+        let flows = Arc::new(AtomicBool::new(false));
+        if cast.is_some() {
+            expect_a_picture(Arc::clone(&flows));
+        }
 
-    let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+        let built = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+        (cfg, asked, view, capture, cast, flows, built)
+    };
+    #[cfg(windows)]
+    let (cfg, capture, built, startup_sample) = {
+        let cfg = resolve_profile(&args)?;
+        let capture = prepare_capture(&cfg);
+        capture.announce_startup();
+        let (built, sample) = if cfg.encoder == "h264" {
+            let (built, sample) = pipeline::windows::start_h264(&startup, &capture, &cfg, args.framed)?;
+            (built, Some(sample))
+        } else {
+            let encoder = windows_encoder(&cfg)?;
+            (make_pipeline(&capture, &cfg, &encoder, args.framed)?, None)
+        };
+        (cfg, capture, built, sample)
+    };
+    let (pipeline, appsink, fps_counter, control) = built;
     control.listen(service);
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
-    let viewed = Viewed::default();
-    let touch = start_touch(listen_address, &cfg, &capture, cast.as_mut(), &viewed).await;
-    // Without the right to control there is still a reader for the app's size.
-    let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
-    let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
-    // Without a key any program could listen in, so sound needs one.
-    sound::repair();
-    let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
-    let sound = shared.as_ref().and_then(|session| {
-        let name = args.device_name.as_deref();
-        sound::start(cfg.display_id, name, session.audio, control.link())
-    });
-    let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
-    let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)
-        && clipboard::start(&control.link());
-    let clipboard_bit = if shares_clipboard { HELLO_CLIPBOARD } else { 0 };
-    let codec_flags =
-        codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit | sound_bit | clipboard_bit;
+    let codec_bits = if cfg.encoder == "h265" { HELLO_CODEC_HEVC } else { 0x00 };
+    #[cfg(target_os = "linux")]
+    let (viewed, touch, sound, codec_flags) = {
+        let viewed = Viewed::default();
+        let touch = start_touch(listen_address, &cfg, &capture, cast.as_mut(), &viewed).await;
+        // Without the right to control there is still a reader for the app's size.
+        let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
+        let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
+        // Without a key any program could listen in, so sound needs one.
+        sound::repair();
+        let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
+        let sound = shared.as_ref().and_then(|session| {
+            let name = args.device_name.as_deref();
+            sound::start(cfg.display_id, name, session.audio, control.link())
+        });
+        let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
+        let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)
+            && clipboard::start(&control.link());
+        let clipboard_bit = if shares_clipboard { HELLO_CLIPBOARD } else { 0 };
+        let codec_flags =
+            codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit | sound_bit | clipboard_bit;
+        (viewed, touch, sound, codec_flags)
+    };
+    #[cfg(windows)]
+    let touch = start_touch(listen_address, &cfg, &capture);
+    #[cfg(windows)]
+    let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode);
 
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
     let announcement = capture.streaming_announcement(listen_address);
+    #[cfg(windows)]
+    let already_playing = startup_sample.is_some();
+    #[cfg(target_os = "linux")]
+    let already_playing = false;
+    #[cfg(target_os = "linux")]
     let first_frame = Arc::clone(&flows);
-    on_first_encoded_frame(&appsink, move || {
-        first_frame.store(true, Ordering::Release);
+    if already_playing {
         println!("{announcement}");
-    });
+    } else {
+        on_first_encoded_frame(&appsink, move || {
+            #[cfg(target_os = "linux")]
+            first_frame.store(true, Ordering::Release);
+            println!("{announcement}");
+        });
+    }
 
     let sender_handle = spawn_sender(
         appsink,
         listener,
-        cfg.fps,
         cfg.clone(),
-        cfg.stream_mode,
         stop_flag.clone(),
         fps_counter,
         codec_flags,
         touch,
         control.link(),
+        |port| input::session::read(port).and_then(|session| session.key),
+        #[cfg(windows)]
+        startup_sample,
     );
 
     let main_loop = glib::MainLoop::new(None, false);
@@ -352,19 +492,24 @@ async fn run() -> Result<Option<String>> {
         }
     })?;
 
-    if let Err(err) = pipeline.set_state(gst::State::Playing) {
-        // The element that refused explains why on the bus.
-        let reason = bus.pop_filtered(&[gst::MessageType::Error]).and_then(|msg| {
-            match msg.view() {
-                gst::MessageView::Error(error) => Some(describe_pipeline_error(error)),
-                _ => None,
-            }
-        });
-        let _ = pipeline.set_state(gst::State::Null);
-        anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
+    if !already_playing {
+        if let Err(err) = pipeline.set_state(gst::State::Playing) {
+            // The element that refused explains why on the bus.
+            let reason = bus.pop_filtered(&[gst::MessageType::Error]).and_then(|msg| {
+                match msg.view() {
+                    gst::MessageView::Error(error) => Some(describe_pipeline_error(error)),
+                    _ => None,
+                }
+            });
+            stop_flag.store(true, Ordering::Release);
+            let _ = sender_handle.join();
+            let _ = pipeline.set_state(gst::State::Null);
+            anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
+        }
     }
     // The daemon stops us with a signal, and the default sound output has to
     // come back. It waits only a moment before it kills.
+    #[cfg(target_os = "linux")]
     for signal in [libc::SIGTERM, libc::SIGINT] {
         let main_loop = main_loop.clone();
         glib::unix_signal_add_local(signal, move || {
@@ -376,6 +521,7 @@ async fn run() -> Result<Option<String>> {
     // GNOME's own session needs watching: the size of the app, and whether the
     // user ended the sharing.
     let again = Rc::new(RefCell::new(None::<String>));
+    #[cfg(target_os = "linux")]
     let timer = cast.as_ref().map(|cast| {
         let flows = Arc::clone(&flows);
         let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast, flows);
@@ -397,15 +543,27 @@ async fn run() -> Result<Option<String>> {
             glib::ControlFlow::Continue
         })
     });
+    #[cfg(windows)]
+    let timer = {
+        let main_loop = main_loop.clone();
+        Some(glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            if service_gone.load(Ordering::Acquire) {
+                main_loop.quit();
+            }
+            glib::ControlFlow::Continue
+        }))
+    };
     main_loop.run();
     if let Some(timer) = timer {
         timer.remove();
     }
 
     // Sway keeps a display until told, and the daemon kills us after a moment.
+    #[cfg(target_os = "linux")]
     if matches!(capture, PreparedCapture::Wlroots(_)) {
         drop(capture);
     }
+    #[cfg(target_os = "linux")]
     drop(sound);
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();
@@ -422,6 +580,7 @@ async fn run() -> Result<Option<String>> {
 }
 
 /// "WIDTHxHEIGHT SHARE", as `Resize` leaves it for the next start.
+#[cfg(target_os = "linux")]
 fn parse_view(value: &str) -> Option<((u32, u32), f64)> {
     let (size, share) = value.split_once(' ')?;
     let (width, height) = size.split_once('x')?;
@@ -430,6 +589,7 @@ fn parse_view(value: &str) -> Option<((u32, u32), f64)> {
 
 /// A desktop's session can be made and still give no picture, and GStreamer then
 /// waits for ever. Only a fresh process gets out of that.
+#[cfg(target_os = "linux")]
 fn expect_a_picture(flows: Arc<AtomicBool>) {
     thread::spawn(move || {
         thread::sleep(FIRST_FRAME_WITHIN);
@@ -452,6 +612,7 @@ fn expect_a_picture(flows: Arc<AtomicBool>) {
 }
 
 /// Starts this program again in its place. Returns only when that fails.
+#[cfg(target_os = "linux")]
 fn start_again(change: impl FnOnce(&mut Command)) -> std::io::Error {
     let mut command = match std::env::current_exe() {
         Ok(program) => Command::new(program),
@@ -464,6 +625,7 @@ fn start_again(change: impl FnOnce(&mut Command)) -> std::io::Error {
 
 /// Changes the size of the desktop's new display, and of the picture, to what the
 /// app can show, after a turn or a change of its window.
+#[cfg(target_os = "linux")]
 struct Resize {
     /// The largest that the start asked for.
     allowed: (u32, u32),
@@ -482,6 +644,7 @@ struct Resize {
     lifted: bool,
 }
 
+#[cfg(target_os = "linux")]
 impl Resize {
     fn new(
         cfg: &ResolvedConfig, pipeline: &gst::Pipeline, encoder: mpsc::Sender<(u32, u32)>,
@@ -559,6 +722,7 @@ impl Resize {
 }
 
 /// None while the picture `now` fits the view well enough.
+#[cfg(target_os = "linux")]
 fn picture_size(
     allowed: (u32, u32), share: f64, view: (u32, u32), now: (u32, u32),
 ) -> Option<(u32, u32)> {
@@ -577,6 +741,7 @@ fn picture_size(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_picture_turns_with_the_device_and_keeps_the_chosen_scale() {
         let full = (2000, 1200);

@@ -1,5 +1,7 @@
 package com.wbeam.api;
 
+import com.wbeam.BuildConfig;
+
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.security.GeneralSecurityException;
@@ -87,9 +89,14 @@ public final class SessionIdentity {
         return serial;
     }
 
-    /** Also the port on this device: adb and the cable use the same number on both sides. */
+    /** The host port that identifies this session even when adb maps a different device port. */
     public int getStreamPort() {
         return streamPort;
+    }
+
+    /** Preview uses a dedicated adb reverse. Standard forwards each host port unchanged. */
+    public int streamSocketPort() {
+        return BuildConfig.WBEAM_PREVIEW ? BuildConfig.WBEAM_STREAM_PORT : streamPort;
     }
 
     /** Empty when the desktop gave none. It never goes into a query, only into headers and signatures. */
@@ -131,6 +138,11 @@ public final class SessionIdentity {
 
     public boolean sameSession(SessionIdentity other) {
         return other != null && serial.equals(other.serial) && streamPort == other.streamPort;
+    }
+
+    /** A new start can keep the serial and port while rotating the stream and API key. */
+    public boolean sameAuthorization(SessionIdentity other) {
+        return sameSession(other) && key.equals(other.key);
     }
 
     static String encode(String value) {

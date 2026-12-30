@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-nix.workspace = true
-nusb = { version = "0.2", features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+nusb = { version = "0.2", features = ["tokio"] }
 tracing.workspace = true

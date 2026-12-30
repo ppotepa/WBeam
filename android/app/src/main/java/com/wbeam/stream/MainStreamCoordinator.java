@@ -11,7 +11,7 @@ import com.wbeam.input.MessageSender;
 
 /**
  * Owns the player of the live view. Call on the UI thread; the player's reports come back on it,
- * except the metrics.
+ * except audio.
  */
 public final class MainStreamCoordinator {
     private static final String TAG = "WBeamStream";
@@ -19,7 +19,7 @@ public final class MainStreamCoordinator {
     public interface Listener extends AuxSink {
         void onPlayerStatus(String state, String info);
 
-        /** Called on the player thread. */
+        /** Called while the player that measured this sample is still active. */
         void onPlayerMetrics(ClientMetricsSample sample);
     }
 
@@ -139,7 +139,7 @@ public final class MainStreamCoordinator {
 
         @Override
         public void onClientMetrics(ClientMetricsSample metrics) {
-            listener.onPlayerMetrics(metrics);
+            postWhilePlaying(() -> listener.onPlayerMetrics(metrics));
         }
 
         /** A report that reaches the UI thread after the player was stopped must not revive its state. */

@@ -1,5 +1,7 @@
 package com.wbeam.api;
 
+import com.wbeam.BuildConfig;
+
 import org.junit.Test;
 
 import okhttp3.HttpUrl;
@@ -8,6 +10,25 @@ import static org.junit.Assert.*;
 
 public class SessionIdentityTest {
     private static final String WIRELESS_SERIAL = "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp";
+
+    @Test public void onlyPreviewMapsTheSessionToAFixedDevicePort() {
+        SessionIdentity identity = SessionIdentity.fromLaunch(WIRELESS_SERIAL, 25004, null);
+        assertEquals(25004, identity.getStreamPort());
+        HttpUrl url = HttpUrl.parse(HostApiClient.API_BASE + identity.appendTo("/status"));
+        assertEquals("127.0.0.1", url.host());
+        assertEquals("25004", url.queryParameter("stream_port"));
+        assertEquals(WIRELESS_SERIAL, url.queryParameter("serial"));
+        if (BuildConfig.WBEAM_PREVIEW) {
+            assertEquals("com.wbeam.winegui", BuildConfig.APPLICATION_ID);
+            assertEquals("", BuildConfig.WBEAM_ANDROID_SERIAL);
+            assertEquals(15000, identity.streamSocketPort());
+            assertEquals(15001, url.port());
+        } else {
+            assertEquals("com.wbeam", BuildConfig.APPLICATION_ID);
+            assertEquals(25004, identity.streamSocketPort());
+            assertEquals(BuildConfig.WBEAM_CONTROL_PORT, url.port());
+        }
+    }
 
     @Test public void wirelessSerialSurvivesTheTripThroughTheRequestUrl() {
         SessionIdentity identity = SessionIdentity.fromLaunch(WIRELESS_SERIAL, 5003, null);
@@ -76,6 +97,10 @@ public class SessionIdentityTest {
         assertFalse(identity.appendTo("/start").contains(key));
         // A new key for the same device and port is still the same session.
         assertTrue(identity.sameSession(SessionIdentity.fromLaunch("A1", 5002, null)));
+        assertFalse(identity.sameAuthorization(SessionIdentity.fromLaunch("A1", 5002, null)));
+        assertFalse(identity.sameAuthorization(SessionIdentity.fromLaunch("A2", 5002, key)));
+        assertFalse(identity.sameAuthorization(SessionIdentity.fromLaunch("A1", 5003, key)));
+        assertTrue(identity.sameAuthorization(SessionIdentity.fromLaunch("A1", 5002, key)));
         for (String bad : new String[]{null, "", "0011", key + "0", key.replace('f', 'g')}) {
             assertEquals("", SessionIdentity.fromLaunch("A1", 5002, bad).getKey());
         }

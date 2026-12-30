@@ -305,6 +305,8 @@ impl DaemonCore {
     fn is_streaming_started_line(line: &str) -> bool {
         line.contains("Streaming Wayland screencast")
             || line.contains("Streaming EVDI capture")
+            || line.contains("Streaming Windows mirror")
+            || line.contains("Streaming benchmark game source")
     }
 
     fn mark_streaming_started(inner: &mut Inner) {

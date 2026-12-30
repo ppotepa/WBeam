@@ -31,7 +31,7 @@ fn waiting_in(table: &str, port: u16) -> u64 {
         .sum()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::io::Write;

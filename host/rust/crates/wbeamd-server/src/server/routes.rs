@@ -1,4 +1,6 @@
-use std::io::{Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::Write;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
@@ -16,11 +18,12 @@ use sha2::Sha256;
 use wbeamd_core::infra::process::build_revision;
 
 use crate::server::files::post_file;
+#[cfg(unix)]
 use crate::server::usb::{get_devices, post_connect};
 use crate::*;
 
 pub(crate) fn build_router(app_state: AppState) -> Router {
-    Router::new()
+    let routes = Router::new()
         // The app asks these three without "/v1".
         .route("/status", get(get_status))
         .route("/health", get(get_health))
@@ -33,9 +36,14 @@ pub(crate) fn build_router(app_state: AppState) -> Router {
         .route("/v1/stop", post(post_stop))
         .route("/v1/apply", post(post_apply))
         .route("/v1/client-metrics", post(post_client_metrics))
-        .route("/v1/files", post(post_file))
+        .route("/v1/files", post(post_file));
+    #[cfg(unix)]
+    let routes = routes
         .route("/v1/usb-devices", get(get_devices))
-        .route("/v1/usb-connect", post(post_connect))
+        .route("/v1/usb-connect", post(post_connect));
+    #[cfg(windows)]
+    let routes = routes.route("/v1/virtual/probe", get(get_virtual_probe));
+    routes
         .layer(middleware::from_fn_with_state(app_state.clone(), require_key))
         // Added last, so asked first: a web page learns nothing about keys.
         .layer(middleware::from_fn(refuse_web_pages))
@@ -55,6 +63,9 @@ impl ApiAccess {
     /// it, as a header line for `curl -H @file`.
     pub(crate) fn create(runtime_dir: PathBuf) -> std::io::Result<Self> {
         let mut bytes = [0u8; 16];
+        #[cfg(windows)]
+        getrandom::fill(&mut bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
+        #[cfg(unix)]
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         // Renamed into place: a reader never sees half a line.
@@ -147,13 +158,14 @@ async fn is_own_session(state: &AppState, uri: &Uri, sent: &str) -> bool {
     let (Some(serial), Some(port)) = (serial, query.stream_port) else {
         return false;
     };
-    if state.access.session_key(port).map(|key| api_token(&key)).as_deref() != Some(sent) {
+    // A previous process may have left a key file behind. A registered
+    // serial alone does not mean the session on this port is still live.
+    let Some(core) = state.sessions.find_session(Some(serial), Some(port)).await else {
         return false;
-    }
-    // The serial picks the session, so it has to be the one on this port. A key
-    // is over with its session, also while its file is still there.
-    let session = state.sessions.find_session(Some(serial), Some(port)).await;
-    session.is_some_and(|core| core.stream_port() == port)
+    };
+    core.stream_port() == port
+        && core.is_live().await
+        && state.access.session_key(port).map(|key| api_token(&key)).as_deref() == Some(sent)
 }
 
 async fn refuse_web_pages(request: Request, next: Next) -> Response {
@@ -203,6 +215,7 @@ fn is_address_or_localhost(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderName, HeaderValue};
+    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
@@ -256,6 +269,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     async fn status_line(address: SocketAddr, request: &str) -> String {
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();

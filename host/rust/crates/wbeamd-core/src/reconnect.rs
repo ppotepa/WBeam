@@ -21,13 +21,25 @@ pub(crate) fn device_gone(missing_since: &mut Option<Instant>, present: Option<b
 impl DaemonCore {
     pub(crate) async fn handle_child_exit(&self, run_id: u64, exit_code: i32) {
         info!(run_id, exit_code, "stream process exited");
+        #[cfg(windows)]
+        let _transition = self.lifecycle.lock().await;
         let delay = {
             let mut inner = self.inner.lock().await;
             if inner.run_id != run_id {
                 return;
             }
+            #[cfg(windows)]
+            if inner.current_pid.is_none() {
+                return;
+            }
             self.settle_child_exit(&mut inner, run_id, exit_code)
         };
+        #[cfg(windows)]
+        if delay.is_none() {
+            self.release_windows_session().await;
+        } else {
+            self.stop_virtual_display_if_any().await;
+        }
 
         if let Some(delay) = delay {
             let core = self.clone();
@@ -152,6 +164,8 @@ impl DaemonCore {
             Err(err) => {
                 warn!(run_id, reason = reason.as_str(), error = %err, "restart failed");
                 if reason == StartReason::AutoReconnect {
+                    #[cfg(windows)]
+                    self.release_windows_session().await;
                     let mut inner = self.inner.lock().await;
                     inner.state = STATE_ERROR.to_string();
                     inner.last_error = err.to_string();
@@ -168,7 +182,7 @@ impl DaemonCore {
         let Some(serial) = self.target_serial.as_deref() else {
             return;
         };
-        let run_id = {
+        let (run_id, ticket) = {
             let mut inner = self.inner.lock().await;
             let due = inner.last_device_check_at.is_none_or(|last| {
                 now.saturating_duration_since(last) >= DEVICE_CHECK_INTERVAL
@@ -177,7 +191,7 @@ impl DaemonCore {
                 return;
             }
             inner.last_device_check_at = Some(now);
-            inner.run_id
+            (inner.run_id, self.stop_ticket())
         };
         let present = adb::device_ready(serial).await;
         let (gone, renew) = {
@@ -189,13 +203,7 @@ impl DaemonCore {
             (device_gone(&mut inner.device_missing_since, present, now), renew)
         };
         if renew {
-            adb::ensure_usb_reverse(
-                self.stream_port,
-                self.control_port,
-                "awaiting_client",
-                Some(serial),
-            )
-            .await;
+            self.refresh_reverse("awaiting_client", ticket).await;
         }
         if gone {
             self.close_abandoned(run_id).await;
@@ -220,12 +228,14 @@ impl DaemonCore {
             serial = self.target_serial.as_deref().unwrap_or("-"),
             "the device is gone; closing its session"
         );
+        #[cfg(windows)]
+        self.stop_requests.send_modify(|count| *count += 1);
         self.tear_down(true).await;
     }
 
     pub(crate) async fn watchdog_tick(&self) {
-        let mut kill_pid = None;
-        let mut refresh_reverse_reason: Option<&'static str> = None;
+        let mut failed_process = None;
+        let mut refresh_reverse_ticket = None;
 
         {
             let mut inner = self.inner.lock().await;
@@ -237,42 +247,42 @@ impl DaemonCore {
             let refresh_state = matches!(inner.state.as_str(), STATE_STARTING | STATE_RECONNECTING);
             if refresh_due && refresh_state {
                 inner.last_reverse_refresh_at = Some(now);
-                refresh_reverse_reason = Some("watchdog_backstop");
+                refresh_reverse_ticket = Some(self.stop_ticket());
             }
 
-            if let Some(pid) = inner.current_pid {
-                if inner.state == STATE_STARTING {
-                    if let Some(started) = inner.run_started_at {
-                        if now.duration_since(started) > self.start_timeout {
-                            inner.state = STATE_ERROR.to_string();
-                            let reason = format!(
-                                "No picture arrived within {} seconds.",
-                                self.start_timeout.as_secs()
-                            );
-                            // As final as the streamer's own closing line.
-                            inner.stream_error = Some(format!("{STREAMER_ERROR_PREFIX}{reason}"));
-                            inner.last_error = reason;
-                            inner.metrics.drops = inner.metrics.drops.saturating_add(1);
-                            kill_pid = Some(pid);
+            if let Some(process) = inner.stream_process() {
+                let timed_out = inner.state == STATE_STARTING && inner.run_started_at.is_some_and(|at| {
+                    now.duration_since(at) > self.start_timeout
+                });
+                let stream_error = timed_out.then(|| {
+                    format!("No picture arrived within {} seconds.", self.start_timeout.as_secs())
+                });
+                #[cfg(windows)]
+                let stream_error = match &inner.display_runtime {
+                    Some(display_backends::RuntimeHandle::WindowsVirtualMonitor(monitor))
+                        if inner.is_live() && !monitor.is_alive() => {
+                            Some("The WayBeam virtual display was disconnected.".to_string())
                         }
-                    }
+                    _ => stream_error,
+                };
+                if let Some(reason) = stream_error {
+                    inner.state = STATE_ERROR.to_string();
+                    // Report the stall as the reason for the streamer's exit.
+                    inner.stream_error = Some(format!("{STREAMER_ERROR_PREFIX}{reason}"));
+                    inner.last_error = reason;
+                    inner.metrics.drops = inner.metrics.drops.saturating_add(1);
+                    failed_process = Some(process);
                 }
             }
         }
 
-        if let Some(reason) = refresh_reverse_reason {
-            adb::ensure_usb_reverse(
-                self.stream_port,
-                self.control_port,
-                reason,
-                self.target_serial.as_deref(),
-            )
-            .await;
+        if let Some(ticket) = refresh_reverse_ticket {
+            self.refresh_reverse("watchdog_backstop", ticket).await;
         }
 
-        if let Some(pid) = kill_pid {
-            warn!(pid, "watchdog terminating stalled stream process");
-            proc::terminate_pid(pid).await;
+        if let Some(process) = failed_process {
+            warn!(pid = process.pid, "watchdog terminating failed stream process");
+            process.terminate().await;
         }
 
         self.check_device(Instant::now()).await;

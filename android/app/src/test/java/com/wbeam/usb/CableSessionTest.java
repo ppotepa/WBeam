@@ -123,7 +123,11 @@ public class CableSessionTest {
         host.control(session());
         event();
         Socket video = local(streamPort);
+        // The channel must be open and the byte consumed before Stop.
+        // Closing with unread data can reset a Windows socket instead of sending EOF.
+        assertEquals(Tunnel.OPEN, host.read().kind);
         video.getOutputStream().write(1);
+        assertEquals(Tunnel.DATA, host.read().kind);
         host.control("{\"end\":true}");
         assertEquals("waiting", event());
         assertEquals(-1, video.getInputStream().read());

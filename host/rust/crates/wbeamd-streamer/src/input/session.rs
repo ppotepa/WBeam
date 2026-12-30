@@ -2,7 +2,9 @@
 //! this user can read. The control API is no place for the key: every app on the
 //! device can reach that API through `adb reverse`.
 
+#[cfg(target_os = "linux")]
 use std::io::{self, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -48,8 +50,32 @@ fn is_key(value: &str) -> bool {
     value.len() == super::wire::KEY_LEN && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(target_os = "linux")]
 fn runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())
+}
+
+/// The daemon owns the key, in its profile's private local data directory.
+/// Touch permission lives in another file below this directory.
+#[cfg(windows)]
+pub(super) fn runtime_dir() -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Local")))?;
+    // A UNC path or a relative working directory must not grant input.
+    if !root.is_absolute()
+        || !matches!(root.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    {
+        return None;
+    }
+    let base = root.join("WayBeam");
+    match std::env::var("WBEAM_PROFILE").as_deref() {
+        Ok("winegui") => Some(base.join("Preview")),
+        Ok("" | "standard") | Err(std::env::VarError::NotPresent) => Some(base),
+        _ => None,
+    }
 }
 
 pub(crate) fn read(port: u16) -> Option<Session> {
@@ -59,6 +85,7 @@ pub(crate) fn read(port: u16) -> Option<Session> {
 
 /// The user moved the top bar away from the device, so that a restart of the
 /// streamer must not take it back. `session` is what this process started with.
+#[cfg(target_os = "linux")]
 pub(crate) fn forget_main_screen(port: u16, session: &Session) -> io::Result<()> {
     match runtime_dir() {
         Some(dir) => forget_main_screen_in(&dir, port, session),
@@ -66,6 +93,7 @@ pub(crate) fn forget_main_screen(port: u16, session: &Session) -> io::Result<()>
     }
 }
 
+#[cfg(target_os = "linux")]
 fn forget_main_screen_in(dir: &Path, port: u16, session: &Session) -> io::Result<()> {
     let path = file_for(dir, port);
     let text = std::fs::read_to_string(&path)?;
@@ -118,6 +146,7 @@ mod tests {
         assert_eq!(parse("key=1234\nother=1\nnonsense"), Session::default());
     }
 
+    #[cfg(target_os = "linux")]
     fn dir_with(name: &str, text: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("wbeam-session-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -127,6 +156,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn only_the_main_screen_is_forgotten() {
         use std::os::unix::fs::PermissionsExt;
         let key = "00112233445566778899aabbccddeeff";
@@ -149,6 +179,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_file_of_a_later_start_is_left_alone() {
         let mine = parse("display_id=7\nkey=00112233445566778899aabbccddeeff\nmain_screen=1\n");
         for (name, later) in [

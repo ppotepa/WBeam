@@ -93,8 +93,17 @@ pub struct LaunchRequest {
 
 impl Default for LaunchRequest {
     fn default() -> Self {
+        #[cfg(windows)]
+        let display_mode = match WindowsProfile::current() {
+            WindowsProfile::Standard => "duplicate",
+            // A client reconnecting after a daemon restart has no mode.
+            // Starting a desktop stream must be an explicit choice.
+            WindowsProfile::Preview => "benchmark_game",
+        };
+        #[cfg(not(windows))]
+        let display_mode = "duplicate";
         Self {
-            display_mode: "duplicate".to_string(),
+            display_mode: display_mode.to_string(),
             capture_backend: None,
             explicit_size: None,
             monitor: None,
@@ -103,6 +112,11 @@ impl Default for LaunchRequest {
 }
 
 impl LaunchRequest {
+    #[cfg(windows)]
+    pub(crate) fn is_benchmark(&self) -> bool {
+        self.display_mode == "benchmark_game"
+    }
+
     pub(crate) fn mode(&self) -> display_backends::DisplayMode {
         display_backends::normalize_requested_mode(Some(&self.display_mode))
     }
@@ -140,9 +154,14 @@ impl StartOverrides {
             // Who says what the device is for names the screen too, or means
             // the main one.
             launch.monitor = None;
-            launch.display_mode = display_backends::normalize_requested_mode(Some(&mode))
-                .as_str()
-                .to_string();
+            let normalized = DaemonCore::normalize_display_mode(Some(&mode));
+            #[cfg(windows)]
+            if WindowsProfile::current() == WindowsProfile::Preview
+                && normalized == "duplicate" && !mode.eq_ignore_ascii_case("duplicate")
+            {
+                return Err(CoreError::UnsupportedHost(format!("Unknown preview display mode: {mode}")));
+            }
+            launch.display_mode = normalized.to_string();
         }
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
@@ -151,7 +170,7 @@ impl StartOverrides {
         if let Some(monitor) = given(&self.monitor) {
             // It becomes an argument of the streamer.
             let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-            if monitor.len() > 64 || monitor.starts_with('-') || !monitor.bytes().all(plain) {
+            if cfg!(windows) || monitor.len() > 64 || monitor.starts_with('-') || !monitor.bytes().all(plain) {
                 return Err(ValidationError::InvalidMonitor(monitor).into());
             }
             launch.monitor = Some(monitor);
@@ -161,11 +180,28 @@ impl StartOverrides {
 }
 
 impl DaemonCore {
+    fn normalize_display_mode(mode: Option<&str>) -> &'static str {
+        #[cfg(windows)]
+        if mode
+            .map(|v| {
+                let normalized = v.trim();
+                normalized.eq_ignore_ascii_case("benchmark_game")
+                    || normalized.eq_ignore_ascii_case("benchmark")
+            })
+            .unwrap_or(false)
+        {
+            return "benchmark_game";
+        }
+        display_backends::normalize_requested_mode(mode).as_str()
+    }
+
     /// `Ok(None)` is automatic selection.
     fn parse_capture_backend(raw: &str) -> Result<Option<&'static str>, ValidationError> {
         let name = raw.trim();
         match name.to_lowercase().as_str() {
             "auto" => Ok(None),
+            #[cfg(windows)]
+            "windows" => Ok(Some("windows")),
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
             "evdi" => Ok(Some("evdi")),
             "gnome" => Ok(Some("gnome")),
@@ -196,9 +232,30 @@ impl DaemonCore {
     pub(crate) async fn ensure_start_supported(
         &self,
         capture_backend: &str,
+        #[cfg(windows)] launch: &LaunchRequest,
+        #[cfg(windows)] cursor_mode: &str,
     ) -> Result<(), CoreError> {
+        #[cfg(windows)]
+        if launch.is_benchmark() {
+            return Ok(());
+        }
         // Never fall back silently: the *selected* backend has to be present.
         let host = self.host.get();
+        #[cfg(windows)]
+        let reason = if capture_backend != "windows" || !host.supports_capture_backend(capture_backend) {
+            format!("capture backend '{capture_backend}' is unsupported or unavailable. {}", host.unsupported_reason())
+        } else if cursor_mode == "metadata" {
+            "Windows capture supports embedded and hidden cursor modes".to_string()
+        } else if launch.mode().is_virtual() {
+            let probe = display_backends::windows::probe_virtual_monitor(&host).await;
+            if probe.supported {
+                return Ok(());
+            }
+            probe.hint
+        } else {
+            return Ok(());
+        };
+        #[cfg(not(windows))]
         let reason = if host.session == host_probe::SessionKind::X11 {
             host.unsupported_reason()
         } else if !matches!(capture_backend, "gnome" | "kde" | "wlroots" | "evdi" | "wayland_portal")
@@ -213,7 +270,7 @@ impl DaemonCore {
         };
         let mut inner = self.inner.lock().await;
         // A refused request leaves a running stream alone.
-        if inner.current_pid.is_none() {
+        if inner.is_inactive() {
             inner.state = STATE_IDLE.to_string();
             inner.last_error = reason.clone();
         }
@@ -277,6 +334,10 @@ impl DaemonCore {
     /// or else the best one of this computer for the mode.
     pub(crate) fn resolve_start_capture_backend(&self, launch: &LaunchRequest) -> String {
         let host = self.host.get();
+        #[cfg(windows)]
+        if launch.is_benchmark() {
+            return "windows".to_string();
+        }
         let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
         // A display of the desktop's own, without a question to the user.
         let own = || ["gnome", "kde", "wlroots"].into_iter().find(|name| host.supports_capture_backend(name));

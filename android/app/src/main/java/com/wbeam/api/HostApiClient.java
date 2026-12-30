@@ -94,14 +94,31 @@ public final class HostApiClient {
     }
 
     public static void postClientMetrics(JSONObject metrics) throws IOException, JSONException {
-        execute(authorized("/v1/client-metrics")
+        postClientMetrics(sessionIdentity, metrics);
+    }
+
+    /** Drop delayed reports after a relaunch, including one with a new key at the same port. */
+    public static void postClientMetrics(SessionIdentity source, JSONObject metrics)
+            throws IOException, JSONException {
+        if (source != sessionIdentity) {
+            return;
+        }
+        execute(authorized(source, "/v1/client-metrics")
                 .post(RequestBody.create(JSON_MEDIA_TYPE, metrics.toString()))
                 .build(), 1);
     }
 
     /** Ends the session on the computer and returns its new status. */
     public static JSONObject stop() throws IOException, JSONException {
-        return execute(authorized("/stop")
+        return stop(sessionIdentity);
+    }
+
+    /** Null when another launch has already replaced the session the user wanted to stop. */
+    public static JSONObject stop(SessionIdentity source) throws IOException, JSONException {
+        if (!source.sameAuthorization(sessionIdentity)) {
+            return null;
+        }
+        return execute(authorized(source, "/stop")
                 .post(RequestBody.create(JSON_MEDIA_TYPE, "{}"))
                 .build(), API_RETRY_ATTEMPTS);
     }
@@ -147,7 +164,10 @@ public final class HostApiClient {
 
     /** A request for this session, opened by what is derived from its key. */
     private static Request.Builder authorized(String path) {
-        SessionIdentity session = sessionIdentity;
+        return authorized(sessionIdentity, path);
+    }
+
+    private static Request.Builder authorized(SessionIdentity session, String path) {
         Request.Builder request = request(base + session.appendTo(path));
         String token = session.getApiToken();
         if (!token.isEmpty()) {

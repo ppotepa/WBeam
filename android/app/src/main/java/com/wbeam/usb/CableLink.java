@@ -212,7 +212,7 @@ public final class CableLink {
                 SessionStore.write(app.getCacheDir(), identity);
                 replaced = false;
                 state = State.SESSION;
-                changed(!identity.sameSession(before));
+                changed(!identity.sameAuthorization(before));
             });
         }
 

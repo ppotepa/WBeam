@@ -2,6 +2,7 @@ package com.wbeam.api;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -51,6 +52,32 @@ public class HostApiClientTest {
         String health = daemon.requests.get(3);
         assertTrue(health, health.startsWith("GET /health "));
         assertFalse(health.contains("Authorization"));
+    }
+
+    @Test public void queuedMetricsNeverFollowAChangedSessionOrKey() throws Exception {
+        SessionIdentity source = HostApiClient.getSessionIdentity();
+        JSONObject sample = new JSONObject().put("present_fps", 60);
+        HostApiClient.setSessionIdentity(SessionIdentity.fromLaunch("SECOND", 25002, KEY));
+        HostApiClient.postClientMetrics(source, sample);
+        HostApiClient.setSessionIdentity(SessionIdentity.fromLaunch("TESTPAD1", 5002,
+                "ffeeddccbbaa99887766554433221100"));
+        HostApiClient.postClientMetrics(source, sample);
+        assertTrue(daemon.requests.isEmpty());
+        HostApiClient.postClientMetrics(HostApiClient.getSessionIdentity(), sample);
+        assertEquals(1, daemon.requests.size());
+        assertFalse(daemon.requests.get(0).contains(TOKEN));
+    }
+
+    @Test public void aQueuedStopCannotStopANewLaunchOnTheSamePort() throws Exception {
+        SessionIdentity source = HostApiClient.getSessionIdentity();
+        HostApiClient.setSessionIdentity(SessionIdentity.fromLaunch("TESTPAD1", 5002,
+                "ffeeddccbbaa99887766554433221100"));
+        assertNull(HostApiClient.stop(source));
+        assertTrue(daemon.requests.isEmpty());
+        HostApiClient.setSessionIdentity(SessionIdentity.fromLaunch("TESTPAD1", 5002, KEY));
+        HostApiClient.stop(source);
+        assertEquals(1, daemon.requests.size());
+        assertTrue(daemon.requests.get(0).contains("Authorization: Bearer " + TOKEN));
     }
 
     @Test public void aRefusedKeyIsAComputerThatIsThereAndIdle() throws Exception {

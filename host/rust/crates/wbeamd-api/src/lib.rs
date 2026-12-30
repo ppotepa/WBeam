@@ -309,6 +309,9 @@ pub struct StatusResponse {
 pub struct HostProbeResponse {
     #[serde(flatten)]
     pub base: BaseResponse,
+    /// Validate the Windows host before the panel asks it to change any ADB mappings.
+    #[cfg(windows)]
+    pub windows_profile: &'static str,
     pub ok: bool,
     pub os: String,
     pub session: String,
@@ -318,7 +321,7 @@ pub struct HostProbeResponse {
     pub display: Option<String>,
     pub wayland_display: Option<String>,
     pub supported: bool,
-    /// All streaming backends available on this host (e.g. ["wayland_portal", "evdi"]).
+    /// Available streaming backends, such as `wayland_portal`, `evdi`, or `windows`.
     pub available_backends: Vec<String>,
     /// Whether the EVDI kernel module has allocated device nodes.
     pub evdi_available: bool,
@@ -338,6 +341,19 @@ pub struct Monitor {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Serialize)]
+pub struct VirtualDisplayProbeResponse {
+    #[serde(flatten)]
+    pub base: BaseResponse,
+    pub ok: bool,
+    pub host_backend: String,
+    pub virtual_supported: bool,
+    pub resolver: String,
+    pub missing_deps: Vec<String>,
+    pub install_hint: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,7 +400,7 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, gnome, kde, wlroots, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, gnome, kde, wlroots, evdi, wayland_portal or windows")]
     InvalidCaptureBackend(String),
     #[error("'{0}' is not the name of a screen. Choose one in the device's options and start again.")]
     InvalidMonitor(String),

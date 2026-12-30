@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WayBeam touch test</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    margin: 0; height: 100dvh; overflow: hidden; touch-action: none; user-select: none;
+    background: #101923; color: #eff8ff; font: clamp(12px, 1.6vw, 22px)/1.4 system-ui;
+  }
+  main { position: absolute; inset: 0; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr) }
+  .target {
+    place-self: center; display: grid; place-items: center;
+    width: 10vmin; aspect-ratio: 1; border-radius: 50%; border: 2px solid #6d849e;
+    background: linear-gradient(#6d849e, #6d849e) center / 1px 100% no-repeat,
+                linear-gradient(#6d849e, #6d849e) center / 100% 1px no-repeat;
+  }
+  .target::after { content: ''; width: 1vmin; aspect-ratio: 1; border-radius: 50%; background: white }
+  .hit { border-color: #49e1ae; background-color: #14584b }
+  header, footer { position: absolute; left: 0; right: 0; text-align: center; pointer-events: none }
+  header { top: 2vh }
+  footer { bottom: 2vh; color: #bbd2e7; font-size: .85em }
+  output { display: block; color: #75eacb; font-variant-numeric: tabular-nums }
+  .contact {
+    position: absolute; transform: translate(-50%, -50%); pointer-events: none;
+    border-radius: 50%; background: #ffba78; color: #172331; font-weight: bold;
+    display: grid; place-items: center; min-width: 2em; height: 2em;
+  }
+  #last { position: absolute; bottom: 29%; width: 100%; text-align: center; pointer-events: none }
+  #warning { color: #ffba78 }
+</style>
+<body>
+<main aria-label="Nine touch targets"></main>
+<header>
+  <strong>WayBeam touch test</strong> · <span id="size"></span>
+  <output id="summary"></output>
+</header>
+<div id="last">
+  <output id="reading">Tap each crosshair, pinch and rotate. Lift all fingers and check for zero active contacts.</output>
+  <output id="warning"></output>
+</div>
+<footer>Touch only · Ctrl+0 to reset browser zoom · F for full screen · R to reset between Windows scale settings</footer>
+<script>
+  const board = document.querySelector('main');
+  const summary = document.querySelector('#summary');
+  const reading = document.querySelector('#reading');
+  const warning = document.querySelector('#warning');
+  const active = new Map();
+  const targets = Array.from({length: 9}, () => {
+    const target = document.createElement('span');
+    target.className = 'target';
+    board.append(target);
+    return target;
+  });
+  let peak = 0, lifts = 0, cancels = 0, lost = 0;
+  const pixels = value => Math.round(value * devicePixelRatio);
+  function report() {
+    const hits = targets.filter(t => t.classList.contains('hit')).length;
+    document.querySelector('#size').textContent =
+      `${pixels(innerWidth)} × ${pixels(innerHeight)} px · device pixel ratio ${devicePixelRatio}`;
+    summary.textContent = `${hits}/9 targets · ${active.size} active · ${peak} peak · ${lifts} lifts · ${cancels} cancelled · ${lost} lost`;
+  }
+  function track(event) {
+    if (event.pointerType !== 'touch') return;
+    const {pointerId: id, clientX: x, clientY: y, type} = event;
+    if (type === 'pointerdown') {
+      board.setPointerCapture(id);
+      const marker = document.createElement('span');
+      marker.className = 'contact';
+      marker.textContent = id;
+      active.set(id, marker);
+      board.append(marker);
+      peak = Math.max(peak, active.size);
+      const nearest = targets.map((target, index) => {
+        const box = target.getBoundingClientRect();
+        const dx = x - box.left - box.width / 2;
+        const dy = y - box.top - box.height / 2;
+        return {target, index, dx, dy, distance: Math.hypot(dx, dy), radius: box.width / 2};
+      }).sort((a, b) => a.distance - b.distance)[0];
+      if (nearest.distance <= nearest.radius) nearest.target.classList.add('hit');
+      reading.textContent = `Touch ${id} at (${pixels(x)}, ${pixels(y)}) px · target ${nearest.index + 1} · offset (${pixels(nearest.dx)}, ${pixels(nearest.dy)}) px`;
+    }
+    const marker = active.get(id);
+    if (!marker) return;
+    if (type === 'pointerdown' || type === 'pointermove') {
+      marker.style.left = x + 'px';
+      marker.style.top = y + 'px';
+      if (type === 'pointermove') return;
+    } else {
+      if (type === 'pointerup') lifts++;
+      else if (type === 'pointercancel') cancels++;
+      else {
+        lost++;
+        warning.textContent = 'Pointer capture ended without a lift or cancel. Repeat this test.';
+      }
+      marker.remove();
+      active.delete(id);
+    }
+    report();
+  }
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+    board.addEventListener(type, track);
+  }
+  // Never synthesize a lift on blur, rotation or resize. An unreleased contact must stay visible.
+  window.addEventListener('resize', report);
+  window.addEventListener('keydown', event => {
+    if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.code === 'KeyF') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    }
+    if (event.code === 'KeyR') {
+      for (const marker of active.values()) marker.remove();
+      active.clear();
+      peak = lifts = cancels = lost = 0;
+      targets.forEach(target => target.classList.remove('hit'));
+      reading.textContent = 'Tap each crosshair to measure offset.';
+      warning.textContent = '';
+      report();
+    }
+  });
+  report();
+</script>
+</body>
+</html>

@@ -13,12 +13,15 @@ use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 use wbeamd_api::{ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse};
 use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
+#[cfg(windows)]
+use wbeamd_core::infra::windows_profile::WindowsProfile;
 
 mod server;
 use server::kscreen_layout::{Arrange, Before, Kscreen};
 use server::routes::{build_router, ApiAccess};
-use server::runtime_utils::{core_error_response, shutdown_signal, workspace_root_from_manifest};
+use server::runtime_utils::{core_error_response, default_daemon_root, shutdown_signal};
 use server::session_registry::{SessionQuery, SessionRegistry};
+#[cfg(unix)]
 use server::usb;
 
 #[cfg(all(test, unix))]
@@ -35,22 +38,60 @@ const KDE_DISPLAY_WAIT: Duration = Duration::from_secs(15);
 #[derive(Debug, Parser)]
 #[command(name = "wbeamd-rust", about = "WayBeam host daemon in Rust")]
 struct Args {
-    #[arg(long, default_value_t = 5001)]
+    #[cfg_attr(windows, arg(long, default_value_t = WindowsProfile::current().control_port()))]
+    #[cfg_attr(not(windows), arg(long, default_value_t = 5001))]
     control_port: u16,
-    #[arg(long, default_value_t = 5000)]
+    #[cfg_attr(windows, arg(long, default_value_t = WindowsProfile::current().stream_port()))]
+    #[cfg_attr(not(windows), arg(long, default_value_t = 5000))]
     stream_port: u16,
-    /// `wbeamd.lock` in XDG_RUNTIME_DIR without it.
+    /// Defaults to wbeamd.lock in the user runtime directory.
     #[arg(long)]
-    lock_file: Option<String>,
+    lock_file: Option<PathBuf>,
     #[arg(long)]
-    root: Option<String>,
+    root: Option<PathBuf>,
     #[arg(long)]
-    log_dir: Option<String>,
+    log_dir: Option<PathBuf>,
+}
+
+#[cfg(windows)]
+fn validate_windows_ports(args: &Args, profile: WindowsProfile) -> Result<(), &'static str> {
+    match profile {
+        WindowsProfile::Standard
+            if [args.stream_port, args.control_port].iter().any(|port| (25000..=25999).contains(port)) =>
+        {
+            Err("Ports 25000–25999 are reserved for WayBeam Preview.")
+        }
+        WindowsProfile::Preview
+            if args.stream_port != profile.stream_port()
+                || args.control_port != profile.control_port() =>
+        {
+            Err("Preview requires loopback control on 25001 and base video port 25000.")
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_port_tests {
+    use super::{validate_windows_ports, Args, WindowsProfile};
+    use clap::Parser;
+
+    #[test]
+    fn preview_requires_dedicated_loopback_ports() {
+        let mut args = Args::parse_from(["wbeamd-server", "--control-port", "25001", "--stream-port", "25000"]);
+        assert!(validate_windows_ports(&args, WindowsProfile::Preview).is_ok());
+        assert!(validate_windows_ports(&args, WindowsProfile::Standard).is_err());
+        args.stream_port = 5000;
+        assert!(validate_windows_ports(&args, WindowsProfile::Preview).is_err());
+        assert!(validate_windows_ports(&args, WindowsProfile::Standard).is_err());
+        assert!(Args::try_parse_from(["wbeamd-server", "--control-bind-address", "0.0.0.0"]).is_err());
+    }
 }
 
 // A packaged WayBeam root under /usr/lib/waybeam is deliberately read-only.
 // Resolve mutable daemon logs to the user's XDG state directory. Keep source
 // builds and explicit --log-dir overrides backwards-compatible.
+#[cfg(any(not(windows), test))]
 fn resolve_daemon_log_dir(
     root: &Path,
     packaged: bool,
@@ -94,23 +135,26 @@ mod daemon_log_dir_tests {
     #[test]
     fn installed_runtime_uses_xdg_state_not_read_only_package_root() {
         let root = Path::new("/usr/lib/waybeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
+        let state = home.join(".local/state");
         assert_eq!(
             resolve_daemon_log_dir(
                 root, true, None,
-                Some(Path::new("/home/test/.local/state")),
-                Some(Path::new("/home/test"))
+                Some(&state),
+                Some(&home)
             ).unwrap(),
-            PathBuf::from("/home/test/.local/state/wbeam/logs")
+            state.join("wbeam/logs")
         );
     }
 
     #[test]
     fn installed_runtime_falls_back_to_home_when_xdg_is_missing_or_relative() {
         let root = Path::new("/usr/lib/waybeam");
+        let home = std::env::temp_dir().join("wbeam-test-home");
         for xdg in [None, Some(Path::new("relative/path"))] {
             assert_eq!(
-                resolve_daemon_log_dir(root, true, None, xdg, Some(Path::new("/home/test"))).unwrap(),
-                PathBuf::from("/home/test/.local/state/wbeam/logs")
+                resolve_daemon_log_dir(root, true, None, xdg, Some(&home)).unwrap(),
+                home.join(".local/state/wbeam/logs")
             );
         }
     }
@@ -135,8 +179,8 @@ mod daemon_log_dir_tests {
 }
 
 /// In the user's own directory: any account could hold a fixed name in /tmp.
-fn lock_path(given: Option<String>, runtime_dir: &Path) -> PathBuf {
-    given.map_or_else(|| runtime_dir.join("wbeamd.lock"), PathBuf::from)
+fn lock_path(given: Option<PathBuf>, runtime_dir: &Path) -> PathBuf {
+    given.unwrap_or_else(|| runtime_dir.join("wbeamd.lock"))
 }
 
 #[cfg(test)]
@@ -200,30 +244,48 @@ struct AppState {
     sessions: Arc<SessionRegistry>,
     kscreen: Arc<Kscreen>,
     access: Arc<ApiAccess>,
+    #[cfg(unix)]
     usb: Arc<wbeamd_usb::Usb>,
 }
 
 #[tokio::main]
 async fn main() {
+    #[cfg(windows)]
+    let profile = WindowsProfile::from_env().unwrap_or_else(|message| {
+        eprintln!("[wbeam] {message}");
+        std::process::exit(2);
+    });
     let args = Args::parse();
+    #[cfg(windows)]
+    if let Err(message) = validate_windows_ports(&args, profile) {
+        eprintln!("[wbeam] {message}");
+        std::process::exit(2);
+    }
 
-    let root = args
-        .root
-        .map(PathBuf::from)
-        .unwrap_or_else(|| workspace_root_from_manifest(env!("CARGO_MANIFEST_DIR")));
-    let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-    let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    let log_dir = match resolve_daemon_log_dir(
-        &root,
-        root.join("VERSION.txt").is_file(),
-        args.log_dir.map(PathBuf::from),
-        state_home.as_deref(),
-        user_home.as_deref(),
-    ) {
-        Ok(path) => path,
-        Err(message) => {
-            eprintln!("[wbeam] {message}");
-            std::process::exit(2);
+    let root = args.root.unwrap_or_else(default_daemon_root);
+    #[cfg(windows)]
+    let Some(runtime_dir) = wbeamd_core::windows_runtime_dir() else {
+        eprintln!("[wbeam] WayBeam requires a local user profile for its session keys.");
+        std::process::exit(2);
+    };
+    #[cfg(windows)]
+    let log_dir = args.log_dir.unwrap_or_else(|| runtime_dir.join("logs"));
+    #[cfg(not(windows))]
+    let log_dir = {
+        let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        let user_home = std::env::var_os("HOME").map(PathBuf::from);
+        match resolve_daemon_log_dir(
+            &root,
+            root.join("VERSION.txt").is_file(),
+            args.log_dir,
+            state_home.as_deref(),
+            user_home.as_deref(),
+        ) {
+            Ok(path) => path,
+            Err(message) => {
+                eprintln!("[wbeam] {message}");
+                std::process::exit(2);
+            }
         }
     };
 
@@ -250,6 +312,12 @@ async fn main() {
         .with_ansi(false)
         .init();
 
+    #[cfg(windows)]
+    if let Err(err) = std::fs::create_dir_all(&runtime_dir) {
+        eprintln!("[wbeam] cannot create Windows runtime directory: {err}");
+        std::process::exit(1);
+    }
+    #[cfg(not(windows))]
     let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && dir.is_dir())
@@ -262,6 +330,13 @@ async fn main() {
     };
 
     let lock_path = lock_path(args.lock_file, &runtime_dir);
+    #[cfg(windows)]
+    if let Some(parent) = lock_path.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("failed to create lock directory {}: {err}", parent.display());
+            std::process::exit(1);
+        }
+    }
     let _lock_guard = match DaemonCore::acquire_lock(&lock_path) {
         Ok(lock) => lock,
         Err(err) => {
@@ -304,8 +379,10 @@ async fn main() {
         sessions,
         kscreen: Arc::default(),
         access,
+        #[cfg(unix)]
         usb: usb::new(),
     };
+    #[cfg(unix)]
     usb::watch(app_state.clone());
     let app = build_router(app_state.clone());
 
@@ -321,6 +398,7 @@ async fn main() {
         axum::serve(listener, app.into_make_service()).with_graceful_shutdown(async move {
             shutdown_signal().await;
             shutdown.sessions.stop_all().await;
+            #[cfg(unix)]
             usb::sweep(&shutdown).await;
         });
 
@@ -347,6 +425,20 @@ async fn get_host_probe(
         .await
         .unwrap_or_else(|| state.sessions.default_core());
     Json(core.host_probe().await)
+}
+
+#[cfg(windows)]
+async fn get_virtual_probe(
+    State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
+) -> impl IntoResponse {
+    let serial = query.serial.as_deref();
+    let core = state
+        .sessions
+        .resolve_core_readonly(serial, query.stream_port)
+        .await
+        .unwrap_or_else(|| state.sessions.default_core());
+    Json(core.virtual_probe().await)
 }
 
 async fn get_health(
@@ -510,10 +602,17 @@ async fn start_session(
 ) -> Result<StatusResponse, (Arc<DaemonCore>, CoreError)> {
     let serial = query.serial.as_deref();
     loop {
-        let core = state.sessions.resolve_core(serial, query.stream_port).await;
+        let core = match state.sessions.resolve_core(serial, query.stream_port).await {
+            Ok(core) => core,
+            Err(error) => return Err((state.sessions.default_core(), error)),
+        };
         let backend = match core.planned_capture_backend(&overrides).await {
             Ok(backend) => backend,
-            Err(err) => return Err((core, err)),
+            Err(err) => {
+                #[cfg(windows)]
+                core.discard_failed_preview_start().await;
+                return Err((core, err));
+            }
         };
         let is_wayland_portal = backend == "wayland_portal";
         let is_evdi = backend == "evdi";
@@ -548,6 +647,7 @@ async fn start_session(
         .await;
         match result {
             Ok(resp) => {
+                #[cfg(unix)]
                 usb::started(&state, serial, resp.base.stream_port);
                 if is_kde {
                     let port = resp.base.stream_port;
@@ -571,7 +671,11 @@ async fn start_session(
             }
             // A stop closed this session after the lookup; start a fresh one.
             Err(CoreError::SessionClosed) => state.sessions.forget_core(&core).await,
-            Err(err) => return Err((core, err)),
+            Err(err) => {
+                #[cfg(windows)]
+                core.discard_failed_preview_start().await;
+                return Err((core, err));
+            }
         }
     }
 }
@@ -654,6 +758,17 @@ async fn post_stop(
         let resp = sessionless_status(&state, &query).await;
         return (StatusCode::OK, Json(resp)).into_response();
     };
+    #[cfg(windows)]
+    if let Some(expected) = query.run_id {
+        let current = core.status().await;
+        if expected == 0
+            || current.base.run_id != expected
+            || Some(current.base.stream_port) != query.stream_port
+            || current.base.target_serial.as_deref() != query.serial.as_deref()
+        {
+            return (StatusCode::CONFLICT, Json(current)).into_response();
+        }
+    }
     let sessions = state.sessions.clone();
     let stopping = core.clone();
     let stopped = within_response_budget(async move {
