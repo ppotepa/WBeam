@@ -332,10 +332,25 @@ fn user_runtime_dir() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute() && dir.is_dir())
 }
 
+/// Where WayBeam keeps what has to survive a logout.
+fn user_state_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    };
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+        .map(|dir| dir.join("wbeam"))
+}
+
 /// Create the token file so that only this user can read what the streamer
 /// writes into it: whoever has the token can record the screen unasked. An
 /// empty file counts as no token; `forget` drops a stored one.
 fn prepare_restore_token_file(path: &Path, forget: bool) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     if forget {
         match std::fs::remove_file(path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
@@ -2061,10 +2076,11 @@ impl DaemonCore {
             })
             .collect::<String>();
         let source = if virtual_source { "virtual" } else { "monitor" };
-        user_runtime_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
+        user_state_dir()
+            .or_else(user_runtime_dir)
+            .unwrap_or_else(|| self.root.join("host/rust/config"))
             .join(format!(
-                "wbeam-portal-restore-token-{session_suffix}-{}-{source}",
+                "portal-restore-token-{session_suffix}-{}-{source}",
                 self.stream_port
             ))
     }
@@ -2733,7 +2749,8 @@ impl DaemonCore {
                 }
             })
             .collect::<String>();
-        Some(base.join(format!("{serial}-{}.jsonl", self.stream_port)))
+        let day = telemetry::utc_day(SystemTime::now());
+        Some(base.join(format!("{serial}-{}-{day}.jsonl", self.stream_port)))
     }
 
     fn persist_effective_runtime_snapshot(&self, run_id: u64, snapshot: &EffectiveRuntimeConfig) {
@@ -2748,8 +2765,13 @@ impl DaemonCore {
                 warn!(error = %err, path = %path.display(), "effective runtime: mkdir failed");
                 return;
             }
+            telemetry::remove_week_old(parent, SystemTime::now(), |name| name.ends_with(".jsonl"));
         }
-        let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let Ok(mut file) = options.open(&path) else {
             warn!(path = %path.display(), "effective runtime: open jsonl failed");
             return;
         };

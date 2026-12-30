@@ -698,7 +698,8 @@ async fn a_mirror_start_forgets_the_chosen_screen_and_a_restart_keeps_it() {
         ]
     );
     let file = session.core.restore_token_file(true);
-    assert!(file.starts_with(test_dir().join("XDG_RUNTIME_DIR")));
+    // It outlives a logout.
+    assert!(file.starts_with(test_dir().join("XDG_STATE_HOME")));
     session.core.stop().await.unwrap();
 }
 
@@ -724,6 +725,25 @@ async fn the_streamer_is_the_installed_one_or_else_the_one_just_built() {
     assert_eq!(core.rust_streamer_bin_path().unwrap(), installed);
     std::fs::remove_file(&installed).unwrap();
     assert_eq!(core.rust_streamer_bin_path().unwrap(), built);
+}
+
+#[tokio::test]
+async fn what_a_session_writes_about_itself_is_private_and_gone_after_a_week() {
+    let session = Session::new("week-old", "TESTPAD-week", &streaming_stub());
+    let logs = session.dir.join("logs/effective-runtime");
+    std::fs::create_dir_all(&logs).unwrap();
+    let day = Duration::from_secs(24 * 3600);
+    for (name, age) in [("old.jsonl", 8), ("recent.jsonl", 6)] {
+        let file = std::fs::File::create(logs.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - day * age).unwrap();
+    }
+    session.stream().await;
+    session.core.stop().await.unwrap();
+    assert!(!logs.join("old.jsonl").exists());
+    assert!(logs.join("recent.jsonl").exists());
+    let written = session.core.effective_runtime_log_path().unwrap();
+    let mode = std::fs::metadata(written).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
