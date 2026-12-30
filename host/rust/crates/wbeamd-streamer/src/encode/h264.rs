@@ -57,6 +57,10 @@ pub(super) fn configure(
         set(enc, "multi-thread", threads());
         set(enc, "slice-mode", "n-slices");
         set(enc, "num-slices", threads());
+        // Left unset, openh264 keeps screen content between 26 and 35, and then
+        // sends far more than the limit when much of the picture changes.
+        set(enc, "qp-min", 26u32);
+        set(enc, "qp-max", 51u32);
         set(enc, "gop-size", gop);
         set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
         println!(
@@ -268,8 +272,8 @@ mod tests {
         let limit = 2_000_000 / 8 * 3;
         println!("{} frames, {total} bytes in 3 s, limit {limit}", frames.len());
         assert!(total < limit * 13 / 10, "{total} bytes for a limit of {limit}");
-        // Enough of them to follow what happens.
-        assert!(frames.len() >= 3 * 8, "only {} frames", frames.len());
+        // Coarse ones, so that there are enough to follow what happens.
+        assert!(frames.len() >= 3 * 15, "only {} frames", frames.len());
     }
 
     #[test]
