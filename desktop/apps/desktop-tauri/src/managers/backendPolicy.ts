@@ -33,15 +33,15 @@ export function ownBackend(probe: ProbeCapabilities): SupportedCaptureBackend | 
   return resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("kde", probe);
 }
 
-// What shows a screen that exists. GNOME does it itself; elsewhere the
-// desktop's screen sharing asks the user which one.
+// What shows a screen that exists. GNOME and KDE do it themselves; elsewhere
+// the desktop's screen sharing asks the user which one.
 export function mirrorBackend(probe: ProbeCapabilities): SupportedCaptureBackend | null {
-  return resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("wayland_portal", probe);
+  return ownBackend(probe) ?? resolveSupportedBackend("wayland_portal", probe);
 }
 
 // Mirroring without a question can also start by itself.
 export function mirrorsSilently(probe: ProbeCapabilities): boolean {
-  return mirrorBackend(probe) === "gnome";
+  return ownBackend(probe) !== null;
 }
 
 // Every desktop can share a screen it already has. Some, like GNOME 43, can't

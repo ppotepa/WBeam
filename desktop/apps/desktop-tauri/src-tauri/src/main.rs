@@ -865,7 +865,7 @@ fn resolve_supported_capture_backend(
     match requested.as_str() {
         // GNOME adds a display and mirrors a screen by itself.
         "gnome" | "" | "auto" if available("gnome") => Ok("gnome"),
-        "kde" | "" | "auto" if extends && available("kde") => Ok("kde"),
+        "kde" | "" | "auto" if available("kde") => Ok("kde"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -954,7 +954,7 @@ mod capture_backend_policy_tests {
         for requested in [None, Some("auto"), Some("kde")] {
             assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "kde");
         }
-        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "kde", "KDE mirrors too");
     }
 
     #[test]
@@ -1164,7 +1164,7 @@ fn device_connect_blocking(
     );
     connect_log(&serial, effective_stream_port, "device_connect begin");
     // Both only where the streamer can tell which display the device shows.
-    let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "evdi");
+    let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "kde" | "evdi");
     let wanted = touch::Allowed {
         touch: touch == Some(true) && input_possible(supported_backend, extends, host_probe.touch),
         main_screen,
@@ -1190,7 +1190,7 @@ fn device_connect_blocking(
         &normalized_mode,
         &start_patch,
         Some(supported_backend),
-        monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+        monitor.as_deref().filter(|_| !extends),
     )?;
     if let Some(port) = moved_port(&resp, effective_stream_port) {
         // Another device's stream got the port first. Set the app up for the one in use.
@@ -1206,7 +1206,7 @@ fn device_connect_blocking(
                 &normalized_mode,
                 &start_patch,
                 Some(supported_backend),
-                monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+                monitor.as_deref().filter(|_| !extends),
             )?;
         }
         effective_stream_port = port;

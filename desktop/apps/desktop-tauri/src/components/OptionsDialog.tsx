@@ -39,7 +39,7 @@ export function OptionsDialog(props: {
     return t("options.touchHint");
   };
   const mainScreenHint = () => {
-    if (props.probe.touch === "unsupported" || backend() === "kde") return t("options.mainGnomeOnly");
+    if (props.probe.touch === "unsupported" && backend() !== "kde") return t("options.mainGnomeOnly");
     if (!isOwnDisplay(backend())) return t("options.mainNeedsDriver");
     return t("options.mainHint");
   };

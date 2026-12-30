@@ -177,14 +177,19 @@ test("damaged or outdated saved options fall back field by field", () => {
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
 });
 
-test("KDE's own display takes touches without driver or permission, and never claims the main screen", () => {
+test("KDE's own display takes touches without driver or permission, and can be the main screen", () => {
   const kde = probe("wayland_portal", ["kde", "wayland_portal", "evdi"], { desktop: "kde", touch: "unsupported" });
   const wanted = { ...defaults, mainScreen: true };
   assert.equal(resolveUseBackend("extend", wanted, kde), "kde");
   assert.equal(touchProblem(device(), kde, "kde"), "");
   const config = buildSessionConfig("extend", wanted, device(), "kde");
   assert.equal(config.touch, true);
-  assert.equal(config.mainScreen, undefined);
+  assert.equal(config.mainScreen, true);
+  // It mirrors the chosen screen itself, also with touch.
+  const monitors = [{ connector: "HDMI-1", name: "HDMI-1", width: 1920, height: 1080, primary: false }];
+  assert.equal(resolveUseBackend("mirror", wanted, kde), "kde");
+  const mirror = buildSessionConfig("mirror", { ...wanted, monitor: "HDMI-1" }, device(), "kde", monitors);
+  assert.equal(mirror.monitor, "HDMI-1");
 });
 
 test("GNOME mirrors the chosen screen at once, with touch and without permission or driver", () => {
