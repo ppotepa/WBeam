@@ -107,10 +107,27 @@ current_version() {
 
 # --- Service -----------------------------------------------------------------
 
+# Whether another account listens where a request to the service arrives.
+port_of_another_account() {
+  local hex
+  printf -v hex '%04X' "$CONTROL_PORT"
+  { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true; } | awk -v port="$hex" -v user="$(id -u)" '
+    $4 == "0A" && $8 != user {
+      split($2, local, ":")
+      if (local[2] == port && (local[1] == "0100007F" || local[1] == "00000000" ||
+          local[1] == "00000000000000000000000000000000" || local[1] == "0000000000000000FFFF00000100007F")) found = 1
+    }
+    END { exit !found }'
+}
+
 # The daemon writes a new secret at every start; only this user can read it.
 api() {
   local path="$1" header="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wbeam-api-header"
   shift
+  if port_of_another_account; then
+    echo "[wbeam] Port $CONTROL_PORT belongs to another account on this computer. Set WBEAM_CONTROL_PORT to another one." >&2
+    return 1
+  fi
   local -a auth=()
   if [[ -r "$header" ]]; then auth=(-H "@$header"); fi
   curl --silent --fail --noproxy '*' --connect-timeout 2 --max-time 5 "${auth[@]}" "$@" "$API$path"
@@ -167,7 +184,7 @@ host_logs() {
 }
 
 status() {
-  local health serial port answer file
+  local health serial port answer file fps
   if ! health="$(api /v1/health)"; then
     service_help
     exit 1
@@ -190,8 +207,9 @@ status() {
     [[ "$port" =~ ^[0-9]+$ ]] || continue
     answer="$(api "/v1/metrics?stream_port=$port")" || continue
     [[ "$(json_field state <<< "$answer")" != IDLE ]] || continue
+    fps="$(json_field present_fps <<< "$answer")"
     echo "  port $port: $(json_field state <<< "$answer"), $(json_field size <<< "$answer")," \
-      "$(json_field present_fps <<< "$answer") frames per second, $(json_field bitrate_kbps <<< "$answer") kbit/s"
+      "${fps%%.*} frames per second, $(json_field bitrate_kbps <<< "$answer") kbit/s"
   done
 }
 

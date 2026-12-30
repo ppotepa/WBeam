@@ -55,9 +55,10 @@ if command -v rpmbuild >/dev/null 2>&1; then
   package="$(ls "$tmp"/dist/waybeam-"$base"-rc.1.*.rpm)"
   [[ "$(rpm -qp --qf '%{VERSION}' "$package")" == "$base~rc.1" ]]
   if rpm -qp --requires "$package" | grep -i evdi; then false; fi
-  rpm -qp --requires "$package" | grep -q '^pipewire-gstreamer'
+  # Not grep -q: it stops reading, and pipefail then takes rpm's end for a fault.
+  rpm -qp --requires "$package" | grep '^pipewire-gstreamer' >/dev/null
   # Every directory that only this package makes goes away with it.
-  rpm -qpl "$package" | grep -qx /usr/lib/waybeam/host/scripts
+  rpm -qpl "$package" | grep -x /usr/lib/waybeam/host/scripts >/dev/null
   rm -rf "$tmp/out"; mkdir "$tmp/out"
   (cd "$tmp/out" && rpm2cpio "$package" | cpio -idm 2>/dev/null)
   look

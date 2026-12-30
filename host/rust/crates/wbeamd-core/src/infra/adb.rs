@@ -119,6 +119,16 @@ async fn apply_adb_reverse(serial: &str, port: u16, reason: &str) {
     }
 }
 
+/// What the device calls its model, for the names that the desktop shows.
+pub async fn device_model(target_serial: Option<&str>) -> Option<String> {
+    if target_serial.is_some_and(cable::is_cable) {
+        return None;
+    }
+    let serial = adb_target_serials(target_serial).await.into_iter().next()?;
+    let model = shell_query(&serial, &["getprop", "ro.product.model"]).await?;
+    Some(model.trim().to_string()).filter(|model| !model.is_empty())
+}
+
 /// The device's screen, as large as apps are drawn on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceScreen {
@@ -129,7 +139,8 @@ pub struct DeviceScreen {
 
 pub async fn device_screen(target_serial: Option<&str>) -> Option<DeviceScreen> {
     if let Some(serial) = target_serial.filter(|serial| cable::is_cable(serial)) {
-        return cable::get(serial).map(|device| device.screen);
+        // Empty when its app said no size that a picture can have.
+        return cable::get(serial).map(|device| device.screen).filter(|screen| !screen.size.is_empty());
     }
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
     parse_screen(&shell_query(&serial, &["wm size; wm density"]).await?)

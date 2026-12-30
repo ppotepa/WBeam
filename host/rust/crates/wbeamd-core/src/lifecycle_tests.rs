@@ -53,6 +53,7 @@ fn test_dir() -> &'static PathBuf {
              *'adb-'*'wm size'*)\n\
              [ -e \"$dir/devices/$2\" ] || exit 1\n\
              printf 'Physical size: 1440x900\\nPhysical density: 320\\n';;\n\
+             *getprop*ro.product.model*) echo 'Testpad 11';;\n\
              *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
@@ -710,13 +711,17 @@ impl Session {
         self.core.on_stream_output(run_id, &line).await;
     }
 
+    /// The lines that the streamer got after `attached`, which ties it to the
+    /// service and so has to come first.
     async fn heard(&self, lines: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.lines("heard").len() < lines {
+        while self.lines("heard").len() <= lines {
             assert!(Instant::now() < deadline, "{:?}", self.lines("heard"));
             sleep(Duration::from_millis(5)).await;
         }
-        self.lines("heard")
+        let mut heard = self.lines("heard");
+        assert_eq!(heard.remove(0), "attached");
+        heard
     }
 }
 
@@ -776,7 +781,7 @@ async fn a_chosen_data_rate_never_changes() {
         session.report_queued(5).await;
     }
     sleep(Duration::from_millis(100)).await;
-    assert!(session.lines("heard").is_empty());
+    assert!(session.heard(0).await.is_empty());
     let metrics = session.core.metrics().await;
     assert_eq!(metrics.base.active_config.bitrate_kbps, 9_000);
     assert_eq!(metrics.metrics.adaptive_action, "fixed");
@@ -881,6 +886,8 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     session.wait(2, STATE_STREAMING).await;
     let launches = session.lines("launches");
     assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
+    // The desktop shows the device under its model.
+    assert!(launches[0].contains("--device-name=Testpad 11"), "{}", launches[0]);
     assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
     assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
     // Named for mirroring, GNOME shows the screen itself.

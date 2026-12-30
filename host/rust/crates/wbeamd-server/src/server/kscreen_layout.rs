@@ -469,7 +469,7 @@ impl Kscreen {
 
     /// For as long as our display `name` is there: back to where the user had
     /// it, the main screen if wanted, and remember where the user moves it.
-    /// Never changes another display.
+    /// Never changes how the other displays are placed to each other.
     pub(crate) async fn keep_own_display(
         &self,
         name: &str,
@@ -534,8 +534,8 @@ impl Kscreen {
                 return;
             };
             let mut commands = Vec::new();
-            if let Some((x, y)) = remembered.and_then(|offset| back_to(&outputs, name, offset)) {
-                commands.push(format!("output.{name}.position.{x},{y}"));
+            if let Some(place) = remembered.and_then(|offset| back_to(&outputs, name, offset)) {
+                commands = moves(&outputs, name, place);
             }
             if main_screen && ours.priority != 1 {
                 commands.push(format!("output.{name}.priority.1"));
@@ -582,6 +582,21 @@ fn back_to(outputs: &[KscreenOutput], name: &str, offset: (i32, i32)) -> Option<
         .filter(|o| o.name != name && output_ready_for_layout(o))
         .any(|other| rects_overlap(&ours, other));
     (!covers).then_some(place)
+}
+
+/// The commands that put our display at `place`. KWin refuses a negative
+/// position, so there all screens move together and stay as they are to each other.
+fn moves(outputs: &[KscreenOutput], name: &str, (x, y): (i32, i32)) -> Vec<String> {
+    let shift = (x.saturating_neg().max(0), y.saturating_neg().max(0));
+    outputs
+        .iter()
+        .filter(|o| o.name == name || (shift != (0, 0) && output_ready_for_layout(o)))
+        .map(|o| {
+            let (at_x, at_y) = if o.name == name { (x, y) } else { (o.x, o.y) };
+            let (to_x, to_y) = (at_x.saturating_add(shift.0), at_y.saturating_add(shift.1));
+            format!("output.{}.position.{to_x},{to_y}", o.name)
+        })
+        .collect()
 }
 
 fn read_place(memory: &Path) -> Option<(i32, i32)> {
@@ -753,11 +768,11 @@ fi
         let mut applied = kept(desktop, true, &memory, &[LAPTOP, left]).await;
         assert!((2..=TELL_AT_MOST as usize).contains(&applied.len()), "{applied:?}");
         applied.dedup();
+        // KWin refuses a place left of zero, so the laptop's screen moves over.
         assert_eq!(
             applied,
-            [
-                "output.Virtual-waybeam-7.position.-1920,0 output.Virtual-waybeam-7.priority.1"
-            ]
+            ["output.eDP-1.position.1920,0 output.Virtual-waybeam-7.position.0,0 \
+              output.Virtual-waybeam-7.priority.1"]
         );
         std::fs::remove_file(&memory).unwrap();
     }

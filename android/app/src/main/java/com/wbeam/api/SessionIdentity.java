@@ -2,6 +2,11 @@ package com.wbeam.api;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.security.GeneralSecurityException;
+import java.util.Locale;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Which daemon session this device belongs to: the adb serial and the host
@@ -90,6 +95,28 @@ public final class SessionIdentity {
     /** Empty when the desktop gave none. It never goes into a query, only into headers and signatures. */
     public String getKey() {
         return key;
+    }
+
+    /**
+     * What opens the API for this session, empty without a key: the first half of
+     * hex(HMAC-SHA256(key, "api")). The key itself is never sent anywhere.
+     */
+    String getApiToken() {
+        if (key.isEmpty()) {
+            return "";
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes("US-ASCII"), "HmacSHA256"));
+            byte[] digest = mac.doFinal("api".getBytes("US-ASCII"));
+            StringBuilder token = new StringBuilder(32);
+            for (int i = 0; i < 16; i++) {
+                token.append(String.format(Locale.US, "%02x", digest[i] & 0xFF));
+            }
+            return token.toString();
+        } catch (UnsupportedEncodingException | GeneralSecurityException e) {
+            throw new IllegalStateException("every Android has HMAC-SHA256", e);
+        }
     }
 
     /** False for the values built into the APK. */

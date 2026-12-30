@@ -23,6 +23,7 @@ const NOT_SAVED: &str = "The file could not be saved on the computer. Check that
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct FileQuery {
+    serial: Option<String>,
     stream_port: Option<u16>,
     name: Option<String>,
 }
@@ -55,6 +56,13 @@ pub(crate) async fn post_file(
             "Files are switched off for this device. Switch on \"Clipboard and files\" in the WayBeam panel and start the stream again.",
         );
     }
+    // What a stopped stream has left behind sends nothing any more.
+    if !is_streaming(&state, &query).await {
+        return refusal(
+            StatusCode::CONFLICT,
+            "The picture is not running, so the file was not saved. Start the stream again from the WayBeam panel and send it again.",
+        );
+    }
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -77,6 +85,14 @@ pub(crate) async fn post_file(
             warn!(error = %err, dir = %dir.display(), "cannot save a file from the device");
             refusal(StatusCode::INTERNAL_SERVER_ERROR, NOT_SAVED)
         }
+    }
+}
+
+async fn is_streaming(state: &AppState, query: &FileQuery) -> bool {
+    let port = query.stream_port;
+    match state.sessions.find_session(query.serial.as_deref(), port).await {
+        Some(core) => Some(core.stream_port()) == port && core.is_live().await,
+        None => false,
     }
 }
 

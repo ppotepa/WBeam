@@ -155,6 +155,8 @@ public final class SendActivity extends AppCompatActivity {
                 return getString(R.string.send_no_picture, getString(R.string.app_name));
             case NOT_ALLOWED:
                 return getString(R.string.send_not_allowed, getString(R.string.app_name));
+            case TOO_MANY:
+                return getString(R.string.send_too_many, FileSender.MOST);
             case UNREADABLE:
                 return getString(R.string.send_unreadable, result.detail);
             default:

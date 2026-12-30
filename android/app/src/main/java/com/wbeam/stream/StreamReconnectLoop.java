@@ -134,7 +134,10 @@ final class StreamReconnectLoop {
             config.runtimeState.setReconnectDelayMs(reconnectDelayMs);
             String reason = e.getClass().getSimpleName() + ": " + e.getMessage();
 
-            if (H264TcpPlayer.isExpectedStreamClose(e)) {
+            if (e instanceof UnknownComputerException) {
+                Log.w(config.tag, "another program answers on the stream port");
+                config.statusListener.onStatus(H264TcpPlayer.STATE_UNKNOWN_COMPUTER, "");
+            } else if (H264TcpPlayer.isExpectedStreamClose(e)) {
                 Log.w(config.tag, "stream worker reconnect #" + reconnects
                         + " delay_ms=" + reconnectDelayMs + " reason=" + reason);
                 config.statusListener.onStatus(config.stateConnecting, reason);

@@ -5,6 +5,7 @@ import com.wbeam.api.AuxSink;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
 import java.util.Arrays;
 
 /**
@@ -15,7 +16,7 @@ import java.util.Arrays;
  *
  * <p>Frame: magic "WBTP", version u8, flags u8, seq u32, capture time u64, payload length u32,
  * then the payload. A frame with the AUX flag is no picture: its payload is a kind u8 and data,
- * its seq is 0 and it is not counted.
+ * its seq is 0 and it is not counted. After AUTH the first frame is the computer's proof.
  */
 final class WbtpProtocol {
     static final int HELLO_HEADER_SIZE = 16;
@@ -26,6 +27,7 @@ final class WbtpProtocol {
     private static final int FRAME_MAGIC = 0x57425450; // "WBTP"
     private static final int FRAME_FLAG_KEYFRAME = 0x02;
     private static final int FRAME_FLAG_AUX = 0x08;
+    private static final int AUX_COMPUTER = 0;
     private static final int AUX_CLIPBOARD = 1;
     private static final int AUX_AUDIO = 2;
     /** Far more than a clipboard text or a sound packet; anything larger is passed over. */
@@ -59,6 +61,27 @@ final class WbtpProtocol {
                 geometry ? u16(helloBuf, 16) : 0,
                 geometry ? u16(helloBuf, 18) : 0,
                 geometry ? u16(helloBuf, 20) : 0);
+    }
+
+    /**
+     * Reads the first frame after AUTH, which only a computer with the key can make: an AUX frame
+     * of kind 0 with {@code proof}. Anything else comes from another program on the port.
+     */
+    static void readComputerProof(InputStream input, byte[] proof) throws IOException {
+        byte[] header = new byte[FRAME_HEADER_SIZE];
+        WbtpFrameIo.readFully(input, header, FRAME_HEADER_SIZE);
+        boolean expected = u32(header, 0) == FRAME_MAGIC
+                && (header[5] & FRAME_FLAG_AUX) != 0
+                && u32(header, 18) == proof.length + 1;
+        if (expected) {
+            byte[] payload = new byte[proof.length + 1];
+            WbtpFrameIo.readFully(input, payload, payload.length);
+            expected = payload[0] == AUX_COMPUTER
+                    && MessageDigest.isEqual(proof, Arrays.copyOfRange(payload, 1, payload.length));
+        }
+        if (!expected) {
+            throw new UnknownComputerException();
+        }
     }
 
     /** Reads the next header into {@code hdrBuf}, looking for it when the stream is out of step. */

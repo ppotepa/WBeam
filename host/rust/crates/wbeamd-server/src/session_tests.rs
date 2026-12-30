@@ -735,6 +735,8 @@ async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
     tokio::spawn(async move { axum::serve(listener, router).await });
     let token = "a".repeat(32);
     let key = "0123456789abcdef0123456789abcdef";
+    // hex(HMAC-SHA256(key, "api")), the first half: what the app sends.
+    let device = "a4347c0fdf6d7f40c40232dee0f36ae1";
     std::fs::write(
         stub_dir().join("wbeam-session-7501"),
         format!("display_id=1\nkey={key}\ntouch=0\n"),
@@ -781,7 +783,9 @@ async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
         ("POST", "/v1/stop?serial=dev-key&stream_port=7511", 401),
         ("POST", "/v1/stop?serial=dev-key&stream_port=7501", 200),
     ] {
-        let (code, _) = ask(address, method, target, key).await;
+        // The key itself opens nothing here.
+        assert_eq!(ask(address, method, target, key).await.0, 401, "{method} {target}");
+        let (code, _) = ask(address, method, target, device).await;
         assert_eq!(code, expected, "{method} {target}");
     }
     assert!(registered(&state, "dev-key").await.is_none());
@@ -826,11 +830,16 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
     };
     session_file(7601, 1);
     session_file(7611, 0);
+    for port in [7601, 7611] {
+        let serial = format!("dev-files-{port}");
+        start(&state, session(&serial, port), json!({})).await;
+        wait_for(&state, &serial, "STREAMING").await;
+    }
 
     // The request for `length` bytes, of which `body` are sent before the end.
     let send = |port: u16, key: &'static str, length: u64, body: &'static str| async move {
         let request = format!(
-            "POST /v1/files?serial=dev-files&stream_port={port}&name=..%2Fnote.txt HTTP/1.1\r\n\
+            "POST /v1/files?serial=dev-files-{port}&stream_port={port}&name=..%2Fnote.txt HTTP/1.1\r\n\
              Host: {address}\r\nAuthorization: Bearer {key}\r\n\
              Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
         );
@@ -846,7 +855,8 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
         let _ = stream.read_to_string(&mut response).await;
         response
     };
-    let key: &'static str = "00112233445566778899aabbccddeeff";
+    // What the app sends for this key.
+    let key: &'static str = "dbe1375568caf4e28bce5dc482d57efc";
     let downloads = stub_dir().join("downloads");
 
     let answer = send(7601, key, 5, "hello").await;
@@ -855,7 +865,7 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
     assert_eq!(std::fs::read_to_string(downloads.join("note.txt")).unwrap(), "hello");
 
     assert!(send(7611, key, 5, "hello").await.starts_with("HTTP/1.1 403"));
-    let other = "ffeeddccbbaa99887766554433221100";
+    let other = "4c680a4774def2158465eb1e1b1c5610";
     assert!(send(7601, other, 5, "hello").await.starts_with("HTTP/1.1 401"));
     assert!(send(7601, key, 3_000_000_000, "").await.starts_with("HTTP/1.1 413"));
     // Broken off in the middle.
@@ -871,6 +881,12 @@ async fn a_device_sends_files_only_when_allowed_and_only_whole_ones_arrive() {
         assert!(Instant::now() < deadline, "{:?}", names());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+
+    // The key of a stopped stream brings no file.
+    stop(&state, session("dev-files-7601", 7601)).await;
+    assert!(send(7601, key, 5, "hello").await.starts_with("HTTP/1.1 409"));
+    assert_eq!(names(), ["note.txt"]);
+    stop(&state, session("dev-files-7611", 7611)).await;
 }
 
 #[tokio::test]

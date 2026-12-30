@@ -975,11 +975,13 @@ fn adb_shell_with_secret(serial: &str, command: &str, secret: &str) -> Result<St
 const WAKE_SCREEN: &str = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
 
 // adb passes the text to a shell on the device, so the serial must be quoted.
+// The app reads a session only from a start by this name, which other apps lack
+// the permission for.
 fn launch_command(serial: &str, stream_port: u16, wake: bool) -> String {
     let quoted = serial.replace('\'', r"'\''");
     let wake = if wake { format!("{WAKE_SCREEN} ") } else { String::new() };
     format!(
-        "{wake}am start -n com.wbeam/.MainActivity --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
+        "{wake}am start -n com.wbeam/.PanelLaunch --es wbeam_serial '{quoted}' --ei wbeam_stream_port {stream_port}"
     )
 }
 
@@ -1555,7 +1557,7 @@ mod tests {
         let wake = "(trap '' HUP; input keyevent 224; wm dismiss-keyguard) </dev/null >/dev/null 2>&1 &";
         assert_eq!(
             launch_command(WIFI_SERIAL, 5002, true),
-            format!("{wake} am start -n com.wbeam/.MainActivity --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
+            format!("{wake} am start -n com.wbeam/.PanelLaunch --es wbeam_serial '{WIFI_SERIAL}' --ei wbeam_stream_port 5002")
         );
         assert!(launch_command("a';reboot", 1, true).contains(r"'a'\'';reboot'"));
         // A stop leaves a dark or locked device as it is.

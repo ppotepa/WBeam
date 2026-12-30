@@ -102,7 +102,7 @@ impl Control {
         Arc::clone(&self.link)
     }
 
-    /// Follow the lines until the input ends, which stops nothing else.
+    /// Follow the lines until the input ends.
     fn obey(&self, input: impl BufRead) {
         for line in input.lines() {
             let Ok(line) = line else {
@@ -114,10 +114,32 @@ impl Control {
         }
     }
 
-    pub(crate) fn listen_stdin(self: &Arc<Self>) {
+    pub(crate) fn listen(self: &Arc<Self>, lines: mpsc::Receiver<String>) {
         let control = Arc::clone(self);
-        thread::spawn(move || control.obey(std::io::stdin().lock()));
+        thread::spawn(move || lines.iter().for_each(|line| control.obey(line.as_bytes())));
     }
+}
+
+/// Reads what the service says, from the start on: it may die while the user
+/// still picks a screen. `gone` is called when the input ends after the
+/// service's `attached`; by hand the input may end at any time.
+pub(crate) fn read_service(
+    input: impl BufRead + Send + 'static,
+    gone: impl FnOnce() + Send + 'static,
+) -> mpsc::Receiver<String> {
+    let (lines, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut attached = false;
+        for line in input.lines().map_while(Result::ok) {
+            attached |= line == "attached";
+            // Nothing listens yet while the capture is being prepared.
+            let _ = lines.send(line);
+        }
+        if attached {
+            gone();
+        }
+    });
+    receiver
 }
 
 #[cfg(test)]
@@ -132,6 +154,19 @@ mod tests {
         assert_eq!(bitrate_of("bitrate 5"), Some(MIN_KBPS));
         for line in ["", "bitrate", "bitrate fast", "size 1x1", "bitrate12000"] {
             assert_eq!(bitrate_of(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_input_counts_only_after_the_service_attached() {
+        for (input, ends) in [("attached\nbitrate 5000\n", true), ("bitrate 5000\n", false), ("", false)] {
+            let (gone, was) = mpsc::channel();
+            let lines: Vec<String> = read_service(input.as_bytes(), move || gone.send(()).unwrap())
+                .iter()
+                .collect();
+            assert_eq!(lines.len(), input.lines().count());
+            // Without a call the sender is dropped unused.
+            assert_eq!(was.recv().is_ok(), ends, "{input:?}");
         }
     }
 

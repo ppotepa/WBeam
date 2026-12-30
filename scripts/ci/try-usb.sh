@@ -83,8 +83,9 @@ until_true grep -q "goes to the computer's $control" "$work/device.log"
 [[ "$(cat /run/usb-device-key)" == "$key" ]]
 echo "[usb] streaming"
 
-# The device asks with the key of its session, through the cable.
-curl -fsS --noproxy '*' -H "Authorization: Bearer $key" \
+# The device asks with what is derived from the key of its session, through the cable.
+token="$(python3 -I -c 'import hmac, sys; print(hmac.new(sys.argv[1].encode(), b"api", "sha256").hexdigest()[:32])' "$key")"
+curl -fsS --noproxy '*' -H "Authorization: Bearer $token" \
   "http://127.0.0.1:$((control + 1000))/v1/status?serial=usb:TESTPAD1&stream_port=$stream" | grep -q STREAMING
 python3 -I "$here/usb_pictures.py" measure "$stream" "$((stream + 1000))"
 

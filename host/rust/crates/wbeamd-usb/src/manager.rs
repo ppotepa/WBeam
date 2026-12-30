@@ -1,7 +1,7 @@
 //! The devices on the cable and what is going on with each: what the panel
 //! shows, the tunnel to an accessory, and the session it is to run.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -165,16 +165,23 @@ struct Devices {
 }
 
 impl Devices {
-    fn look(&mut self, found: Vec<Plugged>, now: Instant) -> Vec<Todo> {
+    fn look(&mut self, mut found: Vec<Plugged>, now: Instant) -> Vec<Todo> {
         let mut todo = Vec::new();
+        // Cheap devices may report one serial: the plain name stays with the
+        // port that has it, and each further one is named by its port too.
+        let by_serial = |it: &Plugged| format!("usb:{}", it.serial.as_deref().unwrap_or(&it.port));
+        found.sort_by_key(|it| self.all.get(&by_serial(it)).is_none_or(|known| known.port != it.port));
+        let mut taken = HashSet::new();
         for device in self.all.values_mut() {
             device.missing = true;
         }
         for plugged in found {
-            let by_serial = format!("usb:{}", plugged.serial.as_deref().unwrap_or(&plugged.port));
+            let plain = by_serial(&plugged);
+            let with_port = format!("{plain}:{}", plugged.port);
+            let own = if self.all.contains_key(&with_port) || !taken.insert(plain.clone()) { with_port } else { plain };
             // An accessory may give another serial than the device did: then
             // the port tells that it is the one that was asked to switch.
-            let id = (!self.all.contains_key(&by_serial))
+            let id = (!self.all.contains_key(&own))
                 .then(|| {
                     self.all
                         .iter()
@@ -182,7 +189,7 @@ impl Devices {
                         .map(|(id, _)| id.clone())
                 })
                 .flatten()
-                .unwrap_or(by_serial);
+                .unwrap_or(own);
             let device = self.all.entry(id.clone()).or_insert_with(|| Device {
                 port: plugged.port.clone(),
                 name: plugged.name.clone(),
@@ -480,6 +487,25 @@ mod tests {
             permitted: true,
             info: None,
         }
+    }
+
+    #[test]
+    fn two_devices_with_one_serial_are_two_devices() {
+        let (mut devices, now) = (Devices::default(), Instant::now());
+        let at = |port: &str| Plugged { port: port.to_string(), ..plugged(Kind::Accessory, "TESTPAD1") };
+        devices.look(vec![at("1-2")], now);
+        // The second one, listed first, does not take the name of the first.
+        let todo = devices.look(vec![at("1-1"), at("1-2")], now);
+        assert_eq!(todo.len(), 2, "{todo:?}");
+        let ids = || vec!["usb:TESTPAD1".to_string(), "usb:TESTPAD1:1-1".to_string()];
+        assert_eq!(states(&devices, now).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids());
+        // Neither is lost by the next look, whatever the order.
+        for found in [vec![at("1-1"), at("1-2")], vec![at("1-2"), at("1-1")]] {
+            assert!(!devices.look(found, now).iter().any(|it| matches!(it, Todo::Lost(_))));
+            assert_eq!(states(&devices, now).len(), 2);
+        }
+        devices.look(vec![at("1-1")], now);
+        assert_eq!(states(&devices, now)[0].0, "usb:TESTPAD1:1-1");
     }
 
     fn states(devices: &Devices, now: Instant) -> Vec<(String, State)> {

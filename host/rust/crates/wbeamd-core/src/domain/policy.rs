@@ -96,7 +96,10 @@ pub fn congestion(
             && through < rate_kbps / 10 * 9
     });
     let link = waiting_ms > WAITING_MS || drops > 0 || out_of_sight.is_some();
-    if !link && severity < 1.0 {
+    // Far less flows than the rate allows, for example because the desktop
+    // draws slowly: a lower rate cannot change that.
+    let idle = through > 0 && through < rate_kbps / 2;
+    if !link && (severity < 1.0 || idle) {
         return None;
     }
     let problem = if link {
@@ -374,7 +377,7 @@ mod tests {
             at_19_mbit(&trickle, 0, 0, Some(1_150.0), 0),
             Some(Problem::Link { through_kbps: 4_000, waiting_kbit: 4_000 })
         );
-        let unread = ClientMetricsRequest { transport_queue_depth: 2, ..trickle.clone() };
+        let unread = ClientMetricsRequest { transport_queue_depth: 2, recv_bps: 1_500_000, ..smooth() };
         assert!(matches!(at_19_mbit(&unread, 0, 0, Some(1_150.0), 0), Some(Problem::Other { .. })));
         // Late or skipped with nothing waiting: the encoder or the device.
         let queued = ClientMetricsRequest { transport_queue_depth: 2, ..smooth() };
@@ -388,6 +391,17 @@ mod tests {
             let problem = at_19_mbit(&report, late, 0, latency, 0);
             assert!(matches!(problem, Some(Problem::Other { .. })), "{report:?}");
         }
+    }
+
+    #[test]
+    fn a_computer_that_draws_slowly_keeps_its_rate() {
+        let late = |recv_bps| {
+            let report = ClientMetricsRequest { recv_bps, ..smooth() };
+            congestion(&report, 0, 0, Some(170.0), 0, 30_000)
+        };
+        // 8 of 30 Mbit flow: less could not arrive any sooner.
+        assert_eq!(late(1_000_000).map(|(problem, _)| problem), None);
+        assert!(matches!(late(3_000_000), Some((Problem::Other { .. }, _))));
     }
 
     #[test]
