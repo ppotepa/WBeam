@@ -1280,6 +1280,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(sender_queue_capacity(StreamMode::Ultra));
         let stats = QueueStats::new();
         let queued = stats.clone();
+        let running = Arc::new(AtomicBool::new(false));
         // Sixty pictures a second, one in sixty a keyframe of a megabyte: 60 Mbit/s.
         let producer = thread::spawn(move || {
             // After the client session has started.
@@ -1288,7 +1289,7 @@ mod tests {
                 thread::sleep((began + Duration::from_secs(1) * number / 60).saturating_duration_since(Instant::now()));
                 let key = number % 60 == 0;
                 let size = if key { 1_000_000 } else { 110_000 };
-                enqueue_drop_frame(&tx, frame(key, 1, size), &queued);
+                enqueue_frame(&tx, frame(key, 1, size), &running, &queued);
             }
         });
         run_client_session(
