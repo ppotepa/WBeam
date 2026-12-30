@@ -18,6 +18,8 @@ pub enum CaptureBackend {
     Evdi,
     /// A new display from GNOME itself.
     Gnome,
+    /// A new display from KDE itself.
+    Kde,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -168,6 +170,7 @@ fn resolve_release_capture_backend(
         CaptureBackend::Evdi => Ok(CaptureBackend::Evdi),
         CaptureBackend::WaylandPortal => Ok(CaptureBackend::WaylandPortal),
         CaptureBackend::Gnome => Ok(CaptureBackend::Gnome),
+        CaptureBackend::Kde => Ok(CaptureBackend::Kde),
         CaptureBackend::Auto => {
             if session.is_some_and(|kind| kind.eq_ignore_ascii_case("x11")) {
                 anyhow::bail!(
@@ -254,9 +257,9 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         .split_once('x')
         .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
         .context("--size must be WIDTHxHEIGHT")?;
-    // The encoders need even numbers, and GNOME makes a display of exactly this.
+    // The encoders need even numbers, and the desktop makes a display of exactly this.
     let (w, h) = match args.capture_backend {
-        CaptureBackend::Gnome => (w & !1, h & !1),
+        CaptureBackend::Gnome | CaptureBackend::Kde => (w & !1, h & !1),
         _ => (w, h),
     };
 
