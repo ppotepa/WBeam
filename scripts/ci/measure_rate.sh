@@ -6,7 +6,9 @@ seconds="${WBEAM_TEST_SECONDS:-70}"
 # A replaced netem keeps its rate unless another one is named.
 netem() { tc qdisc replace dev lo parent 1:4 handle 40: netem delay 5ms limit 100 rate "${1:-10gbit}"; }
 netem
-python3 "$here/picture_client.py" 5000 $key "$seconds" --series $log/series.jsonl \
+stream="${WBEAM_TEST_RELAY:-5000}"
+if [[ "$stream" != 5000 ]]; then python3 "$here/buffering_relay.py" "$stream" 5000 & fi
+python3 "$here/picture_client.py" "$stream" $key "$seconds" --series $log/series.jsonl \
   --report "http://127.0.0.1:5001/v1/client-metrics?$session" \
   ${WBEAM_TEST_DEVICE_FPS:+--device-fps $WBEAM_TEST_DEVICE_FPS} > $log/client.json 2> $log/client.log &
 client=$!

@@ -31,6 +31,9 @@ const LATE_MS: f64 = 150.0;
 const WAITING_MS: u64 = 200;
 /// This much waiting does not get better without acting at once.
 const URGENT_MS: u64 = 600;
+/// An encoder or a device that is too slow holds a few pictures back, not this
+/// long: then they queue somewhere on the way.
+const QUEUED_MS: f64 = 500.0;
 /// A lower rate is chosen so that what waits is gone after this many seconds.
 const DRAIN_SECONDS: u32 = 3;
 
@@ -69,7 +72,6 @@ pub fn congestion(
     rate_kbps: u32,
 ) -> Option<(Problem, String)> {
     let waiting_ms = waiting * 8 / u64::from(rate_kbps.max(1));
-    let link = waiting_ms > WAITING_MS || drops > 0;
     // A still screen is not a slow connection, but what waits to be sent is.
     if client.recv_fps < MOVING_FPS && waiting_ms <= WAITING_MS {
         return None;
@@ -83,14 +85,24 @@ pub fn congestion(
     ]
     .into_iter()
     .fold(0.0, f64::max);
+    let through = u32::try_from(client.recv_bps / 125).unwrap_or(u32::MAX);
+    // Behind the socket adb has buffers of its own that nobody sees into. There
+    // only the delay shows what waits: the device keeps up with what comes, and
+    // less comes than is sent.
+    let out_of_sight = latency_p95_ms.filter(|ms| {
+        *ms > QUEUED_MS
+            && client.transport_queue_depth < 2
+            && skipped < 0.2
+            && through < rate_kbps / 10 * 9
+    });
+    let link = waiting_ms > WAITING_MS || drops > 0 || out_of_sight.is_some();
     if !link && severity < 1.0 {
         return None;
     }
     let problem = if link {
-        Problem::Link {
-            through_kbps: u32::try_from(client.recv_bps / 125).unwrap_or(u32::MAX),
-            waiting_kbit: u32::try_from(waiting / 125).unwrap_or(u32::MAX),
-        }
+        let in_socket = u32::try_from(waiting / 125).unwrap_or(u32::MAX);
+        let beyond = out_of_sight.map_or(0, |ms| ((ms - LATE_MS) * f64::from(through) / 1_000.0) as u32);
+        Problem::Link { through_kbps: through, waiting_kbit: in_socket.max(beyond) }
     } else {
         Problem::Other { severity }
     };
@@ -356,6 +368,14 @@ mod tests {
             Some(Problem::Link { through_kbps: 10_000, waiting_kbit: 8_000 })
         );
         assert!(matches!(at_19_mbit(&receiving, 0, 1, None, 0), Some(Problem::Link { .. })));
+        // Held by adb: the socket is empty and only the delay tells.
+        let trickle = ClientMetricsRequest { recv_bps: 500_000, ..smooth() };
+        assert_eq!(
+            at_19_mbit(&trickle, 0, 0, Some(1_150.0), 0),
+            Some(Problem::Link { through_kbps: 4_000, waiting_kbit: 4_000 })
+        );
+        let unread = ClientMetricsRequest { transport_queue_depth: 2, ..trickle.clone() };
+        assert!(matches!(at_19_mbit(&unread, 0, 0, Some(1_150.0), 0), Some(Problem::Other { .. })));
         // Late or skipped with nothing waiting: the encoder or the device.
         let queued = ClientMetricsRequest { transport_queue_depth: 2, ..smooth() };
         let behind = ClientMetricsRequest { present_fps: 40.0, ..smooth() };
