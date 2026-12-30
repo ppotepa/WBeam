@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  # The name too: a release calls these checks, and must not cancel those of a push.
+  group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -11,7 +11,12 @@ key="$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { pri
 [[ -n "$key" ]] || { echo "[repository] there is no secret key" >&2; exit 1; }
 mkdir -p "$output"
 output="$(realpath "$output")"
-sign() { gpg --batch --yes --pinentry-mode loopback --passphrase "${WBEAM_REPOSITORY_PASSPHRASE:-}" --local-user "$key" "$@"; }
+# In a file, so that rpm's command line cannot cut a password with spaces apart.
+passphrase="$(mktemp)"
+trap 'rm -f "$passphrase"' EXIT
+printf '%s\n' "${WBEAM_REPOSITORY_PASSPHRASE:-}" > "$passphrase"
+unlock=(--batch --pinentry-mode loopback --passphrase-file "$passphrase")
+sign() { gpg --yes "${unlock[@]}" --local-user "$key" "$@"; }
 
 add_deb() {
   local suite="$1" from="$2"
@@ -42,8 +47,9 @@ add_rpm() {
   local suite="$1" from="$2" place="$output/rpm/$1"
   mkdir -p "$place"
   cp "$from"/*.rpm "$place/"
-  rpmsign --define "_gpg_name $key" --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase ${WBEAM_REPOSITORY_PASSPHRASE:-''}" \
-    --addsign "$place"/*.rpm > /dev/null
+  # Debian's rpm looks for gpg2, which not every system has.
+  rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $key" \
+    --define "_gpg_sign_cmd_extra_args ${unlock[*]}" --addsign "$place"/*.rpm > /dev/null
   createrepo_c -q "$place"
   sign --armor --detach-sign "$place/repodata/repomd.xml"
   cat > "$output/waybeam-$suite.repo" <<REPO

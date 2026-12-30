@@ -30,6 +30,25 @@ if WBEAM_TEST_CURL_FAILURE=1 "$runtime/wbeam" host probe 2> "$tmp/probe.err"; th
 grep -Fq './waybeam host start' "$tmp/probe.err"
 status=0; "$runtime/wbeam" host probe --unknown 2>/dev/null || status=$?
 [[ "$status" -eq 2 ]]
+# A package has no ./waybeam; the panel starts its service.
+echo 'WBEAM_VERSION=0.1.3' > "$runtime/VERSION.txt"
+if WBEAM_TEST_CURL_FAILURE=1 "$runtime/wbeam" status 2> "$tmp/status.err"; then false; fi
+grep -Fq 'press Turn on' "$tmp/status.err"
+rm "$runtime/VERSION.txt"
+
+# Uninstall takes the panel's data too; its preview takes nothing and says so.
+printf '#!/bin/sh\n' > "$tmp/bin/systemctl"
+cp "$tmp/bin/systemctl" "$tmp/bin/sudo"
+chmod +x "$tmp/bin/systemctl" "$tmp/bin/sudo"
+kept=("$XDG_DATA_HOME/com.wbeam.desktop" "$tmp/cache/com.wbeam.desktop" "$XDG_STATE_HOME/wbeam")
+mkdir -p "$tmp/home" "${kept[@]}"
+HOME="$tmp/home" XDG_CACHE_HOME="$tmp/cache" "$runtime/wbeam" uninstall --dry-run > "$tmp/uninstall.log"
+grep -Fq 'Nothing was changed' "$tmp/uninstall.log"
+if grep -Fq 'are gone' "$tmp/uninstall.log"; then false; fi
+for directory in "${kept[@]}"; do [[ -d "$directory" ]]; done
+HOME="$tmp/home" XDG_CACHE_HOME="$tmp/cache" "$runtime/wbeam" uninstall > /dev/null
+for directory in "${kept[@]}"; do [[ ! -e "$directory" ]]; done
+rm "$tmp/bin/systemctl" "$tmp/bin/sudo"
 
 # A port that another account listens on gets no request, and so no secret. The
 # listener is real; a stand-in for `id` makes this user another one.
