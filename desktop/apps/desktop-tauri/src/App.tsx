@@ -17,7 +17,7 @@ import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
 import {
   driverWanted, mirrorBackend, mirrorsSilently, resolveExtendBackend,
 } from "./managers/backendPolicy";
-import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
+import { describeDevice, isSessionActive, otherWay, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
 import { createFileTransfers } from "./managers/fileTransfer";
 import { HostApiManager } from "./managers/hostApiManager";
@@ -422,6 +422,10 @@ export default function App() {
                   <Show when={findDevice(serial)}>
                     {(device) => {
                       const extendBackend = () => resolveUseBackend("extend", optionsOf(serial), session.hostProbe());
+                      const alsoBy = () => {
+                        const other = otherWay(device(), session.devices());
+                        return other && (other.usbState ? "cable" : "wifi");
+                      };
                       return (
                         <DeviceCard
                           device={device()}
@@ -432,6 +436,7 @@ export default function App() {
                           mirrorAsks={!mirrorsSilently(session.hostProbe())}
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
+                          alsoBy={alsoBy()}
                           onReplace={replaceStart(serial)}
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}

@@ -5,7 +5,7 @@ import type { HostApiManager } from "./hostApiManager";
 import type { createSessionManager, DeviceActionResult } from "./sessionManager";
 import { decideAutoConnectBackend } from "./autoconnectPolicy";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
-import { connectBlockReason } from "./deviceView";
+import { connectBlockReason, isSessionActive, otherWay } from "./deviceView";
 import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
 
 type Session = ReturnType<typeof createSessionManager>;
@@ -56,8 +56,14 @@ export function createSessionLauncher(api: Api, session: Session) {
     return { ok: false, serial, action: "connect", state: "failed", error };
   }
 
+  // The same device already has a picture the other way.
+  function shownElsewhere(device: DeviceBasic): boolean {
+    const other = otherWay(device, session.devices());
+    return other !== undefined && isSessionActive(other.streamState);
+  }
+
   function canStartByItself(device: DeviceBasic, use: SessionUse, options: SessionOptions): boolean {
-    return blockReason(device, resolveUseBackend(use, options, session.hostProbe()), true) === "";
+    return !shownElsewhere(device) && blockReason(device, resolveUseBackend(use, options, session.hostProbe()), true) === "";
   }
 
   function offer(serial: string, use?: SessionUse): void {
@@ -98,7 +104,12 @@ export function createSessionLauncher(api: Api, session: Session) {
   function eligible(): DeviceBasic[] {
     const probe = session.hostProbe();
     const backend = resolveSupportedBackend("evdi", probe) ?? resolveExtendBackend("auto", probe);
-    return session.devices().filter((device) => blockReason(device, backend) === "");
+    const free = session.devices().filter((device) => blockReason(device, backend) === "" && !shownElsewhere(device));
+    // One picture for each device, and over the cable if both ways are free.
+    return free.filter((device) => {
+      const other = otherWay(device, free);
+      return !other || Boolean(device.usbState);
+    });
   }
 
   // Each device starts with the size, format and quality chosen for it, as Start does.

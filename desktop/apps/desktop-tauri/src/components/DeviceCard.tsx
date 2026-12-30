@@ -31,6 +31,8 @@ export function DeviceCard(props: {
   // Whether the desktop asks which screen to mirror.
   readonly mirrorAsks: boolean;
   readonly startHint: string;
+  // The same device has a second card: the way of that one.
+  readonly alsoBy?: "cable" | "wifi";
   readonly customOptions: boolean;
   // Set when the app on the device is somebody else's: one click replaces it.
   readonly onReplace?: () => void;
@@ -95,6 +97,10 @@ export function DeviceCard(props: {
           <Show when={props.customOptions}><span class="changed-mark" title={t("card.changed")} /></Show>
         </button>
       </div>
+
+      <Show when={props.alsoBy}>
+        <p class="hint">{t(props.alsoBy === "cable" ? "card.alsoCable" : "card.alsoWifi")}</p>
+      </Show>
 
       <div class={`device-state tone-${props.view.tone}`}>
         <StateIcon tone={props.view.tone} />

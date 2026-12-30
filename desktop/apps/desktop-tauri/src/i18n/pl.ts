@@ -65,6 +65,8 @@ export const pl: Catalogue = {
 
   "card.charging": "Ładuje się",
   "card.cableFact": "USB, bez debugowania",
+  "card.alsoCable": "To urządzenie jest też podłączone kablem i ma osobną pozycję na liście. Przez kabel reaguje szybciej. Używaj jednej z dwóch naraz.",
+  "card.alsoWifi": "To urządzenie jest też połączone przez Wi-Fi i ma osobną pozycję na liście. Stamtąd wyślesz pliki. Używaj jednej z dwóch naraz.",
   "card.connect": "Połącz",
   "card.connectNamed": "Połącz: {name}",
   "card.battery": "Bateria",

@@ -60,6 +60,8 @@ export const en = {
 
   "card.charging": "Charging",
   "card.cableFact": "USB, without debugging",
+  "card.alsoCable": "This device is also plugged in by cable, listed separately. The cable reacts faster. Use one of the two at a time.",
+  "card.alsoWifi": "This device is also connected over Wi-Fi, listed separately. Send files from there. Use one of the two at a time.",
   "card.connect": "Connect",
   "card.connectNamed": "Connect {name}",
   "card.battery": "Battery",
