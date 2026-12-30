@@ -68,6 +68,8 @@ struct Cast {
     ended: Arc<AtomicBool>,
     placement: SharedPlacement,
     mirror: bool,
+    /// The display, once GNOME shows it.
+    shown: Option<mpsc::Receiver<gnome::Monitor>>,
 }
 
 /// Follows the display of GNOME's session. A new one stays where the user put
@@ -93,14 +95,19 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
         }
         GnomeView::Mirror(monitor) => (gnome::Target::Known(monitor.clone()), None, None),
     };
+    let (display, shown) = mpsc::channel();
     let remote = cast.remote.clone();
-    let found: Option<Box<dyn FnOnce(gnome::Placement) + Send>> = if touch {
-        Some(Box::new(move |placement| input::warm_up(&remote, placement, mirror)))
+    let found: Option<Box<dyn FnOnce(gnome::Placement, &gnome::Monitor) + Send>> = if touch {
+        Some(Box::new(move |placement, monitor| {
+            input::warm_up(&remote, placement, mirror);
+            let _ = display.send(monitor.clone());
+        }))
     } else {
         None
     };
     let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
-    Some(Cast { remote: cast.remote.clone(), ended: Arc::clone(&cast.ended), placement, mirror })
+    let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
+    Some(Cast { remote, ended, placement, mirror, shown: Some(shown) })
 }
 
 /// Called when the user moves the top bar back.
@@ -114,7 +121,7 @@ fn forget_main_screen(port: u16, session: input::session::Session) -> Box<dyn Fn
 
 /// A missing permission or an unknown desktop must not cost the picture.
 async fn start_touch(
-    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture, cast: Option<&Cast>,
+    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture, cast: Option<&mut Cast>,
     viewed: &Viewed,
 ) -> Option<TouchInput> {
     let session = input::session::read(address.port())?;
@@ -129,7 +136,11 @@ async fn start_touch(
         let placement = Arc::clone(&cast.placement);
         let viewed = Arc::clone(viewed);
         let port = address.port();
-        return Some(TouchInput::through_gnome(port, size, picture, &cast.remote, placement, viewed));
+        let (remote, display_id, shown) = (&cast.remote, cfg.display_id, cast.shown.take()?);
+        let input = TouchInput::through_gnome(
+            port, size, picture, remote, placement, viewed, display_id, shown,
+        );
+        return Some(input);
     }
     let extends = cfg.capture_backend == CaptureBackend::Evdi;
     let main_screen = session.main_screen && extends;
@@ -220,7 +231,7 @@ async fn run() -> Result<()> {
     let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
     let mut capture = prepare_capture(&cfg, args.monitor.as_deref()).await?;
     capture.announce_startup();
-    let cast = follow_cast(listen_address.port(), &cfg, &mut capture);
+    let mut cast = follow_cast(listen_address.port(), &cfg, &mut capture);
     let flows = Arc::new(AtomicBool::new(false));
     if cast.is_some() {
         expect_a_picture(Arc::clone(&flows));
@@ -234,7 +245,7 @@ async fn run() -> Result<()> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
     let viewed = Viewed::default();
-    let touch = start_touch(listen_address, &cfg, &capture, cast.as_ref(), &viewed).await;
+    let touch = start_touch(listen_address, &cfg, &capture, cast.as_mut(), &viewed).await;
     // Without the right to control there is still a reader for the app's size.
     let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
     let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
