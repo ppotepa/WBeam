@@ -519,7 +519,7 @@ impl HostFacts {
             gnome_display: session == SessionKind::Wayland && gnome_display_available(),
             kde_display: session == SessionKind::Wayland
                 && desktop == DesktopFlavor::Kde
-                && kde_display_available(),
+                && kde_display_available(&env),
             // The socket of an earlier Sway can linger in the environment.
             sway_display: session == SessionKind::Wayland
                 && desktop == DesktopFlavor::Sway
@@ -537,16 +537,16 @@ fn gnome_display_available() -> bool {
 
 /// Whether KWin offers its screencast and input to the streamer, which only it
 /// can see: KWin decides by the program that asks.
-fn kde_display_available() -> bool {
+fn kde_display_available(env: &SessionEnv) -> bool {
     // The streamer is built and installed next to this program.
     let Ok(streamer) = env::current_exe().map(|path| path.with_file_name("wbeamd-streamer")) else {
         return false;
     };
     // A compositor that hangs must not hang the probe.
-    Command::new("timeout")
-        .arg("3")
-        .arg(streamer)
-        .arg("--probe-kde")
+    let mut probe = Command::new("timeout");
+    probe.arg("3").arg(streamer).arg("--probe-kde");
+    env.hand_to(&mut probe);
+    probe
         .output()
         .is_ok_and(|output| says_kde(&output.stdout))
 }
