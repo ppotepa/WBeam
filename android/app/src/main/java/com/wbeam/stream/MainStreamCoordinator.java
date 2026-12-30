@@ -96,7 +96,7 @@ public final class MainStreamCoordinator {
             player.stop();
             player = null;
         }
-        listener.onPlayerStatus("idle", "stopped");
+        listener.onPlayerStatus("idle", "");
     }
 
     private final class PlayerReports implements StatusListener {

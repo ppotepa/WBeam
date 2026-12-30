@@ -29,7 +29,6 @@ final class FramedVideoDecodeLoop {
 
     private static final int RESYNC_SCAN_LIMIT = 64 * 1024;
     private static final int PAYLOAD_HARD_CAP = 32 * 1024 * 1024;
-    private static final String STATUS_SHOWING = "showing the picture";
 
     interface RuntimeState {
         boolean isRunning();
@@ -191,7 +190,7 @@ final class FramedVideoDecodeLoop {
                 watchdog.onFlushed(checkMs);
                 inDecoder.set(0);
                 waitForKeyframe = true;
-                statusListener.onStatus(stateConnecting, "decoder stalled: flushing");
+                statusListener.onStatus(stateConnecting, "");
             }
 
             try {
@@ -356,9 +355,9 @@ final class FramedVideoDecodeLoop {
         synchronized (watchdog) {
             if (watchdog.isShowing()) {
                 runtimeState.resetReconnectDelayMs();
-                statusListener.onStatus(stateStreaming, STATUS_SHOWING);
+                statusListener.onStatus(stateStreaming, "");
             } else {
-                statusListener.onStatus(stateConnecting, "receiving video, no picture yet");
+                statusListener.onStatus(stateConnecting, "");
             }
         }
     }
@@ -385,7 +384,7 @@ final class FramedVideoDecodeLoop {
             synchronized (watchdog) {
                 runtimeState.onFramePresented(SystemClock.elapsedRealtime(), ptsUs / frameUs);
                 if (watchdog.onFramePresented()) {
-                    statusListener.onStatus(stateStreaming, STATUS_SHOWING);
+                    statusListener.onStatus(stateStreaming, "");
                 }
             }
         }

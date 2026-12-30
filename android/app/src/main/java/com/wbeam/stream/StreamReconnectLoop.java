@@ -94,7 +94,7 @@ final class StreamReconnectLoop {
 
     private void logConnectionAttempt() {
         config.statusListener.onStatus(config.stateConnecting,
-                "connecting to " + config.host + ":" + config.port);
+                config.host + ":" + config.port);
     }
 
     private void connectAndStream() throws Exception {
@@ -109,7 +109,7 @@ final class StreamReconnectLoop {
 
             // TCP connect is not equivalent to a decoded frame. The decoder
             // transitions to STREAMING only after actual frame presentation.
-            config.statusListener.onStatus(config.stateConnecting, "connected; awaiting first frame");
+            config.statusListener.onStatus(config.stateConnecting, "");
             config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024));
         }
     }
@@ -124,10 +124,10 @@ final class StreamReconnectLoop {
             if (H264TcpPlayer.isExpectedStreamClose(e)) {
                 Log.w(config.tag, "stream worker reconnect #" + reconnects
                         + " delay_ms=" + reconnectDelayMs + " reason=" + reason);
-                config.statusListener.onStatus(config.stateConnecting, "stream reconnecting: " + reason);
+                config.statusListener.onStatus(config.stateConnecting, reason);
             } else {
                 Log.e(config.tag, "stream worker failed", e);
-                config.statusListener.onStatus(config.stateError, "stream error: " + reason);
+                config.statusListener.onStatus(config.stateError, reason);
             }
         }
     }

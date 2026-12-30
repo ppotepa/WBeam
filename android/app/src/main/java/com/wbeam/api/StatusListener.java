@@ -5,6 +5,7 @@ import com.wbeam.ClientMetricsSample;
 /** What the player reports, on its own threads. */
 public interface StatusListener extends AuxSink {
     /** Player state or info changed. */
+    /** {@code info} is a technical detail such as an address or an error, never a sentence. */
     void onStatus(String state, String info);
 
     /** The size of the pictures in the stream that just began. */

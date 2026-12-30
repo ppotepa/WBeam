@@ -9,6 +9,8 @@ import java.util.regex.Pattern;
 
 /** Turns the daemon's last_error into a sentence for people. */
 public final class HostError {
+    /** The one reason that is the app's own wording, so the app can say it in its language. */
+    public static final String NO_PICTURE_IN_TIME = "The computer did not send a picture in time.";
     private static final int MAX_LENGTH = 200;
     private static final Pattern ANSI_COLOR = Pattern.compile("\u001B\\[[0-9;]*[A-Za-z]");
     /** Timestamp, level and module of a log line. */
@@ -120,7 +122,7 @@ public final class HostError {
             return "";
         }
         if (lower.startsWith("start timeout waiting for streaming")) {
-            return "The computer did not send a picture in time";
+            return NO_PICTURE_IN_TIME;
         }
         return text;
     }

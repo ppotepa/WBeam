@@ -34,6 +34,7 @@ import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
 import com.wbeam.startup.HostErrorTracker;
 import com.wbeam.startup.LocalVideoState;
+import com.wbeam.stream.H264TcpPlayer;
 import com.wbeam.stream.MainStreamCoordinator;
 import com.wbeam.telemetry.ClientMetricsReporter;
 import com.wbeam.ui.BuildRevisionGuard;
@@ -60,8 +61,11 @@ public class MainActivity extends AppCompatActivity {
     private String hostError;
     /** False until the computer has answered or failed to answer. */
     private boolean hostPolled = false;
-    /** What the player or the last request said, for the details of the connection screen. */
-    private String deviceInfo = "waiting for desktop connect";
+    /**
+     * What the player or the last request said, for the details of the connection screen; null
+     * until one of them has.
+     */
+    private String deviceInfo;
 
     private volatile boolean activityTornDown = false;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -239,7 +243,7 @@ public class MainActivity extends AppCompatActivity {
                 () -> getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
         );
         TextView version = findViewById(R.id.startupBuildVersion);
-        version.setText("Version " + BuildConfig.WBEAM_BUILD_REV);
+        version.setText(getString(R.string.version_label, BuildConfig.WBEAM_BUILD_REV));
 
         previewSurface.setOnClickListener(v -> onPreviewTapped());
         // The black bars around a picture of another shape.
@@ -355,7 +359,7 @@ public class MainActivity extends AppCompatActivity {
         long runId = status.optLong("run_id", daemon.runId);
 
         hostPolled = true;
-        hostError = hostErrorTracker.update(state, lastError);
+        hostError = localized(hostErrorTracker.update(state, lastError));
         if (runId != daemon.runId) {
             localVideo.onNewRun();
             streamCoordinator.onNewRun();
@@ -386,7 +390,7 @@ public class MainActivity extends AppCompatActivity {
         daemon.markDisconnected();
         streamCoordinator.stopLiveView();
         if (wasReachable) {
-            deviceInfo = "Host API offline: " + e.getMessage();
+            deviceInfo = deviceLine(R.string.device_no_answer, e.getMessage());
         }
         refreshConnectionScreen();
     }
@@ -405,7 +409,7 @@ public class MainActivity extends AppCompatActivity {
                     if (activityTornDown) return;
                     streamCoordinator.stopLiveView();
                     applyDaemonStatus(status, null);
-                    Toast.makeText(this, "Disconnected", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, R.string.disconnected, Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> showStopFailure(e));
@@ -416,7 +420,7 @@ public class MainActivity extends AppCompatActivity {
     private void showStopFailure(Exception e) {
         if (activityTornDown) return;
         Log.e(TAG, "stop failed", e);
-        deviceInfo = "stop failed: " + e.getMessage();
+        deviceInfo = deviceLine(R.string.device_stop_failed, e.getMessage());
         liveBar.hide();
         Toast.makeText(this, stopFailureMessage(e), Toast.LENGTH_LONG).show();
     }
@@ -427,7 +431,7 @@ public class MainActivity extends AppCompatActivity {
         if (message == null || !message.startsWith("HTTP ")) {
             return getString(R.string.api_no_answer);
         }
-        String reason = HostError.readable(message.substring(message.indexOf(':') + 1));
+        String reason = localized(HostError.readable(message.substring(message.indexOf(':') + 1)));
         return reason == null || reason.isEmpty()
                 ? getString(R.string.api_refused)
                 : getString(R.string.api_refused_reason, reason);
@@ -440,7 +444,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPlayerStatus(String state, String info) {
                 localVideo.onPlayerStatus(state, info);
-                deviceInfo = info;
+                deviceInfo = deviceLine(playerStateName(state), info);
                 refreshConnectionScreen();
             }
 
@@ -491,13 +495,61 @@ public class MainActivity extends AppCompatActivity {
                 HostApiClient.API_BASE,
                 session.getSerial().isEmpty() ? UNKNOWN_VALUE : session.getSerial(),
                 session.getStreamPort(),
-                daemon.state.toLowerCase(Locale.US),
-                deviceInfo
+                daemonStateName(daemon.state),
+                deviceInfo != null ? deviceInfo : getString(R.string.device_waiting)
         );
-        String lastMessage = HostError.readable(daemon.lastError);
+        String lastMessage = localized(HostError.readable(daemon.lastError));
         return lastMessage == null || lastMessage.isEmpty()
                 ? details
                 : details + "\n" + getString(R.string.screen_details_error, lastMessage);
+    }
+
+    private String localized(String hostErrorText) {
+        return HostError.NO_PICTURE_IN_TIME.equals(hostErrorText)
+                ? getString(R.string.host_error_timed_out)
+                : hostErrorText;
+    }
+
+    private String deviceLine(int stateName, String detail) {
+        return detail == null || detail.isEmpty()
+                ? getString(stateName)
+                : getString(R.string.device_state_reason, getString(stateName), detail);
+    }
+
+    private static int playerStateName(String state) {
+        switch (state) {
+            case "streaming":
+                return R.string.device_showing;
+            case "connecting":
+                return R.string.device_connecting;
+            case H264TcpPlayer.STATE_UNSUPPORTED_CODEC:
+                return R.string.device_unsupported;
+            case "error":
+                return R.string.device_error;
+            default:
+                return R.string.device_stopped;
+        }
+    }
+
+    private String daemonStateName(String state) {
+        switch (state) {
+            case "IDLE":
+                return getString(R.string.state_idle);
+            case "STARTING":
+                return getString(R.string.state_starting);
+            case "STREAMING":
+                return getString(R.string.state_streaming);
+            case "RECONNECTING":
+                return getString(R.string.state_reconnecting);
+            case "STOPPING":
+                return getString(R.string.state_stopping);
+            case "ERROR":
+                return getString(R.string.state_error);
+            case "DISCONNECTED":
+                return getString(R.string.state_disconnected);
+            default:
+                return state.toLowerCase(Locale.US);
+        }
     }
 
     private String liveBarText() {
