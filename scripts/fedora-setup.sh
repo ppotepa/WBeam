@@ -658,6 +658,8 @@ fi
 BASE_PACKAGES=(
   git curl wget file pkgconf-pkg-config
   unzip
+  # Google's sdkmanager looks for Java with it.
+  which
   gcc gcc-c++ make cmake clang openssl-devel
   rust cargo
   nodejs npm
