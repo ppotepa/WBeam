@@ -34,7 +34,7 @@ use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::pick_encoder;
 use gnome::SharedPlacement;
 use input::{PenScreen, Picture, TouchInput, Viewed};
-use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
+use pipeline::{make_pipeline, on_first_encoded_frame, read_service, watch_pipewire};
 use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
@@ -397,7 +397,16 @@ async fn run() -> Result<Option<String>> {
             glib::ControlFlow::Continue
         })
     });
+    let pipewire_gone =
+        matches!(capture, PreparedCapture::Wayland(_)).then(|| watch_pipewire(&main_loop));
     main_loop.run();
+    if pipewire_gone.is_some_and(|gone| gone.load(Ordering::Acquire)) {
+        *failure.borrow_mut() = Some(
+            "PipeWire was restarted and the picture ended with it. Start again if it does not \
+             come back by itself."
+                .into(),
+        );
+    }
     if let Some(timer) = timer {
         timer.remove();
     }
