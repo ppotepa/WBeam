@@ -50,6 +50,8 @@ pub struct Kde {
     pub placement: SharedPlacement,
     /// An existing screen, and not a new display.
     pub mirror: bool,
+    /// KWin's name for the screen that is shown.
+    pub screen: String,
 }
 
 #[derive(Debug)]

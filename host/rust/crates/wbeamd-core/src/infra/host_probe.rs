@@ -63,6 +63,8 @@ pub struct HostFacts {
     pub gnome_display: bool,
     /// KWin lets the streamer do the same.
     pub kde_display: bool,
+    /// Sway takes the commands to add a display.
+    pub sway_display: bool,
 }
 
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(5);
@@ -155,6 +157,7 @@ pub struct HostProbe {
     pub wayland_display: Option<String>,
     pub gnome_display: bool,
     pub kde_display: bool,
+    pub sway_display: bool,
 }
 
 impl HostProbe {
@@ -164,6 +167,7 @@ impl HostProbe {
             // GNOME's services can come up after the daemon.
             || (self.desktop == DesktopFlavor::Gnome && !self.gnome_display)
             || (self.desktop == DesktopFlavor::Kde && !self.kde_display)
+            || (self.desktop == DesktopFlavor::Sway && !self.sway_display)
             || matches!(self.session, SessionKind::Tty | SessionKind::Unknown)
     }
 
@@ -188,6 +192,7 @@ impl HostProbe {
             wayland_display: facts.wayland_display.clone(),
             gnome_display: facts.gnome_display,
             kde_display: facts.kde_display,
+            sway_display: facts.sway_display,
         }
     }
 
@@ -259,6 +264,7 @@ impl HostProbe {
             self.capture_mode,
             self.gnome_display,
             self.kde_display,
+            self.sway_display,
             Self::evdi_device_available(),
         )
     }
@@ -279,6 +285,7 @@ fn release_backends(
     default: CaptureMode,
     gnome_display: bool,
     kde_display: bool,
+    sway_display: bool,
     evdi_available: bool,
 ) -> Vec<&'static str> {
     let mut backends = Vec::new();
@@ -290,6 +297,9 @@ fn release_backends(
     }
     if kde_display {
         backends.push("kde");
+    }
+    if sway_display {
+        backends.push("wlroots");
     }
     if default == CaptureMode::WaylandPortal {
         backends.push("wayland_portal");
@@ -314,6 +324,7 @@ mod known_host_tests {
             wayland_display: None,
             gnome_display: false,
             kde_display: false,
+            sway_display: false,
         };
         HostProbe::from_facts(&facts, &DefaultHostBackendResolver)
     }
@@ -360,6 +371,7 @@ mod release_capture_policy_tests {
             wayland_display: None,
             gnome_display: false,
             kde_display: false,
+            sway_display: false,
         }
     }
 
@@ -368,7 +380,7 @@ mod release_capture_policy_tests {
         let probe = HostProbe::from_facts(&facts(SessionKind::Wayland), &DefaultHostBackendResolver);
         assert_eq!(probe.capture_mode, CaptureMode::WaylandPortal);
         assert_eq!(
-            release_backends(probe.session, probe.capture_mode, false, false, false),
+            release_backends(probe.session, probe.capture_mode, false, false, false, false),
             vec!["wayland_portal"]
         );
     }
@@ -377,7 +389,7 @@ mod release_capture_policy_tests {
     fn the_desktops_own_display_is_offered_before_screen_sharing() {
         let wayland = CaptureMode::WaylandPortal;
         assert_eq!(
-            release_backends(SessionKind::Wayland, wayland, false, true, true),
+            release_backends(SessionKind::Wayland, wayland, false, true, false, true),
             vec!["kde", "wayland_portal", "evdi"]
         );
         // Only the streamer's plain yes counts.
@@ -388,7 +400,7 @@ mod release_capture_policy_tests {
     #[test]
     fn an_x11_session_offers_nothing_and_asks_for_wayland() {
         let probe = HostProbe::from_facts(&facts(SessionKind::X11), &DefaultHostBackendResolver);
-        assert!(release_backends(probe.session, probe.capture_mode, true, true, true).is_empty());
+        assert!(release_backends(probe.session, probe.capture_mode, true, true, true, true).is_empty());
         assert!(probe.unsupported_reason().contains("needs a Wayland session"));
     }
 }
@@ -507,7 +519,11 @@ impl HostFacts {
             gnome_display: session == SessionKind::Wayland && gnome_display_available(),
             kde_display: session == SessionKind::Wayland
                 && desktop == DesktopFlavor::Kde
-                && kde_display_available(),
+                && kde_display_available(&env),
+            // The socket of an earlier Sway can linger in the environment.
+            sway_display: session == SessionKind::Wayland
+                && desktop == DesktopFlavor::Sway
+                && env.get("SWAYSOCK").is_some_and(|socket| Path::new(socket).exists()),
         }
     }
 }
@@ -521,16 +537,16 @@ fn gnome_display_available() -> bool {
 
 /// Whether KWin offers its screencast and input to the streamer, which only it
 /// can see: KWin decides by the program that asks.
-fn kde_display_available() -> bool {
+fn kde_display_available(env: &SessionEnv) -> bool {
     // The streamer is built and installed next to this program.
     let Ok(streamer) = env::current_exe().map(|path| path.with_file_name("wbeamd-streamer")) else {
         return false;
     };
     // A compositor that hangs must not hang the probe.
-    Command::new("timeout")
-        .arg("3")
-        .arg(streamer)
-        .arg("--probe-kde")
+    let mut probe = Command::new("timeout");
+    probe.arg("3").arg(streamer).arg("--probe-kde");
+    env.hand_to(&mut probe);
+    probe
         .output()
         .is_ok_and(|output| says_kde(&output.stdout))
 }

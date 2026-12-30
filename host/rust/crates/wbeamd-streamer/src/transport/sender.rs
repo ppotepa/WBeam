@@ -30,9 +30,10 @@ use super::handshake::{Client, Door, Listener, HELLO_AUTH};
 use super::latency::lock;
 use super::link::Link;
 
-/// How long a frame that is partly on the wire may take to finish. Dropping
-/// the rest is no option: the client would read the next frame's header as
-/// picture data. Disconnecting at once would turn every hiccup into a reconnect.
+/// How long a frame that is partly on the wire may stand still. Dropping the
+/// rest is no option: the client would read the next frame's header as picture
+/// data. Disconnecting at once would turn every hiccup into a reconnect, and a
+/// frame that still moves, however slowly, is no stall.
 const PARTIAL_FRAME_GRACE: Duration = Duration::from_secs(1);
 const TAKEN_OVER: &str = "the device connected again";
 /// A client that accepts no data for this long is hung. Disconnect it, so that
@@ -282,20 +283,23 @@ enum WriteOutcome {
 }
 
 fn write_frame(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> WriteOutcome {
-    let started_at = Instant::now();
     let mut sent = 0usize;
+    let (mut moved_at, mut moved) = (Instant::now(), 0);
     loop {
         let err = match send_all_vectored(conn, header, payload, &mut sent) {
             Ok(()) => return WriteOutcome::Complete,
             Err(err) => err,
         };
+        if sent > moved {
+            (moved_at, moved) = (Instant::now(), sent);
+        }
         match err.kind() {
             ErrorKind::Interrupted => {}
             ErrorKind::WouldBlock | ErrorKind::TimedOut if sent == 0 => {
                 return WriteOutcome::NothingSent;
             }
             ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-                if started_at.elapsed() >= PARTIAL_FRAME_GRACE {
+                if moved_at.elapsed() >= PARTIAL_FRAME_GRACE {
                     return WriteOutcome::Failed(io::Error::new(
                         ErrorKind::TimedOut,
                         format!(
@@ -993,6 +997,8 @@ pub fn spawn_sender(
         );
 
         stop.store(true, Ordering::Release);
+        // The producer may wait for room in the queue, which nobody makes now.
+        drop(rx);
         let _ = producer_handle.join();
     })
 }
@@ -1322,7 +1328,7 @@ mod tests {
                 let due = Duration::from_secs_f64(bytes as f64 * 8.0 / (megabit * 1e6));
                 thread::sleep(due.saturating_sub(began.elapsed()));
             }
-            frames
+            (frames, began.map(|began| began.elapsed()))
         });
         let (tx, rx) = mpsc::sync_channel(sender_queue_capacity(StreamMode::Ultra));
         let stats = QueueStats::new();
@@ -1354,7 +1360,34 @@ mod tests {
         // A producer that fills a queue nobody reads would wait for ever.
         drop(rx);
         producer.join().unwrap();
-        assert_eq!(reader.join().unwrap(), 240);
+        let (frames, took) = reader.join().unwrap();
+        assert_eq!(frames, 240);
+        // Four seconds of pictures, not held back by the send buffer.
+        assert!(took.unwrap() < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn a_slow_client_that_keeps_reading_is_not_disconnected() {
+        use std::io::Read;
+        init_gst();
+        let (mut host, mut client) = narrow_connection();
+        // 320 KB/s: the frame is on its way for longer than a stall may last.
+        let reader = thread::spawn(move || {
+            let mut left = 22 + 600_000;
+            let mut piece = [0u8; 16 * 1024];
+            while left > 0 {
+                let take = left.min(piece.len());
+                client.read_exact(&mut piece[..take]).unwrap();
+                left -= take;
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (mut seq, mut stats) = (0, SessionStats::new());
+        let started_at = Instant::now();
+        let outcome = send_frame(&mut host, test_runtime(), frame(true, 1, 600_000), &mut seq, &mut stats);
+        assert!(matches!(outcome, FrameSendOutcome::Sent));
+        assert!(started_at.elapsed() > PARTIAL_FRAME_GRACE);
+        reader.join().unwrap();
     }
 
     #[test]
@@ -1838,5 +1871,58 @@ mod tests {
         assert!(enqueue_frame(&tx, first, &stop, &queue_stats));
         stop.store(true, Ordering::Release);
         assert!(!enqueue_frame(&tx, second, &stop, &queue_stats));
+    }
+
+    #[test]
+    fn a_stream_stops_while_pictures_wait_for_a_slow_device() {
+        use clap::Parser;
+        use gstreamer::prelude::*;
+        use std::io::Read;
+
+        init_gst();
+        let pipeline = gst::parse::launch(
+            "videotestsrc is-live=true ! video/x-raw,format=GRAY8,width=640,height=480,framerate=60/1 \
+             ! appsink name=pictures max-buffers=1 drop=true sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let appsink = pipeline.by_name("pictures").and_then(|sink| sink.downcast().ok()).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let listener = crate::transport::listen(0).unwrap();
+        let mut device = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // It takes 3 MB each second of the 18 that there are.
+        let reader = thread::spawn(move || {
+            let mut chunk = vec![0; 64 * 1024];
+            while device.read(&mut chunk).is_ok_and(|count| count > 0) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let args = crate::cli::Args::parse_from(["wbeamd-streamer", "--capture-backend", "evdi"]);
+        let cfg = crate::cli::resolve_profile(&args).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sender = spawn_sender(
+            appsink,
+            listener,
+            60,
+            cfg,
+            // This way of streaming waits for the device instead of dropping.
+            StreamMode::Quality,
+            Arc::clone(&stop),
+            Arc::default(),
+            0,
+            None,
+            Arc::new(Link::default()),
+        );
+        // Long enough to fill the socket and then the queue.
+        thread::sleep(Duration::from_secs(3));
+        stop.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sender.is_finished() {
+            assert!(Instant::now() < deadline, "the stream does not stop");
+            thread::sleep(Duration::from_millis(20));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        let _ = reader.join();
     }
 }

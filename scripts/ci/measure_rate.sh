@@ -60,6 +60,21 @@ for first in range(0, max(seen) + 1, 5):
     print(f"{first:3} {link:>6} {rate or start:8} {mean([row[1] for row in rows]):4} {mean([row[2] for row in rows]):7}"
           f"  {mean([d[0] for d in delays]):>6}/{max([d[1] for d in delays], default='-'):<6}"
           f"  {p50:>5}/{p95:<6} {action} {reason[:60]}")
+# Each time a limit comes: the worst delay, and from when on it stayed short.
+for begin in [t for t in sorted(state) if state[t][1] != "none" and state.get(t - 1, [0, "none"])[1] == "none"]:
+    end = begin
+    while end + 1 in state and state[end + 1][1] != "none":
+        end += 1
+    phase = [(t, seen[t]) for t in range(begin, end + 1) if t in seen and seen[t][4] is not None]
+    late = [t for t, row in phase if row[4] >= 200]
+    if phase:
+        print(f"limit at {begin}s for {end - begin + 1}s: worst {max(row[4] for _, row in phase)} ms,"
+              f" under 200 ms from {max(late) + 1 - begin if late else 0}s on,"
+              f" {mean([row[2] for _, row in phase])} kbit/s, {mean([row[1] for _, row in phase])} fps")
+free = [row for t, row in seen.items() if t in state and state[t][1] == "none" and t > 2 and row[4] is not None]
+if free:
+    print(f"free: p95 {sorted(row[4] for row in free)[len(free) * 9 // 10]} ms in nine of ten seconds,"
+          f" {mean([row[2] for row in free])} kbit/s, {mean([row[1] for row in free])} fps")
 PY
 echo "rate changes:"
 sed 's/\x1b\[[0-9;]*m//g' ~/.local/state/wbeam/logs/wbeamd-rust.log.* |

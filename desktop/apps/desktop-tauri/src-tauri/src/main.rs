@@ -803,7 +803,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             items
                 .iter()
                 .filter_map(|v| v.as_str())
-                .filter(|backend| matches!(*backend, "gnome" | "kde" | "evdi" | "wayland_portal"))
+                .filter(|backend| matches!(*backend, "gnome" | "kde" | "wlroots" | "evdi" | "wayland_portal"))
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
@@ -863,9 +863,11 @@ fn resolve_supported_capture_backend(
     let available = |backend: &str| probe.available_backends.iter().any(|v| v == backend);
     let requested = requested.unwrap_or("auto").trim().to_ascii_lowercase();
     match requested.as_str() {
-        // GNOME adds a display and mirrors a screen by itself.
+        // GNOME and KDE add a display and mirror a screen by themselves.
         "gnome" | "" | "auto" if available("gnome") => Ok("gnome"),
-        "kde" | "" | "auto" if extends && available("kde") => Ok("kde"),
+        "kde" | "" | "auto" if available("kde") => Ok("kde"),
+        // Sway's own way only adds a display.
+        "wlroots" | "" | "auto" if extends && available("wlroots") => Ok("wlroots"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -886,16 +888,22 @@ fn resolve_supported_capture_backend(
     }
 }
 
+/// Only where the streamer can tell which display the device shows: the desktop's
+/// own, or the driver's on GNOME.
+fn main_screen_possible(backend: &str, extends: bool) -> bool {
+    extends && matches!(backend, "gnome" | "kde" | "evdi")
+}
+
 /// Whether a start takes input from the device. The desktop's own display gets it
 /// through the desktop; the other ways need the permission for virtual devices, and
 /// a display that the desktop knows: the added one or the mirrored one.
 fn input_possible(backend: &str, extends: bool, permission: &str) -> bool {
-    matches!(backend, "gnome" | "kde") || (permission == "ready" && (backend == "evdi" || !extends))
+    matches!(backend, "gnome" | "kde" | "wlroots") || (permission == "ready" && (backend == "evdi" || !extends))
 }
 
 #[cfg(test)]
 mod capture_backend_policy_tests {
-    use super::{input_possible, resolve_supported_capture_backend, HostProbeBrief};
+    use super::{input_possible, main_screen_possible, resolve_supported_capture_backend, HostProbeBrief};
 
     fn probe(default: &str, available: &[&str]) -> HostProbeBrief {
         HostProbeBrief {
@@ -920,6 +928,12 @@ mod capture_backend_policy_tests {
     }
 
     #[test]
+    fn only_an_added_display_of_the_desktop_or_the_driver_can_be_the_main_screen() {
+        assert!(main_screen_possible("kde", true));
+        assert!(!main_screen_possible("kde", false) && !main_screen_possible("wayland_portal", true));
+    }
+
+    #[test]
     fn a_way_of_capturing_that_the_panel_does_not_know_is_never_used() {
         let host = probe("other", &["other", "evdi"]);
         assert_eq!(resolve_supported_capture_backend(Some("auto"), true, &host).unwrap(), "evdi");
@@ -938,9 +952,7 @@ mod capture_backend_policy_tests {
     fn gnome_adds_and_mirrors_screens_itself() {
         let host = probe("wayland_portal", &["gnome", "wayland_portal", "evdi"]);
         for requested in [None, Some("auto"), Some("gnome")] {
-            for extends in [true, false] {
-                assert_eq!(resolve_supported_capture_backend(requested, extends, &host).unwrap(), "gnome");
-            }
+            assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "gnome");
         }
         let mut url = String::new();
         super::append_start_query_params(&mut url, Some("duplicate"), Some("gnome"), Some("DP-1&x=1"));
@@ -949,12 +961,20 @@ mod capture_backend_policy_tests {
     }
 
     #[test]
-    fn kde_adds_displays_itself_before_the_portal_and_the_driver() {
+    fn kde_adds_and_mirrors_screens_itself_before_the_portal_and_the_driver() {
         let host = probe("wayland_portal", &["kde", "wayland_portal", "evdi"]);
         for requested in [None, Some("auto"), Some("kde")] {
             assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "kde");
         }
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "kde", "KDE mirrors too");
+    }
+
+    #[test]
+    fn sway_adds_displays_itself_and_leaves_mirroring_to_the_portal() {
+        let host = probe("wayland_portal", &["wlroots", "wayland_portal"]);
+        assert_eq!(resolve_supported_capture_backend(None, true, &host).unwrap(), "wlroots");
         assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+        assert!(input_possible("wlroots", true, "unsupported"));
     }
 
     #[test]
@@ -1163,8 +1183,7 @@ fn device_connect_blocking(
         ),
     );
     connect_log(&serial, effective_stream_port, "device_connect begin");
-    // Both only where the streamer can tell which display the device shows.
-    let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "evdi");
+    let main_screen = main_screen == Some(true) && main_screen_possible(supported_backend, extends);
     let wanted = touch::Allowed {
         touch: touch == Some(true) && input_possible(supported_backend, extends, host_probe.touch),
         main_screen,
@@ -1190,7 +1209,7 @@ fn device_connect_blocking(
         &normalized_mode,
         &start_patch,
         Some(supported_backend),
-        monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+        monitor.as_deref().filter(|_| !extends),
     )?;
     if let Some(port) = moved_port(&resp, effective_stream_port) {
         // Another device's stream got the port first. Set the app up for the one in use.
@@ -1206,7 +1225,7 @@ fn device_connect_blocking(
                 &normalized_mode,
                 &start_patch,
                 Some(supported_backend),
-                monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+                monitor.as_deref().filter(|_| !extends),
             )?;
         }
         effective_stream_port = port;

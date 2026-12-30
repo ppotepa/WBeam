@@ -38,9 +38,9 @@ useradd -m tester
 install -d -o tester -m 700 /tmp/run-tester
 su tester -c "XDG_RUNTIME_DIR=/tmp/run-tester $root/host/scripts/run_wbeamd.sh 5001 5000" > /tmp/service.log 2>&1 &
 for _ in $(seq 50); do curl -fsS http://127.0.0.1:5001/v1/health > /dev/null 2>&1 && break; sleep 0.2; done
-curl -fsS http://127.0.0.1:5001/v1/health | grep -q "$version" || { cat /tmp/service.log; false; }
+curl -fsS http://127.0.0.1:5001/v1/health | grep "$version" >/dev/null || { cat /tmp/service.log; false; }
 [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/v1/status)" == 401 ]]
-su tester -c 'XDG_RUNTIME_DIR=/tmp/run-tester waybeam host probe' | grep -q available_backends
+su tester -c 'XDG_RUNTIME_DIR=/tmp/run-tester waybeam host probe' | grep available_backends >/dev/null
 pkill -u tester
 wait || true
 

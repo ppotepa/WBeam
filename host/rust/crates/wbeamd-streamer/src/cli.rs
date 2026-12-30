@@ -20,6 +20,8 @@ pub enum CaptureBackend {
     Gnome,
     /// A new display from KDE itself.
     Kde,
+    /// A new display from Sway.
+    Wlroots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -171,6 +173,7 @@ fn resolve_release_capture_backend(
         CaptureBackend::WaylandPortal => Ok(CaptureBackend::WaylandPortal),
         CaptureBackend::Gnome => Ok(CaptureBackend::Gnome),
         CaptureBackend::Kde => Ok(CaptureBackend::Kde),
+        CaptureBackend::Wlroots => Ok(CaptureBackend::Wlroots),
         CaptureBackend::Auto => {
             if session.is_some_and(|kind| kind.eq_ignore_ascii_case("x11")) {
                 anyhow::bail!(
@@ -259,7 +262,7 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
         .context("--size must be WIDTHxHEIGHT")?;
     // The encoders need even numbers, and the desktop makes a display of exactly this.
     let (w, h) = match args.capture_backend {
-        CaptureBackend::Gnome | CaptureBackend::Kde => (w & !1, h & !1),
+        CaptureBackend::Gnome | CaptureBackend::Kde | CaptureBackend::Wlroots => (w & !1, h & !1),
         _ => (w, h),
     };
 

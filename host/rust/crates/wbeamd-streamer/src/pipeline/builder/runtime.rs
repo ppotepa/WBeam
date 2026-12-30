@@ -56,7 +56,7 @@ fn pipeline_profile(
     profile.queue_buffers = cfg.queue_max_buffers.max(1);
     profile.appsink_buffers = cfg.appsink_max_buffers.max(1);
     profile.queue_time_ns = (cfg.queue_max_time_ms.max(1) as u64) * 1_000_000u64;
-    if matches!(capture, PreparedCapture::Wayland(_)) {
+    if matches!(capture, PreparedCapture::Wayland(_) | PreparedCapture::Wlroots(_)) {
         if profile.queue_buffers < 4 {
             profile.queue_buffers = 4;
         }
@@ -70,13 +70,16 @@ fn capture_backend_name(capture: &PreparedCapture) -> &'static str {
         PreparedCapture::Wayland(_) => "wayland_portal",
         PreparedCapture::X11 => "x11",
         PreparedCapture::Evdi => "evdi",
+        PreparedCapture::Wlroots(_) => "wlroots",
         PreparedCapture::BenchmarkGame => "benchmark_game",
     }
 }
 
 fn effective_drop_only(capture: &PreparedCapture, cfg: &ResolvedConfig) -> bool {
     let is_evdi = matches!(capture, PreparedCapture::Evdi);
-    matches!(capture, PreparedCapture::Wayland(_)) || is_evdi || cfg.videorate_drop_only
+    matches!(capture, PreparedCapture::Wayland(_) | PreparedCapture::Wlroots(_))
+        || is_evdi
+        || cfg.videorate_drop_only
 }
 
 fn parse_mode(hevc: bool, framed: bool) -> &'static str {

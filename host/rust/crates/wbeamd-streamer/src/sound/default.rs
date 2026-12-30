@@ -130,9 +130,12 @@ pub(super) fn give_back(settings: &dyn Settings, memory: &Path, mine: &str) -> i
         }
         return Ok(true);
     }
-    if !is_one_of_ours(now.as_deref()) {
-        let _ = fs::remove_file(memory);
+    // Another device's stream took the sound after us, or has already put it
+    // back and removed the note. The user chose nothing then.
+    if is_one_of_ours(now.as_deref()) || !memory.exists() {
+        return Ok(true);
     }
+    let _ = fs::remove_file(memory);
     Ok(false)
 }
 
@@ -249,8 +252,10 @@ mod tests {
             take(&settings, &memory, MINE).unwrap();
             take(&settings, &memory, OTHER).unwrap();
             let second = if first == MINE { OTHER } else { MINE };
-            give_back(&settings, &memory, first).unwrap();
-            give_back(&settings, &memory, second).unwrap();
+            // Neither counts as the user's own choice, so each takes the sound
+            // again when its device comes back.
+            assert!(give_back(&settings, &memory, first).unwrap(), "{first} first");
+            assert!(give_back(&settings, &memory, second).unwrap(), "{first} first");
             assert_eq!(settings.sink().as_deref(), Some("speakers"), "{first} first");
         }
     }

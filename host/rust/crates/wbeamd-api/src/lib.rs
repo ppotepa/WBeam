@@ -424,7 +424,7 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, gnome, kde, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, gnome, kde, wlroots, evdi or wayland_portal")]
     InvalidCaptureBackend(String),
     #[error("'{0}' is not the name of a screen. Choose one in the device's options and start again.")]
     InvalidMonitor(String),

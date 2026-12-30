@@ -53,6 +53,15 @@ export function isSessionActive(state: string): boolean {
   return ["STREAMING", "STARTING", "CONNECTING", "RECONNECTING", "STOPPING"].includes(state);
 }
 
+// A device on the cable without USB debugging can be on Wi-Fi at the same time:
+// its USB serial number is the one that adb reads from it. Both cards stay, as
+// each does something that the other can't.
+export function otherWay(device: DeviceBasic, devices: readonly DeviceBasic[]): DeviceBasic | undefined {
+  const joined = (cable: DeviceBasic, other: DeviceBasic) =>
+    cable.serial.startsWith("usb:") && !other.usbState && other.deviceId.startsWith(`${cable.serial.slice(4)}/`);
+  return devices.find((other) => joined(device, other) || joined(other, device));
+}
+
 function liveTitle(use: SessionUse | null | undefined): string {
   if (use === "extend") return t("state.liveExtend");
   if (use === "mirror") return t("state.liveMirror");
@@ -75,9 +84,10 @@ function liveView(
     return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
   }
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
-  // Only GNOME's own added display takes the device's new shape when it turns.
-  const turns = use === "extend" && backend === "gnome" ? t("state.turns") : "";
-  const detail = [formatStreamStats(stats), turns].filter(Boolean).join(". ");
+  // Only a display that GNOME or KDE added itself takes the device's new shape when it turns.
+  const turns = use === "extend" && (backend === "gnome" || backend === "kde") ? t("state.turns") : "";
+  // A line of its own, or it breaks in the middle of the numbers' line.
+  const detail = [formatStreamStats(stats), turns].filter(Boolean).join("\n");
   return { stage: "live", tone: "ok", title: liveTitle(use), detail };
 }
 
