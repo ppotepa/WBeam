@@ -30,6 +30,7 @@ import {
   startsByItself, type SessionOptions,
 } from "./managers/sessionOptions";
 import { createStreamWatch } from "./managers/streamWatch";
+import { forgetDevice, loadKnownDevices, rememberDevices, type KnownDevice } from "./managers/wifiMemory";
 import type { DeviceBasic, SessionUse } from "./types";
 
 const POLL_MS = 1200;
@@ -50,6 +51,7 @@ export default function App() {
   const [startAllNote, setStartAllNote] = createSignal("");
   const [background, setBackground] = createSignal(loadFlag("background"));
   const watch = createStreamWatch();
+  const [known, setKnown] = createSignal(loadKnownDevices());
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -163,7 +165,7 @@ export default function App() {
     }
   }
 
-  async function wireless(work: () => Promise<string>): Promise<string> {
+  async function wireless<T>(work: () => Promise<T>): Promise<T> {
     const answer = await work();
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     return answer;
@@ -178,8 +180,18 @@ export default function App() {
       (device) => session.hostProbe().reachable && launcher.canStart(device, "extend", optionsOf(device.serial)),
     );
     for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
+    for (const device of seen.prepare) void api.preparePorts(device);
     if (seen.start) void start(seen.start.serial, "extend");
   });
+
+  createEffect(() => setKnown(rememberDevices(session.devices())));
+
+  async function forget(device: KnownDevice): Promise<void> {
+    // Still connected, it would be remembered again at once.
+    const connected = session.devices().find((item) => item.deviceId === device.id && item.serial === device.serial);
+    if (connected) await wireless(() => api.disconnectWireless(connected.serial));
+    setKnown(forgetDevice(device.id));
+  }
 
   // Screen readers choose their voice by this.
   createEffect(() => { document.documentElement.lang = language(); });
@@ -373,6 +385,12 @@ export default function App() {
       </Show>
       <Show when={wirelessOpen()}>
         <WirelessDialog
+          devices={session.devices()}
+          known={known()}
+          onSearch={() => api.findWireless()}
+          onQr={() => api.pairingQr()}
+          onPairQr={(address, password) => wireless(() => api.pairQr(address, password))}
+          onForget={forget}
           onPair={(address, code) => wireless(() => api.pairDevice(address, code))}
           onConnect={(address) => wireless(() => api.connectWireless(address))}
           onClose={() => setWirelessOpen(false)}

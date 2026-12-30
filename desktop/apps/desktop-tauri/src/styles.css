@@ -127,6 +127,10 @@ h3 { font-size: 15px; font-weight: 650; }
 
 /* Devices */
 .devices { list-style: none; padding: 0; display: grid; gap: 14px; }
+.found { list-style: none; padding: 0; display: grid; gap: 8px; }
+.found li { display: flex; align-items: center; gap: 8px; }
+.found li > span { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.qr { width: 220px; max-width: 100%; justify-self: center; shape-rendering: crispEdges; }
 .device { display: grid; gap: 14px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .device-head { display: flex; align-items: center; gap: 12px; }
 .device-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--sunken); }
@@ -178,7 +182,7 @@ h3 { font-size: 15px; font-weight: 650; }
 .dialog > .dialog-actions { padding: 12px 20px; border-top: 1px solid var(--line); }
 .dialog > .dialog-notice { margin: 0 20px 12px; }
 .dialog-body, .dialog form { display: grid; gap: 14px; }
-.dialog form + form { padding-top: 18px; border-top: 1px solid var(--line); }
+.dialog form + form, .dialog .setting + form { padding-top: 18px; border-top: 1px solid var(--line); }
 .dialog form .hint { margin-top: -8px; }
 .dialog form > .btn { justify-self: start; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }

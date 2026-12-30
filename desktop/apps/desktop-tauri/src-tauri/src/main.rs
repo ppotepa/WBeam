@@ -17,7 +17,10 @@ use crate::adb::{
     adb_prepare_connect, launch_app, list_devices_basic, port_for_start,
     resolve_stream_port_for_serial, touch_blocked,
 };
-use crate::device_setup::{adb_connect_device, adb_pair_device, device_install_app};
+use crate::device_setup::{
+    adb_connect_device, adb_disconnect_device, adb_mdns_services, adb_pair_device, adb_pair_qr, device_install_app,
+    pairing_qr,
+};
 use crate::service::{
     service_install, service_ready_for_device_actions, service_start, service_status, service_stop,
     service_uninstall,
@@ -1300,6 +1303,11 @@ fn main() {
             background::notify_if_hidden,
             adb_pair_device,
             adb_connect_device,
+            adb_disconnect_device,
+            adb_mdns_services,
+            adb_pair_qr,
+            pairing_qr,
+            adb::device_prepare_ports,
             service_install,
             service_uninstall,
             service_start,

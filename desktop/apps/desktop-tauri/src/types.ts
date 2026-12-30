@@ -110,3 +110,9 @@ export type ConnectSessionConfig = {
   touch?: boolean;
   mainScreen?: boolean;
 };
+
+// What adb finds on the local network.
+export type WirelessService = { name: string; kind: "connect" | "pairing" | "legacy"; address: string };
+
+// A pairing code to show: the device's answer carries the same name.
+export type PairingQr = { name: string; password: string; size: number; path: string };

@@ -48,7 +48,8 @@ test("a stop by the user is not undone until the device was away", () => {
 test("a picture that ends by itself is named once and not started again", () => {
   const { look } = watcher();
   look([live]);
-  assert.deepEqual(look([idle]), { ended: ["Tablet"], start: undefined });
+  const after = look([idle]);
+  assert.deepEqual([after.ended, after.start], [["Tablet"], undefined]);
   assert.deepEqual(look([idle]).ended, []);
 });
 
@@ -59,6 +60,22 @@ test("a pulled cable is not reported, a lost Wi-Fi connection is", () => {
   const wifi = watcher();
   wifi.look([{ ...live, serial: "192.168.1.20:41234" }]);
   assert.deepEqual(wifi.look([]).ended, ["Tablet"]);
+});
+
+test("a device with the app gets its ports once each time it appears", () => {
+  const { look } = watcher();
+  const ports = (devices, ...rest) => look(devices, ...rest).prepare.length;
+  const no = () => false;
+  assert.equal(ports([{ ...idle, apkInstalled: false }], no), 0);
+  assert.equal(ports([idle], no), 1);
+  assert.equal(ports([idle], no), 0);
+  ports([], no);
+  assert.equal(ports([idle], no), 1);
+  // A start, and a running picture, have their ports already.
+  ports([], no);
+  assert.equal(ports([idle]), 0);
+  ports([], no);
+  assert.equal(ports([live], no), 0);
 });
 
 test("only a device that extends starts by itself, and only if asked to", () => {

@@ -8,7 +8,7 @@ import type {
   ServiceStatus,
   StreamStats,
   VirtualDepsInstallStatus,
-  VirtualDoctor,
+  VirtualDoctor, PairingQr, WirelessService,
 } from "../types";
 
 type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
@@ -256,6 +256,44 @@ export class HostApiManager {
     } catch (err) {
       rethrowOwnTimeout(err);
     }
+  }
+
+  async findWireless(): Promise<WirelessService[]> {
+    try {
+      return await withTimeout(invoke<WirelessService[]>("adb_mdns_services"), 22_000, "adb_mdns_services");
+    } catch (err) {
+      throw new Error(normalizeApiError(err, "device"));
+    }
+  }
+
+  async pairingQr(): Promise<PairingQr> {
+    try {
+      return await withTimeout(invoke<PairingQr>("pairing_qr"), 2500, "pairing_qr");
+    } catch (err) {
+      throw new Error(normalizeApiError(err, "device"));
+    }
+  }
+
+  async pairQr(address: string, password: string): Promise<void> {
+    try {
+      await withTimeout(invoke("adb_pair_qr", { address, password }), 25_000, "adb_pair_qr");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
+  }
+
+  async disconnectWireless(serial: string): Promise<void> {
+    try {
+      await withTimeout(invoke("adb_disconnect_device", { serial }), 22_000, "adb_disconnect_device");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
+  }
+
+  // Best effort: a start sets the ports up again anyway.
+  async preparePorts(device: DeviceBasic): Promise<void> {
+    await invoke("device_prepare_ports", { serial: device.serial, streamPort: device.streamPort })
+      .catch((err: unknown) => console.warn(err));
   }
 
   async connectWireless(address: string): Promise<string> {

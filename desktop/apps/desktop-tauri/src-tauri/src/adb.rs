@@ -906,25 +906,11 @@ fn launch_command(serial: &str, stream_port: u16, wake: bool) -> String {
     )
 }
 
-pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> Result<(), String> {
+/// Lets the app on the device reach this computer's ports through adb. Says
+/// whether both of the ports that it needs are there.
+fn set_up_tunnel(serial: &str, stream_port: u16) -> bool {
     const LEGACY_DEVICE_STREAM_PORT: u16 = 5002;
     let control_port = crate::wbeam_control_port();
-    crate::connect_log(
-        serial,
-        stream_port,
-        &format!("prepare_connect begin control_port={control_port}"),
-    );
-
-    adb_cmd(&["start-server"]).map_err(|e| {
-        crate::connect_log(serial, stream_port, &format!("adb start-server failed: {e}"));
-        format!("@adb|{e}")
-    })?;
-    crate::connect_log(serial, stream_port, "adb start-server ok");
-
-    // `wait-for-device` can block for a long time and makes UI look frozen.
-    // Use short polling with a hard timeout instead.
-    wait_for_device_ready(serial, stream_port)?;
-
     let rev_stream_primary = adb_cmd(&[
         "-s",
         serial,
@@ -999,7 +985,39 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> 
         );
     }
 
-    if rev_stream_primary.is_err() || rev_control_primary.is_err() {
+    rev_stream_primary.is_ok() && rev_control_primary.is_ok()
+}
+
+/// So that the app, opened by itself on the device, finds this computer.
+#[tauri::command]
+pub(crate) async fn device_prepare_ports(serial: String, stream_port: u16) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let port = port_for_start(&serial, resolve_stream_port_for_serial(&serial, stream_port));
+        if set_up_tunnel(&serial, port) { Ok(()) } else { Err("@no-tunnel".to_string()) }
+    })
+    .await
+    .map_err(|e| format!("port setup worker failed: {e}"))?
+}
+
+pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> Result<(), String> {
+    let control_port = crate::wbeam_control_port();
+    crate::connect_log(
+        serial,
+        stream_port,
+        &format!("prepare_connect begin control_port={control_port}"),
+    );
+
+    adb_cmd(&["start-server"]).map_err(|e| {
+        crate::connect_log(serial, stream_port, &format!("adb start-server failed: {e}"));
+        format!("@adb|{e}")
+    })?;
+    crate::connect_log(serial, stream_port, "adb start-server ok");
+
+    // `wait-for-device` can block for a long time and makes UI look frozen.
+    // Use short polling with a hard timeout instead.
+    wait_for_device_ready(serial, stream_port)?;
+
+    if !set_up_tunnel(serial, stream_port) {
         let api_level = adb_api_level(serial).unwrap_or(0);
         if api_level > 0 && api_level <= 18 {
             crate::connect_log(

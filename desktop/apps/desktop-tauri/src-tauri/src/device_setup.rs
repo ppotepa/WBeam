@@ -212,6 +212,144 @@ pub(crate) async fn adb_connect_device(address: String) -> Result<String, String
     .map_err(|e| format!("Connection worker failed: {e}"))?
 }
 
+/// What adb finds on the local network.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(crate) struct WirelessService {
+    name: String,
+    /// "connect", "pairing" or "legacy" (the older, unencrypted `adb tcpip`).
+    kind: &'static str,
+    address: String,
+}
+
+// Lines of name, service type and address. A second device of the same name
+// gets " (2)", so the name may hold a space.
+fn parse_services(text: &str) -> Vec<WirelessService> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts: Vec<&str> = line.split_whitespace().collect();
+            let address = validated_address(parts.pop()?).ok()?;
+            let kind = match parts.pop()?.trim_end_matches('.') {
+                "_adb-tls-connect._tcp" => "connect",
+                "_adb-tls-pairing._tcp" => "pairing",
+                "_adb._tcp" => "legacy",
+                _ => return None,
+            };
+            let name = parts.join(" ");
+            (!name.is_empty()).then_some(WirelessService { name, kind, address })
+        })
+        .collect()
+}
+
+fn services_result(success: bool, text: &str) -> Result<Vec<WirelessService>, String> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("unknown command") || lower.contains("mdns daemon unavailable") {
+        return Err("@adb-too-old".to_string());
+    }
+    if !success {
+        return Err(format!("@adb|{}", last_line(text)));
+    }
+    Ok(parse_services(text))
+}
+
+#[tauri::command]
+pub(crate) async fn adb_mdns_services() -> Result<Vec<WirelessService>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let output = command_output_timeout(
+            Command::new("adb").args(["mdns", "services"]),
+            CONNECT_TIMEOUT,
+            "adb mdns",
+        )?;
+        services_result(output.status.success(), &combined_output(&output))
+    })
+    .await
+    .map_err(|e| format!("Search worker failed: {e}"))?
+}
+
+/// What the device scans with "Pair device with QR code": it then offers a
+/// pairing service of this name, which takes this password.
+#[derive(serde::Serialize)]
+pub(crate) struct PairingQr {
+    name: String,
+    password: String,
+    size: i32,
+    /// The dark squares, as the path of an SVG picture.
+    path: String,
+}
+
+fn random_word(length: usize) -> std::io::Result<String> {
+    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut bytes = vec![0u8; length];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes.iter().map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()])).collect())
+}
+
+fn qr_text(name: &str, password: &str) -> String {
+    format!("WIFI:T:ADB;S:{name};P:{password};;")
+}
+
+#[tauri::command]
+pub(crate) fn pairing_qr() -> Result<PairingQr, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("@pair-failed|{e}");
+    let name = format!("waybeam-{}", random_word(6).map_err(|e| failed(&e))?);
+    let password = random_word(12).map_err(|e| failed(&e))?;
+    let code = qrcodegen::QrCode::encode_text(&qr_text(&name, &password), qrcodegen::QrCodeEcc::Medium)
+        .map_err(|e| failed(&e))?;
+    let size = code.size();
+    let path = (0..size)
+        .flat_map(|y| (0..size).map(move |x| (x, y)))
+        .filter(|(x, y)| code.get_module(*x, *y))
+        .map(|(x, y)| format!("M{x} {y}h1v1h-1z"))
+        .collect();
+    Ok(PairingQr { name, password, size, path })
+}
+
+/// Pairs with the password of the QR code. It goes through adb's input,
+/// because every user of this computer can read the arguments of a process.
+#[tauri::command]
+pub(crate) async fn adb_pair_qr(address: String, password: String) -> Result<(), String> {
+    let address = validated_address(&address)?;
+    if !(8..=32).contains(&password.len()) || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("@bad-code".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let failed = |e: std::io::Error| format!("@pair-failed|{e}");
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
+        std::io::Write::write_all(&mut ours, format!("{password}\n").as_bytes()).map_err(failed)?;
+        drop(ours);
+        let mut command = Command::new("adb");
+        command.args(["pair", &address]).stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+        let output = command_output_timeout(&mut command, PAIR_TIMEOUT, "adb pair")?;
+        invalidate_devices_cache();
+        let result = pair_result(&combined_output(&output).replace(&password, "***"));
+        log_result("adb_pair_qr", &result);
+        result
+    })
+    .await
+    .map_err(|e| format!("Pairing worker failed: {e}"))?
+}
+
+// A network device's serial is its address or its mDNS name.
+fn validated_wireless_serial(serial: &str) -> Result<&str, String> {
+    let by_name = !serial.starts_with('-') && (serial.ends_with("._adb-tls-connect._tcp") || serial.ends_with("._adb._tcp"));
+    if by_name || validated_address(serial).is_ok() {
+        Ok(serial)
+    } else {
+        Err("@bad-address".to_string())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn adb_disconnect_device(serial: String) -> Result<(), String> {
+    validated_wireless_serial(&serial)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        command_output_timeout(Command::new("adb").args(["disconnect", &serial]), CONNECT_TIMEOUT, "adb disconnect")?;
+        invalidate_devices_cache();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Connection worker failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +384,38 @@ mod tests {
         assert!(connect_result("failed to connect to '192.168.1.20:41234': Connection refused").is_err());
         assert_eq!(connect_result("failed to authenticate to 192.168.1.20:41234").unwrap_err(), "@connect-untrusted");
         assert!(connect_result("").is_err());
+    }
+
+    #[test]
+    fn devices_on_the_network_are_read_from_what_adb_lists() {
+        let text = "List of discovered mdns services\nadb-TESTPAD1-a\t_adb-tls-connect._tcp\t192.0.2.20:37123\nadb-TESTPAD1-a (2)\t_adb-tls-pairing._tcp.\t192.0.2.20:41234\nold\t_adb._tcp\t192.0.2.21:5555\nprinter\t_ipp._tcp\t192.0.2.30:631\n";
+        let found: Vec<_> = services_result(true, text).unwrap().into_iter().map(|s| (s.name, s.kind)).collect();
+        assert_eq!(
+            found,
+            [("adb-TESTPAD1-a".to_string(), "connect"), ("adb-TESTPAD1-a (2)".to_string(), "pairing"), ("old".to_string(), "legacy")]
+        );
+        assert_eq!(services_result(false, "adb: unknown command mdns").unwrap_err(), "@adb-too-old");
+        assert_eq!(services_result(true, "ERROR: mdns daemon unavailable").unwrap_err(), "@adb-too-old");
+    }
+
+    #[test]
+    fn the_qr_code_carries_a_new_name_and_password_every_time() {
+        let (first, second) = (pairing_qr().unwrap(), pairing_qr().unwrap());
+        assert!(first.name.starts_with("waybeam-") && first.name != second.name);
+        assert!(first.password.len() >= 10 && first.password != second.password);
+        assert_eq!(qr_text("waybeam-a1", "secret99"), "WIFI:T:ADB;S:waybeam-a1;P:secret99;;");
+        // A QR picture has 21 squares or more on each side, and some are dark.
+        assert!(first.size >= 21 && first.path.starts_with("M0 0h1v1h-1z"));
+    }
+
+    #[test]
+    fn only_network_devices_are_disconnected() {
+        for good in ["192.0.2.20:5555", "adb-TESTPAD1 (2)._adb-tls-connect._tcp"] {
+            assert!(validated_wireless_serial(good).is_ok(), "{good}");
+        }
+        for bad in ["TESTPAD1", "-a._adb._tcp", ""] {
+            assert!(validated_wireless_serial(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
