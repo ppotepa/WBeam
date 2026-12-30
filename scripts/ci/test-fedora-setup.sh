@@ -18,9 +18,10 @@ chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" WBEAM_OS_RELEASE_FILE="$tmp/os-release" WBEAM_TEST_DNF_LOG="$tmp/dnf.log"
 
 # The base list is what the Fedora runtime needs: the GStreamer plugins that
-# the RPM requires, PipeWire's GStreamer source and polkit for pkexec.
+# the RPM requires, PipeWire's GStreamer source and polkit for pkexec. A minimal
+# Fedora has no `which`, without which sdkmanager finds no Java.
 bash "$ROOT_DIR/scripts/fedora-setup.sh" --dry-run --yes --no-android-sdk > "$tmp/base.out"
-for package in gstreamer1-plugins-base gstreamer1-plugins-bad-free pipewire-gstreamer polkit; do
+for package in gstreamer1-plugins-base gstreamer1-plugins-bad-free pipewire-gstreamer polkit which; do
   # As root there is no sudo in front of dnf, so both forms are accepted.
   grep -Eq "DRY-RUN: (sudo )?dnf install -y .* $package( |\$)" "$tmp/base.out"
 done

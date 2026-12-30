@@ -7,6 +7,9 @@ ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$ROOT_DIR/host/scripts/wbeam_config.sh"
 wbeam_load_config "$ROOT_DIR"
 
+# Where rustup puts cargo: a terminal that was open during its installation does not know it yet.
+command -v cargo >/dev/null 2>&1 || PATH="$PATH:$HOME/.cargo/bin"
+
 # A package has no sources, but a finished app.
 INSTALLED_MODE=0
 if [[ -f "$ROOT_DIR/VERSION.txt" ]]; then INSTALLED_MODE=1; fi
@@ -107,25 +110,12 @@ current_version() {
 
 # --- Service -----------------------------------------------------------------
 
-# Whether another account listens where a request to the service arrives.
-port_of_another_account() {
-  local hex
-  printf -v hex '%04X' "$CONTROL_PORT"
-  { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true; } | awk -v port="$hex" -v user="$(id -u)" '
-    $4 == "0A" && $8 != user {
-      split($2, local, ":")
-      if (local[2] == port && (local[1] == "0100007F" || local[1] == "00000000" ||
-          local[1] == "00000000000000000000000000000000" || local[1] == "0000000000000000FFFF00000100007F")) found = 1
-    }
-    END { exit !found }'
-}
-
 # The daemon writes a new secret at every start; only this user can read it.
 api() {
   local path="$1" header="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wbeam-api-header"
   shift
-  if port_of_another_account; then
-    echo "[wbeam] Port $CONTROL_PORT belongs to another account on this computer. Set WBEAM_CONTROL_PORT to another one." >&2
+  if port_of_another_account "$CONTROL_PORT"; then
+    echo "[wbeam] Port $CONTROL_PORT belongs to another account on this computer. Choose other ports, as docs/USER_GUIDE.md says under Problems." >&2
     return 1
   fi
   local -a auth=()

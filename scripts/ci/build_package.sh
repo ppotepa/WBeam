@@ -73,6 +73,21 @@ DEB_RECOMMENDS="pkexec, libmtp-runtime"
 DEB_SUGGESTS="libevdi1 | libevdi0, evdi-dkms"
 RPM_REQUIRES=(android-tools curl gstreamer1-plugins-base gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 pipewire-gstreamer pipewire-utils)
 
+# The removal script of both kinds; $1 is true on a removal and not on an update.
+# The panel and the service of every user would otherwise go on without their files.
+end_programs() {
+  cat <<SCRIPT
+if $1; then
+  for exe in /proc/[0-9]*/exe; do
+    case "\$(readlink "\$exe")" in
+      /usr/lib/waybeam/*) pid=\${exe%/exe}; kill "\${pid#/proc/}" 2>/dev/null || true ;;
+    esac
+  done
+  echo "Each user's own files stay: ~/.config/wbeam, ~/.local/state/wbeam, ~/.local/share/com.wbeam.desktop, ~/.cache/com.wbeam.desktop and wbeam-daemon.service in ~/.config/systemd/user."
+fi
+SCRIPT
+}
+
 build_deb() {
   local arch libraries
   arch="$(dpkg --print-architecture)"
@@ -97,6 +112,8 @@ Suggests: $DEB_SUGGESTS
 Description: $SUMMARY
  $DESCRIPTION
 CONTROL
+  { echo '#!/bin/sh'; end_programs '[ "$1" = remove ]'; } > "$stage/DEBIAN/prerm"
+  chmod 0755 "$stage/DEBIAN/prerm"
   # GitHub replaces '~' in the names of files.
   dpkg-deb --build --root-owner-group "$stage" "$DIST_DIR/waybeam_${WBEAM_VERSION}_${arch}.deb"
 }
@@ -122,6 +139,9 @@ Recommends:     libmtp
 
 %description
 $(sed 's/^ //' <<< "$DESCRIPTION")
+
+%preun
+$(end_programs '[ "$1" = 0 ]' | sed 's/%/%%/g')
 
 %install
 mkdir -p %{buildroot}

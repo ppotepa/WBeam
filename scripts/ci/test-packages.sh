@@ -38,6 +38,21 @@ build() {
     { tail -20 "$tmp/build.log" >&2; false; }
 }
 
+# The removal script, run with a stand-in that shows one program of this test
+# as one of the package's: a removal ends it, an update leaves it.
+removal() { # script, argument on an update, argument on a removal
+  local program
+  sleep 30 & program=$!
+  printf '#!/bin/sh\nif [ "$1" = /proc/%s/exe ]; then echo /usr/lib/waybeam/bin/wbeamd-server; fi\n' "$program" > "$tmp/bin/readlink"
+  chmod +x "$tmp/bin/readlink"
+  PATH="$tmp/bin:$PATH" sh "$1" "$2" > "$tmp/removal.log"
+  kill -0 "$program"
+  PATH="$tmp/bin:$PATH" sh "$1" "$3" > "$tmp/removal.log"
+  if wait "$program"; then false; fi
+  grep -q '~/.config/wbeam' "$tmp/removal.log"
+}
+mkdir -p "$tmp/bin"
+
 done=""
 if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   build deb
@@ -48,6 +63,8 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
   if dpkg-deb -c "$package" | awk '$2 != "root/root"' | grep .; then false; fi
   dpkg-deb -x "$package" "$tmp/out"
   look
+  dpkg-deb -e "$package" "$tmp/control"
+  removal "$tmp/control/prerm" upgrade remove
   done+=" deb"
 fi
 if command -v rpmbuild >/dev/null 2>&1; then
@@ -62,6 +79,8 @@ if command -v rpmbuild >/dev/null 2>&1; then
   rm -rf "$tmp/out"; mkdir "$tmp/out"
   (cd "$tmp/out" && rpm2cpio "$package" | cpio -idm 2>/dev/null)
   look
+  rpm -qp --qf '%{PREUN}' "$package" > "$tmp/preun"
+  removal "$tmp/preun" 1 0
   done+=" rpm"
 fi
 [[ -n "$done" ]] || { echo "[packages] neither dpkg-dev nor rpm-build here, nothing tested"; exit 0; }

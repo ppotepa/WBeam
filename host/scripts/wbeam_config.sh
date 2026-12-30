@@ -24,3 +24,16 @@ wbeam_load_config() {
 wbeam_version_base() {
   sed -n -E 's/^WBEAM_VERSION_BASE=([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' "$1/config/wbeam.conf" | head -n 1
 }
+
+# Whether another account listens where a request to the service arrives.
+port_of_another_account() {
+  local hex
+  printf -v hex '%04X' "$1"
+  { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true; } | awk -v port="$hex" -v user="$(id -u)" '
+    $4 == "0A" && $8 != user {
+      split($2, local, ":")
+      if (local[2] == port && (local[1] == "0100007F" || local[1] == "00000000" ||
+          local[1] == "00000000000000000000000000000000" || local[1] == "0000000000000000FFFF00000100007F")) found = 1
+    }
+    END { exit !found }'
+}
