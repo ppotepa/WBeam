@@ -28,7 +28,7 @@ The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 4
 
 **Every day**
 
-- A cable works also without Developer options on the device.
+- A cable works also without Developer options on the device. So far this was tried only with a pretend device.
 - Pair over Wi-Fi with a QR code; known devices are found by themselves.
 - Start by itself when a device is connected, run in the background, start at login.
 - Polish and English.
