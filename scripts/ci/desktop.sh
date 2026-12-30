@@ -10,6 +10,9 @@ as_tester() {
   [[ "$(id -u)" == 0 ]] || return 0
   # GNOME asks for a system bus, and takes this directory as a sign of systemd-logind.
   rm -rf /run/systemd/seats
+  # A container has no RealtimeKit, and after PipeWire was restarted every one of
+  # its programs would wait 25 seconds for it before it ends.
+  rm -f /usr/lib*/pipewire-0.3/libpipewire-module-rt.so /usr/lib/*/pipewire-0.3/libpipewire-module-rt.so
   if [[ ! -S /run/dbus/system_bus_socket ]]; then mkdir -p /run/dbus && dbus-daemon --system --fork; fi
   if [[ "$desktop" == kde && ! -e /usr/share/applications/waybeam-streamer.desktop ]]; then
     sed "s#^Exec=.*#Exec=$root/bin/wbeamd-streamer#" "$here/../../config/waybeam-streamer.desktop" \

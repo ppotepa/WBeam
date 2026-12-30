@@ -497,6 +497,13 @@ def service_killed() -> float:
 
 
 def pipewire_restarted() -> float:
+    # WirePlumber writes a new default down a moment later, and a restart before
+    # that forgets it. A stream younger than 30 s that ends counts as one crash
+    # in a row, and the service gives up after five.
+    for pid in pids("wbeamd-streamer"):
+        started = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        age = float(Path("/proc/uptime").read_text().split()[0]) - started / os.sysconf("SC_CLK_TCK")
+        time.sleep(max(3.0, 31 - age))
     for name in ("wireplumber", "pipewire"):
         for pid in pids(name):
             os.kill(pid, signal.SIGTERM)
@@ -621,12 +628,16 @@ def main() -> int:
                 print(f"[endurance] FAIL {failures[-1]}", flush=True)
                 try:
                     recover()
-                except (Failure, OSError, IndexError) as again:
+                except (Failure, OSError, subprocess.TimeoutExpired, IndexError) as again:
                     print(f"[endurance] no recovery: {again}", flush=True)
             if time.monotonic() > deadline + 60:
                 break
         time.sleep(1)
-        snapshots.append(snapshot())
+        try:
+            snapshots.append(snapshot())
+        except subprocess.TimeoutExpired as problem:
+            failures.append(f"round {round_number}, what it costs: {problem}")
+            continue
         print(f"[endurance] round {round_number}", json.dumps(snapshots[-1]), flush=True)
     api("stop", 5000)
     try:
