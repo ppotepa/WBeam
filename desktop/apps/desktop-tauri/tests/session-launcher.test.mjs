@@ -22,7 +22,6 @@ async function setup(over = {}) {
     },
     getStreamStats: async () => null,
     getEvdiDepsDoctor: async () => { world.doctorCalls += 1; return world.doctor ? world.doctor() : { ok: true, message: "" }; },
-    listTrainedProfiles: async () => { world.profileReads = (world.profileReads ?? 0) + 1; return world.profiles ?? []; },
     connectDevice: async (target, displayMode, config) => {
       world.requests.push({ serial: target.serial, displayMode, config });
       await world.onConnect?.(target);
@@ -104,8 +103,8 @@ test("extending works by itself where screen sharing can only mirror", async () 
   assert.equal((await mirrorOnly.launcher.start("tablet", "mirror", defaults)).ok, true);
 });
 
-test("legacy X11 capture is never started", async () => {
-  const { world, launcher } = await setup({ probe: probe("x11_gst", ["x11_gst"]) });
+test("a way of capturing that the panel does not know is never used", async () => {
+  const { world, launcher } = await setup({ probe: probe("other", ["other"]) });
   assert.equal((await launcher.start("tablet", "extend", defaults)).ok, false);
   assert.equal((await launcher.start("tablet", "mirror", defaults)).ok, false);
   assert.equal((await launcher.startAll(() => defaults)).started, 0);
@@ -142,7 +141,7 @@ test("several devices need the driver, one can use either method", () => {
   assert.equal(decideAutoConnectBackend(portal, 2).backend, null);
   assert.match(decideAutoConnectBackend(portal, 2).reason, /require EVDI/);
   assert.equal(decideAutoConnectBackend(portal, 1).backend, "wayland_portal");
-  assert.equal(decideAutoConnectBackend(probe("x11_gst", ["x11_gst"]), 1).backend, null);
+  assert.equal(decideAutoConnectBackend(probe("other", ["other"]), 1).backend, null);
 });
 
 test("starting all devices keeps touch off where it was switched off", async () => {
@@ -169,50 +168,4 @@ test("starting all gives each device its own size and format", async () => {
     ["a", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h265", size: "2560x1600", touch: true }],
     ["b", { captureBackend: "evdi", runtimeProfile: "adaptive", encoder: "h264", size: "1280x720", touch: true }],
   ]);
-});
-
-test("a saved profile that cannot be used fails only its own device", async () => {
-  const { world, session, launcher } = await setup({
-    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
-  });
-  const missing = { ...defaults, quality: "profile", profileKey: "gone" };
-  const result = await launcher.startAll((serial) => (serial === "a" ? missing : defaults));
-  assert.deepEqual(result, { started: 1, skipped: 0, failed: 1, reason: "" });
-  assert.deepEqual(world.requests.map((r) => r.serial), ["b"]);
-  assert.match(session.deviceActionErrors().a, /saved quality profile/);
-});
-
-test("starting all reads the saved profiles once, and only when a device uses one", async () => {
-  const profile = { ...defaults, quality: "profile", profileKey: "p1" };
-  const { world, launcher } = await setup({
-    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
-    profiles: [{ key: "p1", backend: "evdi" }],
-  });
-  assert.equal((await launcher.startAll(() => profile)).started, 2);
-  assert.equal(world.profileReads, 1);
-  assert.deepEqual(world.requests.map((r) => r.config.profileName), ["p1", "p1"]);
-  const plain = await setup({ devices: [device({ serial: "a", deviceId: "a" })] });
-  await plain.launcher.startAll(() => defaults);
-  assert.equal(plain.world.profileReads, undefined);
-});
-
-test("a profile measured for the other capture method starts under the method that is used", async () => {
-  const profiles = [
-    { key: "evdi-h264-20mbps-60fps", name: "evdi", backend: "evdi", encoder: "h264" },
-    { key: "wayland_portal-h264-20mbps-60fps", name: "portal", backend: "wayland_portal", encoder: "h264" },
-  ];
-  const { world, launcher } = await setup({
-    devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],
-    profiles,
-    probe: probe("evdi", ["evdi", "wayland_portal"]),
-  });
-  const portal = { ...defaults, backend: "wayland_portal", quality: "profile", profileKey: "wayland_portal-h264-20mbps-60fps" };
-  const result = await launcher.startAll((serial) => (serial === "a" ? portal : { ...defaults, quality: "profile", profileKey: "evdi-h264-20mbps-60fps" }));
-  assert.deepEqual(result, { started: 2, skipped: 0, failed: 0, reason: "" });
-  assert.deepEqual(world.requests.map((r) => r.config.profileName), ["evdi-h264-20mbps-60fps", "evdi-h264-20mbps-60fps"]);
-  // Later, a single start on the portal uses the same profile under its own key.
-  world.requests.length = 0;
-  assert.equal((await launcher.start("a", "extend", portal)).ok, true);
-  assert.equal(world.requests[0].config.captureBackend, "wayland_portal");
-  assert.equal(world.requests[0].config.profileName, "wayland_portal-h264-20mbps-60fps");
 });

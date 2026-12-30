@@ -14,10 +14,10 @@ const probe = (captureMode, availableBackends, supported = true) => ({
 test("explicit EVDI is valid even with a Portal default", () => {
   assert.equal(resolveSupportedBackend("evdi", probe("wayland_portal", ["wayland_portal", "evdi"])), "evdi");
 });
-test("auto picks a supported backend, never legacy X11", () => {
-  assert.equal(resolveSupportedBackend("auto", probe("x11_gst", ["x11_gst", "evdi"])), "evdi");
-  assert.equal(resolveSupportedBackend("auto", probe("x11_gst", ["x11_gst"])), null);
-  assert.equal(resolveSupportedBackend("x11_gst", probe("x11_gst", ["x11_gst", "evdi"])), null);
+test("auto picks a supported backend, never an unknown one", () => {
+  assert.equal(resolveSupportedBackend("auto", probe("other", ["other", "evdi"])), "evdi");
+  assert.equal(resolveSupportedBackend("auto", probe("other", ["other"])), null);
+  assert.equal(resolveSupportedBackend("other", probe("other", ["other", "evdi"])), null);
 });
 test("invalid or unavailable explicit selections are blocked", () => {
   assert.equal(resolveSupportedBackend("evdi", probe("wayland_portal", ["wayland_portal"])), null);

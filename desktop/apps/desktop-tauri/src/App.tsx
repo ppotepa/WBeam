@@ -24,7 +24,6 @@ import { createSessionManager } from "./managers/sessionManager";
 import {
   isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, touchProblem, type SessionOptions,
 } from "./managers/sessionOptions";
-import { safeUiText } from "./managers/uiText";
 import type { DeviceBasic, SessionUse } from "./types";
 
 const POLL_MS = 1200;
@@ -198,12 +197,12 @@ export default function App() {
 
       <div class="content">
         <Show when={session.error()}>
-          <p class="notice bad" role="alert">{safeUiText(session.error())}</p>
+          <p class="notice bad" role="alert">{session.error()}</p>
         </Show>
         <Show when={session.refreshError()}>
           <div class="notice warn" role="status">
             <strong>The list below may be out of date</strong>
-            <p>{safeUiText(session.refreshError())}</p>
+            <p>{session.refreshError()}</p>
           </div>
         </Show>
 
@@ -271,7 +270,7 @@ export default function App() {
                 </button>
               </Show>
             </Show>
-            <Show when={startAllNote()}><p class="notice warn" role="status">{safeUiText(startAllNote())}</p></Show>
+            <Show when={startAllNote()}><p class="notice warn" role="status">{startAllNote()}</p></Show>
 
             <ul class="devices" aria-label="Connected devices">
               <For each={serials()}>
@@ -314,7 +313,6 @@ export default function App() {
                 initial={optionsOf(serial)}
                 probe={session.hostProbe()}
                 inUse={isSessionActive(device().streamState)}
-                loadProfiles={(backend) => api.listTrainedProfiles(backend)}
                 onSave={(next) => saveOptions(serial, next)}
                 onClose={() => setOptionsFor(null)}
               />

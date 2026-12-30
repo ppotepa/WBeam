@@ -8,7 +8,6 @@ import Square from "lucide-solid/icons/square";
 import type { DeviceBasic, SessionUse } from "../types";
 import { isWirelessSerial, type DeviceView } from "../managers/deviceView";
 import { landscapeSize } from "../managers/sessionOptions";
-import { safeUiText } from "../managers/uiText";
 import { BatteryIcon, DeviceTypeIcon } from "./DeviceIndicators";
 import { DisplayPictogram } from "./DisplayPictogram";
 
@@ -73,12 +72,12 @@ export function DeviceCard(props: {
         <StateIcon tone={props.view.tone} />
         <div>
           <strong role="status">{props.view.title}</strong>
-          <Show when={props.view.detail}><p>{safeUiText(props.view.detail)}</p></Show>
+          <Show when={props.view.detail}><p>{props.view.detail}</p></Show>
         </div>
       </div>
 
       <Show when={props.error && stage() !== "working"}>
-        <p class="notice bad" role="alert">{safeUiText(props.error)}</p>
+        <p class="notice bad" role="alert">{props.error}</p>
       </Show>
 
       <Show when={stage() === "needs-app" || stage() === "needs-update"}>

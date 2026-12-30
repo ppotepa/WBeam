@@ -1,4 +1,4 @@
-import type { ConnectSessionConfig, DeviceBasic, SessionUse, TrainedProfile, VirtualDoctor } from "../types";
+import type { DeviceBasic, SessionUse, VirtualDoctor } from "../types";
 import type { HostApiManager } from "./hostApiManager";
 import type { createSessionManager, DeviceActionResult } from "./sessionManager";
 import { decideAutoConnectBackend } from "./autoconnectPolicy";
@@ -7,7 +7,7 @@ import { connectBlockReason } from "./deviceView";
 import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
 
 type Session = ReturnType<typeof createSessionManager>;
-type Api = Pick<HostApiManager, "getEvdiDepsDoctor" | "listTrainedProfiles">;
+type Api = Pick<HostApiManager, "getEvdiDepsDoctor">;
 
 const STALE = "The device list is out of date. Refresh it and try again.";
 const GONE = "The device was disconnected. Connect it again.";
@@ -52,14 +52,12 @@ export function createSessionLauncher(api: Api, session: Session) {
     const blocked = blockReason(device, backend);
     if (blocked || !backend) return refuse(serial, blocked);
 
-    let profiles: TrainedProfile[] = [];
     const result = await session.connectDevice(
       device,
       use === "mirror" ? "duplicate" : "virtual_monitor",
-      () => buildSessionConfig(use, options, device, backend, profiles),
+      () => buildSessionConfig(use, options, device, backend),
       async () => {
         if (backend === "evdi") await requireEvdi();
-        if (options.quality === "profile") profiles = await api.listTrainedProfiles(backend);
       },
     );
     await session.refreshSnapshot({ silent: true, forceDevices: true });
@@ -87,15 +85,6 @@ export function createSessionLauncher(api: Api, session: Session) {
         return { ...result, reason: err instanceof Error ? err.message : String(err) };
       }
     }
-    let profiles: TrainedProfile[] = [];
-    let profilesReason = "";
-    if (targets.some((serial) => optionsOf(serial).quality === "profile")) {
-      try {
-        profiles = await api.listTrainedProfiles(backend);
-      } catch (err) {
-        profilesReason = `Could not read the saved profiles: ${err instanceof Error ? err.message : String(err)}`;
-      }
-    }
     for (const serial of targets) {
       // The previous start can take seconds. Look again before each one, so an
       // unplugged or updated device is not started from an old entry.
@@ -107,17 +96,7 @@ export function createSessionLauncher(api: Api, session: Session) {
         result.skipped += 1;
         continue;
       }
-      const options = optionsOf(serial);
-      let config: ConnectSessionConfig;
-      try {
-        if (profilesReason && options.quality === "profile") throw new Error(profilesReason);
-        config = buildSessionConfig("extend", options, device, backend, profiles);
-      } catch (err) {
-        // Only this device fails; its card says why.
-        refuse(serial, err instanceof Error ? err.message : String(err));
-        result.failed += 1;
-        continue;
-      }
+      const config = buildSessionConfig("extend", optionsOf(serial), device, backend);
       const outcome = await session.connectDevice(device, "virtual_monitor", config);
       if (outcome.ok) result.started += 1;
       else result.failed += 1;

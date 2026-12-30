@@ -2,7 +2,7 @@ import { Show, createSignal, onMount, type JSX } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
 import type { HostProbeBrief } from "../types";
 import type { createEvdiSetup } from "../managers/evdiSetup";
-import { captureLabel, isSupportedCaptureMode, safeUiText } from "../managers/uiText";
+import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
 
 type EvdiSetup = ReturnType<typeof createEvdiSetup>;
@@ -16,13 +16,13 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
       <p class="hint">Adds displays without asking each time. You need it to use several devices at once.</p>
       <Show when={!props.setup.checking() || doctor()} fallback={<p role="status">Checking.</p>}>
         <p class={doctor()?.ok ? "notice ok" : "notice warn"} role="status">
-          {safeUiText(doctor()?.ok ? "Ready to use." : doctor()?.message ?? "Not checked yet.")}
+          {doctor()?.ok ? "Ready to use." : doctor()?.message ?? "Not checked yet."}
         </p>
       </Show>
       <Show when={doctor() && !doctor()?.ok}>
-        <Show when={doctor()?.installHint}><p class="hint">{safeUiText(doctor()?.installHint ?? "")}</p></Show>
+        <Show when={doctor()?.installHint}><p class="hint">{doctor()?.installHint}</p></Show>
         <Show when={(doctor()?.missingDeps.length ?? 0) > 0}>
-          <p class="hint">Missing: {safeUiText(doctor()?.missingDeps.join(", ") ?? "")}</p>
+          <p class="hint">Missing: {doctor()?.missingDeps.join(", ")}</p>
         </Show>
         <Show when={props.streamsActive}>
           <p class="notice warn">Stop all devices before you install the driver.</p>
@@ -33,7 +33,7 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
           <div role="status">
             <p class={`notice ${status().done ? (status().success ? "ok" : "bad") : ""}`}>
               <Show when={status().running}><Loader2 size={16} class="spinning" /> </Show>
-              {status().done && status().success ? "Installed." : safeUiText(status().message)}
+              {status().done && status().success ? "Installed." : status().message}
             </p>
             <Show when={status().running}><p class="hint">Your system may ask for an administrator password.</p></Show>
             <Show when={status().logs.length > 0}>
@@ -92,7 +92,7 @@ function KeyboardChoice(props: { readonly keyboard: ScreenKeyboard }) {
           <small>GNOME opens it when you select a text field. This is GNOME's own setting, so it stays on without a device too.</small>
         </span>
       </label>
-      <Show when={error()}><p class="notice bad" role="alert">{safeUiText(error())}</p></Show>
+      <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
     </Show>
   );
 }
@@ -131,7 +131,7 @@ function TouchSection(props: {
           This needs a permission for your whole user account. Afterwards every program that you run can imitate
           a keyboard and a mouse, not only this one. Steam sets the same permission.
         </p>
-        <Show when={error()}><p class="notice bad" role="alert">{safeUiText(error())}</p></Show>
+        <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">Your system asks for an administrator password.</p></Show>
         <div class="row">
           <button class="btn primary" disabled={busy()} onClick={() => void allow()}>
@@ -159,7 +159,7 @@ export function SettingsDialog(props: {
 }) {
   onMount(() => { if (!props.setup.installing()) void props.setup.check(); });
   const methods = () => props.probe.availableBackends.filter(isSupportedCaptureMode).map(captureLabel).join(", ") || "none";
-  const desktop = () => `${safeUiText(props.probe.desktop, "unsupported")}, ${safeUiText(props.probe.session, "legacy session")}`;
+  const desktop = () => `${props.probe.desktop}, ${props.probe.session}`;
   // Closing while the installer runs would hide its result.
   const close = () => { if (!props.setup.installing()) props.onClose(); };
   return (
@@ -168,7 +168,7 @@ export function SettingsDialog(props: {
         <h2>Settings</h2>
         {/* The first button stops the service, so the body takes the focus instead. */}
         <div class="dialog-body" tabindex="-1" data-initial-focus>
-          <Show when={props.error}><p class="notice bad" role="alert">{safeUiText(props.error)}</p></Show>
+          <Show when={props.error}><p class="notice bad" role="alert">{props.error}</p></Show>
           {props.serviceControls}
           <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />
           <Show when={props.probe.reachable}><TouchSection state={props.probe.touch} keyboard={props.keyboard} onAllow={props.onAllowTouch} /></Show>

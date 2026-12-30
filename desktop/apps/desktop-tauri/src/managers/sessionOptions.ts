@@ -1,6 +1,6 @@
 import type {
   CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, QualityMode,
-  SessionUse, TrainedProfile,
+  SessionUse,
 } from "../types";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
@@ -14,7 +14,6 @@ export type SessionOptions = {
   quality: QualityMode;
   fps: number;
   mbps: number;
-  profileKey: string;
   sizeId: string;
   touch: boolean;
   mainScreen: boolean;
@@ -29,7 +28,6 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   quality: "adaptive",
   fps: 60,
   mbps: 20,
-  profileKey: "",
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
@@ -54,11 +52,10 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
   const d = DEFAULT_SESSION_OPTIONS;
   return {
     backend: oneOf(value.backend, ["auto", "evdi", "wayland_portal"], d.backend),
-    codec: oneOf(value.codec, ["h264", "h265", "rawpng"], d.codec),
-    quality: oneOf(value.quality, ["adaptive", "manual", "profile"], d.quality),
+    codec: oneOf(value.codec, ["h264", "h265"], d.codec),
+    quality: oneOf(value.quality, ["adaptive", "manual"], d.quality),
     fps: clampInt(value.fps, 24, 120, d.fps),
     mbps: clampInt(value.mbps, 1, 200, d.mbps),
-    profileKey: typeof value.profileKey === "string" ? value.profileKey : d.profileKey,
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
@@ -148,18 +145,11 @@ export function sizeForPreset(device: DeviceBasic, sizeId: string): string | und
   return landscapeSize(first) ?? landscapeSize(second);
 }
 
-// Built-in profile keys start with the capture method they belong to.
-// The same profile under the other method has the other prefix.
-function profileKeyForBackend(key: string, backend: SupportedCaptureBackend): string {
-  return key.replace(/^(evdi|wayland_portal)-/, `${backend}-`);
-}
-
 export function buildSessionConfig(
   use: SessionUse,
   options: SessionOptions,
   device: DeviceBasic,
   backend: SupportedCaptureBackend,
-  profiles: readonly TrainedProfile[] = [],
 ): ConnectSessionConfig {
   // An extra display already takes the device's own size on the daemon side.
   // A mirrored one does not, so it always needs an explicit size.
@@ -173,12 +163,6 @@ export function buildSessionConfig(
       captureBackend: backend, encoder: options.codec, ...sized,
       manualFps: options.fps, manualBitrateKbps: options.mbps * 1000,
     };
-  }
-  if (options.quality === "profile") {
-    const key = profileKeyForBackend(options.profileKey, backend);
-    const profile = profiles.find((item) => item.key === key && item.backend === backend);
-    if (!profile) throw new Error("The saved quality profile is no longer available. Pick another one in Options.");
-    return { captureBackend: backend, profileName: profile.key, ...sized };
   }
   return { ...buildDefaultConnectConfig(backend), encoder: options.codec, ...sized };
 }

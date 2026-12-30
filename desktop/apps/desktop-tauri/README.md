@@ -48,6 +48,4 @@ compilation is a separate step (`npm run tauri -- build --no-bundle`).
 | `tests/` | Node-based behavior and source-contract checks |
 
 See [security boundaries](../../../docs/SECURITY_RELEASE.md) and the
-[repository map](../../../docs/repo-structure.md). X11 helpers and the startup
-notice remain for legacy handling; current release capture choices are EVDI
-and Wayland Portal.
+[repository map](../../../docs/repo-structure.md).

@@ -15,7 +15,7 @@ test("driver setup is reachable and blocked while streams run", () => {
   assert.match(settings, /disabled=\{props\.setup\.installing\(\) \|\| !doctor\(\)\?\.actionable \|\| props\.streamsActive\}/);
 });
 
-test("native EVDI check bypasses the legacy X11 virtual doctor", () => {
+test("the driver check of the panel is the EVDI one", () => {
   assert.match(main, /evdi_deps_check,/);
   assert.match(native, /async fn evdi_deps_check\(/);
   assert.match(native, /virtual-deps-check\.sh/);

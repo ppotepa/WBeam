@@ -6,7 +6,6 @@ mod branding;
 #[path = "../../../../../host/rust/crates/wbeamd-core/src/domain/device_name.rs"]
 mod device_name;
 mod device_setup;
-mod profiles;
 mod process_timeout;
 mod service;
 mod stream_stats;
@@ -18,14 +17,13 @@ use crate::adb::{
     resolve_stream_port_for_serial, touch_blocked,
 };
 use crate::device_setup::{adb_connect_device, adb_pair_device, device_install_app};
-use crate::profiles::{find_trained_profile, list_trained_profiles, migrate_legacy_profiles_once};
 use crate::service::{
     service_install, service_ready_for_device_actions, service_start, service_status, service_stop,
     service_uninstall,
 };
 use crate::stream_stats::device_stream_stats;
 use crate::virtual_monitor::{
-    evdi_deps_check, virtual_doctor, virtual_install_deps_start, virtual_install_deps_status,
+    evdi_deps_check, virtual_install_deps_start, virtual_install_deps_status,
 };
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,8 +97,6 @@ pub(crate) struct StartConfigPatch {
     pub(crate) fps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bitrate_kbps: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) intra_only: Option<bool>,
 }
 
 impl StartConfigPatch {
@@ -110,7 +106,6 @@ impl StartConfigPatch {
             && self.size.is_none()
             && self.fps.is_none()
             && self.bitrate_kbps.is_none()
-            && self.intra_only.is_none()
     }
 }
 
@@ -216,17 +211,6 @@ pub(crate) fn wbeam_config_value(key: &str) -> Option<String> {
 pub(crate) fn wbeam_config_u16(key: &str, default: u16) -> u16 {
     wbeam_config_value(key)
         .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(default)
-}
-
-pub(crate) fn wbeam_config_bool(key: &str, default: bool) -> bool {
-    wbeam_config_value(key)
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
         .unwrap_or(default)
 }
 
@@ -414,7 +398,6 @@ fn normalize_encoder_name(value: Option<String>) -> Option<String> {
     let normalized = match trimmed.as_str() {
         "h264" => "h264",
         "h265" => "h265",
-        "rawpng" | "raw-png" => "rawpng",
         _ => return None,
     };
     Some(normalized.to_string())
@@ -438,14 +421,6 @@ fn normalize_size_name(value: Option<String>) -> Option<String> {
     Some(format!("{width}x{height}"))
 }
 
-fn normalize_profile_selector(value: Option<String>) -> Option<String> {
-    value
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-}
-
 fn normalize_runtime_profile(value: Option<String>) -> Option<String> {
     let trimmed = value
         .as_deref()
@@ -467,17 +442,6 @@ fn normalize_display_mode_param(mode: &str) -> Option<&'static str> {
         "virtual_mirror" | "virtual-duplicate" | "virtual_duplicate" => Some("virtual_mirror"),
         _ => None,
     }
-}
-
-fn is_virtual_mode(mode: &str) -> bool {
-    matches!(
-        mode,
-        "virtual" | "virtual_monitor" | "virtual_mirror" | "virtual-duplicate" | "virtual_duplicate"
-    )
-}
-
-fn should_skip_virtual_doctor(mode: &str, is_wayland_portal: bool) -> bool {
-    is_wayland_portal && is_virtual_mode(mode)
 }
 
 fn append_start_query_params(
@@ -625,11 +589,6 @@ fn daemon_post_action(
 }
 
 #[tauri::command]
-fn ping() -> &'static str {
-    "pong"
-}
-
-#[tauri::command]
 fn host_name() -> String {
     Command::new("hostname")
         .output()
@@ -703,7 +662,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
 
     let body = String::from_utf8_lossy(&output.stdout);
     let json: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    // Filter the daemon's legacy backend names out of the user-facing API.
+    // Only the ways of capturing that the panel knows.
     let available_backends = json
         .get("available_backends")
         .and_then(|v| v.as_array())
@@ -779,7 +738,7 @@ fn resolve_supported_capture_backend(
             if available("wayland_portal") {
                 return Ok("wayland_portal");
             }
-            Err("Neither EVDI nor Wayland Portal is available; legacy X11 cannot be selected.".to_string())
+            Err("Neither EVDI nor Wayland Portal is available.".to_string())
         }
         _ => Err("Unsupported capture backend. Select EVDI or Wayland Portal.".to_string()),
     }
@@ -811,12 +770,11 @@ mod capture_backend_policy_tests {
     }
 
     #[test]
-    fn auto_never_resolves_to_legacy() {
-        let host = probe("x11_gst", &["x11_gst", "evdi"]);
+    fn a_way_of_capturing_that_the_panel_does_not_know_is_never_used() {
+        let host = probe("other", &["other", "evdi"]);
         assert_eq!(resolve_supported_capture_backend(Some("auto"), &host).unwrap(), "evdi");
-        let only_legacy = probe("x11_gst", &["x11_gst"]);
-        assert!(resolve_supported_capture_backend(None, &only_legacy).is_err());
-        assert!(resolve_supported_capture_backend(Some("x11_gst"), &host).is_err());
+        assert!(resolve_supported_capture_backend(None, &probe("other", &["other"])).is_err());
+        assert!(resolve_supported_capture_backend(Some("other"), &host).is_err());
     }
 
     #[test]
@@ -869,95 +827,6 @@ fn ensure_supported_display_mode(
         effective_stream_port,
         normalized_mode,
         msg,
-    )
-}
-
-#[allow(dead_code)]
-fn validate_legacy_x11_virtual_mode_support(
-    serial: &str,
-    stream_port: u16,
-    effective_stream_port: u16,
-    normalized_mode: &str,
-) -> Result<(), String> {
-    let host_probe = host_probe_brief_blocking();
-    let is_wayland_portal = host_probe.capture_mode == "wayland_portal";
-    if !is_virtual_mode(normalized_mode)
-        || should_skip_virtual_doctor(normalized_mode, is_wayland_portal)
-    {
-        return Ok(());
-    }
-
-    let doctor = crate::virtual_monitor::virtual_doctor_blocking(Some(serial.to_string()), Some(effective_stream_port))?;
-    if !doctor.ok {
-        let msg = if !doctor.install_hint.trim().is_empty() {
-            format!("Virtual monitor unavailable: {}", doctor.install_hint)
-        } else {
-            format!("Virtual monitor unavailable: {}", doctor.message)
-        };
-        return reject_device_connect(
-            serial,
-            stream_port,
-            effective_stream_port,
-            normalized_mode,
-            msg,
-        );
-    }
-
-    let resolver = doctor.resolver.as_str();
-    let is_real_output = resolver == "linux_x11_real_output";
-    let is_monitor_object = resolver == "linux_x11_monitor_object_experimental";
-    if !is_real_output && !is_monitor_object {
-        let msg = format!(
-            "Virtual monitor backend is unsupported for connect. Active resolver={}. {}",
-            doctor.resolver, doctor.install_hint
-        );
-        return reject_device_connect(
-            serial,
-            stream_port,
-            effective_stream_port,
-            normalized_mode,
-            msg,
-        );
-    }
-    if is_monitor_object && !wbeam_config_bool("WBEAM_X11_ALLOW_MONITOR_OBJECT", false) {
-        let msg = "Virtual monitor fallback (xrandr --setmonitor) is experimental and disabled by default. Use a real RandR output backend (EVDI) or explicitly set WBEAM_X11_ALLOW_MONITOR_OBJECT=1.".to_string();
-        return reject_device_connect(
-            serial,
-            stream_port,
-            effective_stream_port,
-            normalized_mode,
-            msg,
-        );
-    }
-    if is_monitor_object {
-        connect_log(
-            serial,
-            effective_stream_port,
-            "virtual monitor fallback active: xrandr --setmonitor (simulated monitor)",
-        );
-    }
-    Ok(())
-}
-
-// The release path uses the selected capture backend, not the host's default
-// session. Portal handles virtual sources and EVDI manages its own devices;
-// the legacy X11 doctor must not gate these supported capture backends.
-fn validate_virtual_mode_support(
-    serial: &str,
-    stream_port: u16,
-    effective_stream_port: u16,
-    normalized_mode: &str,
-    capture_backend: &str,
-) -> Result<(), String> {
-    if matches!(capture_backend, "evdi" | "wayland_portal") {
-        return Ok(());
-    }
-    reject_device_connect(
-        serial,
-        stream_port,
-        effective_stream_port,
-        normalized_mode,
-        "Unsupported capture backend: use EVDI or Wayland Portal".to_string(),
     )
 }
 
@@ -1021,7 +890,6 @@ async fn device_connect(
     display_mode: Option<String>,
     connect_encoder: Option<String>,
     connect_size: Option<String>,
-    connect_profile_name: Option<String>,
     connect_runtime_profile: Option<String>,
     connect_capture_backend: Option<String>,
     connect_manual_fps: Option<u32>,
@@ -1035,7 +903,7 @@ async fn device_connect(
         let _guard = guard;
         device_connect_blocking(
             serial, stream_port, display_mode, connect_encoder, connect_size,
-            connect_profile_name, connect_runtime_profile, connect_capture_backend,
+            connect_runtime_profile, connect_capture_backend,
             connect_manual_fps, connect_manual_bitrate_kbps, device_id, touch, main_screen,
         )
     })
@@ -1050,7 +918,6 @@ fn device_connect_blocking(
     display_mode: Option<String>,
     connect_encoder: Option<String>,
     connect_size: Option<String>,
-    connect_profile_name: Option<String>,
     connect_runtime_profile: Option<String>,
     connect_capture_backend: Option<String>,
     connect_manual_fps: Option<u32>,
@@ -1077,32 +944,13 @@ fn device_connect_blocking(
     }
     let host_probe = host_probe_brief_blocking();
     let supported_backend = resolve_supported_capture_backend(connect_capture_backend.as_deref(), &host_probe)?;
-    let selected_profile = normalize_profile_selector(connect_profile_name);
-    let mut start_patch = StartConfigPatch {
+    let start_patch = StartConfigPatch {
         profile: normalize_runtime_profile(connect_runtime_profile),
         encoder: normalize_encoder_name(connect_encoder),
         size: normalize_size_name(connect_size),
         fps: connect_manual_fps.map(|f| f.clamp(24, 120)),
         bitrate_kbps: connect_manual_bitrate_kbps.map(|b| b.clamp(1_000, 300_000)),
-        intra_only: None,
     };
-    if start_patch.profile.is_none() {
-        if let Some(selector) = selected_profile.as_deref() {
-            let profile_backend = supported_backend;
-            let profile = find_trained_profile(selector, profile_backend)?
-                .ok_or_else(|| format!("trained profile not found: {selector}"))?;
-            start_patch.encoder = normalize_encoder_name(Some(profile.encoder.clone()));
-            if start_patch.encoder.is_none() {
-                return Err(format!(
-                    "trained profile '{}' has unsupported encoder '{}'",
-                    profile.name, profile.encoder
-                ));
-            }
-            start_patch.fps = Some(profile.fps.max(1));
-            start_patch.bitrate_kbps = Some(profile.bitrate_kbps.max(100));
-            start_patch.intra_only = Some(profile.intra_only);
-        }
-    }
     let chosen_mode = display_mode.unwrap_or_else(|| "duplicate".to_string());
     let normalized_mode = chosen_mode.trim().to_lowercase();
     ensure_supported_display_mode(&serial, stream_port, effective_stream_port, &normalized_mode)?;
@@ -1110,19 +958,17 @@ fn device_connect_blocking(
         "device_connect",
         "begin",
         &format!(
-            "serial={} requested_port={} effective_port={} requested_mode={} profile={} runtime_profile={} encoder={} size={}",
+            "serial={} requested_port={} effective_port={} requested_mode={} runtime_profile={} encoder={} size={}",
             serial,
             stream_port,
             effective_stream_port,
             normalized_mode,
-            selected_profile.as_deref().unwrap_or("-"),
             start_patch.profile.as_deref().unwrap_or("-"),
             start_patch.encoder.as_deref().unwrap_or("-"),
             start_patch.size.as_deref().unwrap_or("-")
         ),
     );
     connect_log(&serial, effective_stream_port, "device_connect begin");
-    validate_virtual_mode_support(&serial, stream_port, effective_stream_port, &normalized_mode, supported_backend)?;
     let extends = normalized_mode == "virtual_monitor";
     // Both only where the streamer can tell which display the device shows.
     let main_screen = main_screen == Some(true) && extends && supported_backend == "evdi";
@@ -1340,79 +1186,11 @@ pub(crate) fn or_unknown(value: Option<String>) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-// NOSONAR S3776 - Session detection intentionally tries env, loginctl and fallback probes
-fn detect_session_type_for_notice() -> Option<String> {
-    if let Some(kind) = normalized_env_value("XDG_SESSION_TYPE") {
-        return Some(kind);
-    }
-    if let Some(kind) = session_type_from_loginctl() {
-        return Some(kind);
-    }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return Some("wayland".to_string());
-    }
-    if std::env::var_os("DISPLAY").is_some() {
-        return Some("x11".to_string());
-    }
-    None
-}
-
-fn normalized_env_value(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty())
-}
-
-fn session_type_from_loginctl() -> Option<String> {
-    let session_id = std::env::var("XDG_SESSION_ID").ok()?;
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let output = Command::new("loginctl")
-        .args(["show-session", trimmed, "-p", "Type", "--value"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .to_ascii_lowercase();
-    if value.is_empty() {
-        return None;
-    }
-    Some(value)
-}
-
-fn should_show_x11_startup_notice() -> bool {
-    if !wbeam_config_bool("WBEAM_X11_STARTUP_NOTICE", true) {
-        return false;
-    }
-    detect_session_type_for_notice().as_deref() == Some("x11")
-}
-
-fn show_x11_startup_notice_window(app: &tauri::AppHandle) {
-    const LABEL: &str = "x11-startup-notice";
-    if app.get_webview_window(LABEL).is_some() {
-        return;
-    }
-    let _ = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("x11-warning.html".into()))
-        .title(format!("{} - X11 Legacy Notice", branding::APP_NAME))
-        .inner_size(560.0, 260.0)
-        .resizable(false)
-        .always_on_top(true)
-        .center()
-        .build();
-}
-
 fn main() {
     // Before GTK starts, which reads them.
     for (name, value) in start_environment(|name| std::env::var(name).ok()) {
         std::env::set_var(name, value);
     }
-    migrate_legacy_profiles_once();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -1421,16 +1199,11 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        // Legacy X11 notice is intentionally not registered in release UI.
-        // Its implementation remains in the repository for future cleanup.
         .invoke_handler(tauri::generate_handler![
-            ping,
             host_name,
             list_devices_basic,
             service_status,
             host_probe_brief,
-            list_trained_profiles,
-            virtual_doctor,
             evdi_deps_check,
             virtual_install_deps_start,
             virtual_install_deps_status,

@@ -10,7 +10,7 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-// Checks and installs the EVDI driver. The legacy X11 doctor is never used.
+// Checks and installs the EVDI driver.
 export function createEvdiSetup(api: Api, hooks: { onInstalled: () => void }) {
   const [doctor, setDoctor] = createSignal<VirtualDoctor | null>(null);
   const [checking, setChecking] = createSignal(false);

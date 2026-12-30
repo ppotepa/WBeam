@@ -191,7 +191,6 @@ pub(crate) fn run_virtual_install_job() {
     }
 }
 
-// EVDI-specific release diagnostic. Legacy virtual_doctor remains available.
 #[tauri::command]
 pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -231,87 +230,6 @@ pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
     })
     .await
     .map_err(|e| format!("EVDI diagnostic worker failed: {e}"))?
-}
-
-#[tauri::command]
-pub(crate) async fn virtual_doctor(
-    serial: Option<String>,
-    stream_port: Option<u16>,
-) -> Result<VirtualDoctor, String> {
-    tauri::async_runtime::spawn_blocking(move || virtual_doctor_blocking(serial, stream_port))
-        .await
-        .map_err(|e| format!("virtual doctor worker failed: {e}"))?
-}
-
-pub(crate) fn virtual_doctor_blocking(
-    serial: Option<String>,
-    stream_port: Option<u16>,
-) -> Result<VirtualDoctor, String> {
-    let control_port = crate::wbeam_control_port();
-    let mut url = format!("http://127.0.0.1:{control_port}/v1/virtual/doctor");
-    let mut params: Vec<String> = Vec::new();
-    if let Some(s) = serial {
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            params.push(format!("serial={}", crate::encode_query_component(trimmed)));
-        }
-    }
-    if let Some(port) = stream_port {
-        if port > 0 {
-            params.push(format!("stream_port={port}"));
-        }
-    }
-    if !params.is_empty() {
-        url.push('?');
-        url.push_str(&params.join("&"));
-    }
-
-    let output = crate::curl()
-        .args(["-fsS", "--max-time", "2", &url])
-        .output()
-        .map_err(|e| format!("virtual_doctor curl failed: {e}"))?;
-    if !output.status.success() {
-        return Err("virtual_doctor API unavailable".to_string());
-    }
-    let body = String::from_utf8_lossy(&output.stdout);
-    let json: Value =
-        serde_json::from_str(&body).map_err(|e| format!("virtual_doctor invalid json: {e}"))?;
-    Ok(VirtualDoctor {
-        ok: json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
-        message: json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("virtual_doctor returned no message")
-            .to_string(),
-        actionable: json
-            .get("actionable")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        host_backend: json
-            .get("host_backend")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
-        resolver: json
-            .get("resolver")
-            .and_then(|v| v.as_str())
-            .unwrap_or("none")
-            .to_string(),
-        missing_deps: json
-            .get("missing_deps")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| item.as_str().map(ToString::to_string))
-                    .collect::<Vec<String>>()
-            })
-            .unwrap_or_default(),
-        install_hint: json
-            .get("install_hint")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-    })
 }
 
 #[tauri::command]

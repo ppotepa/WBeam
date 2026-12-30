@@ -59,19 +59,11 @@ test("a chosen size and fixed quality reach the request", () => {
   assert.equal(buildSessionConfig("extend", { ...defaults, sizeId: "1280x800" }, device(), "evdi").size, "1280x800");
 });
 
-test("a saved profile must still exist for the same capture method", () => {
-  const options = { ...defaults, quality: "profile", profileKey: "p1" };
-  const profile = { key: "p1", backend: "evdi", encoder: "h264" };
-  assert.equal(buildSessionConfig("extend", options, device(), "evdi", [profile]).profileName, "p1");
-  assert.throws(() => buildSessionConfig("extend", options, device(), "wayland_portal", [profile]), /no longer available/);
-  assert.throws(() => buildSessionConfig("extend", options, device(), "evdi", []), /no longer available/);
-});
-
 test("mirroring never uses the driver that only adds displays", () => {
   assert.equal(resolveUseBackend("mirror", way("evdi"), probe()), "wayland_portal");
   assert.equal(resolveUseBackend("mirror", way("auto"), probe("evdi", ["evdi"])), null);
   assert.equal(resolveUseBackend("extend", way("evdi"), probe()), "evdi");
-  assert.equal(resolveUseBackend("extend", way("auto"), probe("x11_gst", ["x11_gst"])), null);
+  assert.equal(resolveUseBackend("extend", way("auto"), probe("other", ["other"])), null);
 });
 
 test("a desktop that can't add a display extends with the driver", () => {
@@ -136,8 +128,11 @@ test("options are remembered per device", () => {
 test("damaged or outdated saved options fall back field by field", () => {
   assert.deepEqual(loadSessionOptions("tablet", memory("{broken")), { ...defaults });
   assert.deepEqual(loadSessionOptions("tablet", memory("[1]")), { ...defaults });
-  const raw = JSON.stringify({ tablet: { backend: "x11_gst", codec: "vp9", fps: 9999, mbps: "7", sizeId: "gone", quality: "manual" } });
+  const raw = JSON.stringify({ tablet: { backend: "other", codec: "vp9", fps: 9999, mbps: "7", sizeId: "gone", quality: "manual" } });
   assert.deepEqual(loadSessionOptions("tablet", memory(raw)), { ...defaults, fps: 120, quality: "manual" });
+  // Choices that are gone fall back to Automatic.
+  const removed = JSON.stringify({ tablet: { quality: "profile", profileKey: "p1", codec: "rawpng" } });
+  assert.deepEqual(loadSessionOptions("tablet", memory(removed)), { ...defaults });
   const blocked = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
   assert.deepEqual(loadSessionOptions("tablet", blocked), { ...defaults });
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
