@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Plays the part of the app: takes a picture from the streamer, proves the key and sends input.
+"""Plays the part of the app: takes a picture from the streamer, proves the key, asks the
+computer for its proof and sends input.
 
 picture_client.py PORT KEY SECONDS [--touch X Y] [--save FILE]     (X and Y from 0 to 1)
 Prints one line of JSON about what arrived.
@@ -55,6 +56,13 @@ class Connection:
         self.socket.sendall(body + hmac.new(self.key, signed, hashlib.sha256).digest()[:16])
         self.sent += 1
 
+    def check_computer(self) -> None:
+        """The first frame after AUTH has to show that the computer has the key too."""
+        _, _, flags, _, _, size = FRAME.unpack(self.read(FRAME.size))
+        proof = hmac.new(self.key, b"computer" + self.session, hashlib.sha256).digest()[:16]
+        if not flags & AUX or not hmac.compare_digest(self.read(size), b"\0" + proof):
+            raise ConnectionError("the computer did not prove the key")
+
     def touch(self, fingers: list[tuple[int, float, float]]) -> None:
         message = struct.pack(">I", int(time.monotonic() * 1000) & 0xFFFFFFFF)
         for number, x, y in fingers:
@@ -104,8 +112,6 @@ def play(arguments) -> dict:
             time.sleep(0.2)
     result.update(version=link.version, size=[link.width, link.height], fps=link.fps,
                   offers=[name for bit, name in FLAGS.items() if link.flags & bit])
-    link.send(AUTH, b"\x03")
-    link.send(VIEW, struct.pack(">HH", link.width, link.height))
     # Taps when the test window is there. A GNOME without a mouse of its own, as
     # in the test, loses the first two taps of a new window.
     steps = []
@@ -116,6 +122,9 @@ def play(arguments) -> dict:
     pictures_from = None
     sound = []
     try:
+        link.send(AUTH, b"\x03")
+        link.check_computer()
+        link.send(VIEW, struct.pack(">HH", link.width, link.height))
         while True:
             _, _, flags, number, _, size = FRAME.unpack(link.read(FRAME.size))
             payload = link.read(size)
