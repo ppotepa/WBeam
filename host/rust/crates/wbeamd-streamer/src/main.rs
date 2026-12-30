@@ -33,7 +33,7 @@ use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::pick_encoder;
 use gnome::SharedPlacement;
 use input::{Picture, TouchInput, Viewed};
-use pipeline::{make_pipeline, on_first_encoded_frame};
+use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
 use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
@@ -216,6 +216,12 @@ async fn run() -> Result<()> {
     let listener = transport::listen(args.port)
         .with_context(|| format!("bind video listener at 127.0.0.1:{}", args.port))?;
     let listen_address = listener.local_addr()?;
+    // A service that dies takes its streamer along: the signal with which it
+    // stops one itself, so sound and display are put back the same way.
+    let service = read_service(std::io::BufReader::new(std::io::stdin()), || {
+        // SAFETY: a signal to this very process.
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+    });
     gst::init()?;
 
     let cfg = resolve_profile(&args)?;
@@ -243,7 +249,7 @@ async fn run() -> Result<()> {
     }
 
     let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
-    control.listen_stdin();
+    control.listen(service);
 
     let bus = pipeline.bus().context("pipeline bus")?;
 

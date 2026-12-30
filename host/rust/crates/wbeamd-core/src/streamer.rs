@@ -4,6 +4,10 @@ use super::*;
 
 /// Write the data rates to the streamer as they come.
 async fn write_rates(mut streamer: ChildStdin, mut rates: mpsc::UnboundedReceiver<u32>) {
+    // From this line on the streamer ends with its input, so with the service.
+    if streamer.write_all(b"attached\n").await.is_err() {
+        return;
+    }
     while let Some(kbps) = rates.recv().await {
         if streamer.write_all(format!("bitrate {kbps}\n").as_bytes()).await.is_err() {
             return;
