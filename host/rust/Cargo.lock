@@ -2522,6 +2522,7 @@ dependencies = [
  "gstreamer-video",
  "libc",
  "rand",
+ "serde_json",
  "tokio",
  "tracing",
  "wayland-backend",

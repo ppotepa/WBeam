@@ -53,6 +53,7 @@ fn test_dir() -> &'static PathBuf {
              *'adb-'*'wm size'*)\n\
              [ -e \"$dir/devices/$2\" ] || exit 1\n\
              printf 'Physical size: 1440x900\\nPhysical density: 320\\n';;\n\
+             *getprop*ro.product.model*) echo 'Testpad 11';;\n\
              *'wm size'*)\n\
              case \"$2\" in *-slow) sleep 3;; esac\n\
              printf 'Physical size: %s\\nPhysical density: 320\\n' \"${2%%-*}\";;\n\
@@ -885,6 +886,8 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     session.wait(2, STATE_STREAMING).await;
     let launches = session.lines("launches");
     assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
+    // The desktop shows the device under its model.
+    assert!(launches[0].contains("--device-name=Testpad 11"), "{}", launches[0]);
     assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
     assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
     // Named for mirroring, GNOME shows the screen itself.

@@ -57,8 +57,9 @@ const OURS: &str = "Virtual-waybeam-";
 
 /// What to show.
 pub(crate) enum Show {
-    /// A new display of this size, for the device with this number.
-    NewDisplay { display_id: u32, size: (u32, u32) },
+    /// A new display of this size, for the device with this number, which the
+    /// desktop's settings show under its name.
+    NewDisplay { display_id: u32, size: (u32, u32), device_name: Option<String> },
     /// The screen at this connector, or else the desktop's first one.
     Monitor(Option<String>),
 }
@@ -209,11 +210,12 @@ fn run(
 
     // Dropped, the object would still be there; kept for the sake of reading.
     let _stream: ZkdeScreencastStreamUnstableV1 = match show {
-        Show::NewDisplay { display_id, size: (width, height) } => {
+        Show::NewDisplay { display_id, size: (width, height), device_name } => {
             let name = format!("waybeam-{display_id}");
             state.shown = format!("Virtual-{name}");
             screencast.stream_virtual_output_with_description(
-                name, "WayBeam display".into(), width as i32, height as i32, 1.0, CURSOR_EMBEDDED,
+                name, format!("WayBeam {}", device_name.as_deref().unwrap_or("display")),
+                width as i32, height as i32, 1.0, CURSOR_EMBEDDED,
                 &qh, (),
             )
         }

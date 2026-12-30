@@ -102,12 +102,15 @@ impl PreparedCapture {
 }
 
 /// `monitor` is the screen to mirror on GNOME; the main one without it.
-pub async fn prepare_capture(cfg: &ResolvedConfig, monitor: Option<&str>) -> Result<PreparedCapture> {
+pub async fn prepare_capture(
+    cfg: &ResolvedConfig, monitor: Option<&str>, device_name: Option<&str>,
+) -> Result<PreparedCapture> {
     match cfg.capture_backend {
         CaptureBackend::Gnome => new_gnome_display().await,
         CaptureBackend::Kde if backend::kwin::available() => {
             let size = (cfg.width, cfg.height);
-            kde_screen(Show::NewDisplay { display_id: cfg.display_id, size }, false)
+            let device_name = device_name.map(str::to_string);
+            kde_screen(Show::NewDisplay { display_id: cfg.display_id, size, device_name }, false)
         }
         CaptureBackend::Kde => {
             println!(
