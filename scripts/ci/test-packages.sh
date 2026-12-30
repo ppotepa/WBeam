@@ -26,6 +26,8 @@ look() {
   # Users of packages do not have a source checkout.
   "$root/wbeam" host build 2>/dev/null && false
   grep -q '^Exec=waybeam-desktop$' "$tmp/out/usr/share/applications/waybeam.desktop"
+  # KDE compares this with the real path of the program.
+  [[ -x "$tmp/out$(sed -n 's/^Exec=//p' "$tmp/out/usr/share/applications/waybeam-streamer.desktop")" ]]
 }
 
 build() {

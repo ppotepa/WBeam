@@ -51,6 +51,7 @@ stage_files() {
   put 0755 "$work/waybeam" usr/bin/waybeam
   put 0755 "$work/waybeam-desktop" usr/bin/waybeam-desktop
   put 0644 "$ROOT_DIR/config/waybeam.desktop" usr/share/applications/waybeam.desktop
+  put 0644 "$ROOT_DIR/config/waybeam-streamer.desktop" usr/share/applications/waybeam-streamer.desktop
   put 0644 "$ROOT_DIR/docs/assets/wbeam.svg" usr/share/icons/hicolor/scalable/apps/waybeam.svg
   put 0644 "$ROOT_DIR/README.md" usr/share/doc/waybeam/README.md
   put 0644 "$ROOT_DIR/docs/USER_GUIDE.md" usr/share/doc/waybeam/USER_GUIDE.md
@@ -129,6 +130,7 @@ cp -a "$stage/." %{buildroot}/
 /usr/bin/waybeam-desktop
 /usr/lib/waybeam
 /usr/share/applications/waybeam.desktop
+/usr/share/applications/waybeam-streamer.desktop
 /usr/share/icons/hicolor/scalable/apps/waybeam.svg
 %doc /usr/share/doc/waybeam
 SPEC

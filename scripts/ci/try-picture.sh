@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Extends a real GNOME desktop without a screen, a graphics card or a device:
-# the service adds a display, a stand-in for the app shows it and touches it.
-#   try-picture.sh ROOT      as root in a container with gnome-shell, pipewire and python3-gi (gtk3)
-# ROOT is /usr/lib/waybeam or a checkout with built programs.
+# Extends a real desktop without a screen or a device: the service adds a
+# display, a stand-in for the app shows it and touches it.
+#   try-picture.sh ROOT [gnome|kde]     as root in a container with that desktop,
+#                                       pipewire and python3-gi (gtk3)
+# ROOT is /usr/lib/waybeam or a checkout with built programs. KDE also needs a
+# render device; without a graphics card "modprobe vgem" on the computer makes one.
 set -Eeuo pipefail
 trap 'echo "[picture][FAIL] line $LINENO" >&2; tail -n 25 /tmp/picture/{service,shell,window}.log >&2 2>/dev/null || true' ERR
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(realpath "${1:?the directory of WayBeam}")"
+desktop="${2:-gnome}"
 
 if [[ "$(id -u)" == 0 ]]; then
   # GNOME asks for a system bus, and takes this directory as a sign of systemd-logind.
   rm -rf /run/systemd/seats
   if [[ ! -S /run/dbus/system_bus_socket ]]; then mkdir -p /run/dbus && dbus-daemon --system --fork; fi
+  if [[ "$desktop" == kde && ! -e /usr/share/applications/waybeam-streamer.desktop ]]; then
+    sed "s#^Exec=.*#Exec=$root/bin/wbeamd-streamer#" "$here/../../config/waybeam-streamer.desktop" \
+      > /usr/share/applications/waybeam-streamer.desktop
+  fi
   id tester >/dev/null 2>&1 || useradd -m tester
   exec setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester bash "$0" "$@"
 fi
@@ -24,18 +31,24 @@ log=/tmp/picture
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 until_true() { local i; for ((i = 0; i < 100; i++)); do "$@" && return 0; sleep 0.2; done; echo "[picture] waited in vain: $*" >&2; return 1; }
 
-export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
+export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
 pipewire > $log/pipewire.log 2>&1 &
 wireplumber > $log/wireplumber.log 2>&1 &
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x720 > $log/shell.log 2>&1 &
-until_true gdbus introspect --session --dest org.gnome.Mutter.ScreenCast --object-path /org/gnome/Mutter/ScreenCast > /dev/null 2>&1
-until_true grep -q 'GNOME Shell started' $log/shell.log
-
-displays() {
-  gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig \
-    --method org.gnome.Mutter.DisplayConfig.GetCurrentState | grep -o "'is-current'" | wc -l
-}
-[[ "$(displays)" == 1 ]]
+if [[ "$desktop" == gnome ]]; then
+  export XDG_CURRENT_DESKTOP=GNOME
+  gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x720 > $log/shell.log 2>&1 &
+  until_true grep -q 'GNOME Shell started' $log/shell.log
+  displays() {
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig \
+      --method org.gnome.Mutter.DisplayConfig.GetCurrentState | grep -o "'is-current'" | wc -l
+  }
+else
+  export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
+  LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen > $log/shell.log 2>&1 &
+  until_true test -S "$XDG_RUNTIME_DIR/wayland-0"
+  displays() { kscreen-doctor -o 2> /dev/null | grep -c Output: || true; }
+fi
+until_true eval '[[ "$(displays)" == 1 ]]'
 
 WBEAM_ROOT="$root" "$root/host/scripts/run_wbeamd.sh" 5001 5000 > $log/service.log 2>&1 &
 until_true curl -fsS http://127.0.0.1:5001/v1/health > $log/health.json 2> /dev/null
@@ -43,7 +56,7 @@ ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-
 
 key=00112233445566778899aabbccddeeff
 (umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=0 audio=0 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
-ask -X POST 'http://127.0.0.1:5001/v1/start?capture_backend=gnome&display_mode=virtual_monitor' -H 'Content-Type: application/json' \
+ask -X POST "http://127.0.0.1:5001/v1/start?capture_backend=$desktop&display_mode=virtual_monitor" -H 'Content-Type: application/json' \
   -d '{"encoder":"h264","size":"1600x1000","fps":60}' > $log/start.json || { cat $log/start.json; false; }
 
 # Somebody without the key gets no picture and does not disturb the real app.
@@ -68,4 +81,4 @@ grep -q '^touch-end' $log/window.txt
 
 ask -X POST http://127.0.0.1:5001/v1/stop > /dev/null
 until_true eval '[[ "$(displays)" == 1 ]]'
-echo "[picture][PASS] $(. /etc/os-release && echo "$PRETTY_NAME"), $(gnome-shell --version)"
+echo "[picture][PASS] $(. /etc/os-release && echo "$PRETTY_NAME"), $desktop"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Not for the menu: KDE lets only programs that such a file names add a display and pass on touches.
+Type=Application
+Name=WayBeam
+Exec=/usr/lib/waybeam/bin/wbeamd-streamer
+Icon=waybeam
+NoDisplay=true
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input

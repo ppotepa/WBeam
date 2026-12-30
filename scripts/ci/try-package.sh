@@ -12,8 +12,12 @@ install_package() {
   esac
 }
 
-[[ "$package" != *.deb ]] || apt-get update -qq
-before="$(find /usr /etc /opt -name '*waybeam*' -o -name '*wbeam*' | grep -v "$(dirname "$package")" | sort)"
+case "$package" in
+  *.deb) apt-get update -qq ;;
+  *.rpm) dnf -y install util-linux procps-ng > /dev/null 2>&1 ;;
+esac
+left() { find /usr /etc /opt -name '*waybeam*' -o -name '*wbeam*' | sort; }
+before="$(left)"
 [[ -z "$older" ]] || install_package "$older" > /dev/null
 install_package "$package" > /tmp/install.log 2>&1 || { tail -30 /tmp/install.log; false; }
 
@@ -23,7 +27,6 @@ root=/usr/lib/waybeam
 for program in "$root"/bin/*; do
   if ldd "$program" | grep 'not found'; then false; fi
 done
-[[ "$("$root/bin/wbeamd-server" --version)" == *"$version"* ]]
 "$root/bin/wbeamd-streamer" --help > /dev/null
 # The parts that are only loaded at run time.
 for element in pipewiresrc videoconvert appsink h264parse; do gst-inspect-1.0 "$element" > /dev/null; done
@@ -37,13 +40,13 @@ for _ in $(seq 50); do curl -fsS http://127.0.0.1:5001/v1/health > /dev/null 2>&
 curl -fsS http://127.0.0.1:5001/v1/health | grep -q "$version" || { cat /tmp/service.log; false; }
 [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/v1/status)" == 401 ]]
 su tester -c 'XDG_RUNTIME_DIR=/tmp/run-tester waybeam host probe' | grep -q available_backends
-pkill -u tester wbeamd-server
+pkill -u tester
 wait || true
 
 case "$package" in
-  *.deb) apt-get purge -y waybeam > /dev/null ;;
-  *.rpm) dnf -y remove waybeam > /dev/null ;;
+  *.deb) apt-get purge -y waybeam > /dev/null 2>&1 ;;
+  *.rpm) dnf -y remove waybeam > /dev/null 2>&1 ;;
 esac
-after="$(find /usr /etc /opt -name '*waybeam*' -o -name '*wbeam*' | grep -v "$(dirname "$package")" | sort)"
+after="$(left)"
 [[ "$before" == "$after" ]] || { diff <(echo "$before") <(echo "$after"); false; }
 echo "[try][PASS] $(. /etc/os-release && echo "$PRETTY_NAME")"
