@@ -47,9 +47,23 @@ public class ConnectionScreenTest {
         assertEquals(Kind.NOT_FOUND, kind());
     }
 
-    @Test public void onlyAMissingComputerHasAnAction() {
+    @Test public void aComputerOnTheCableWithoutAPictureIsNotCalledMissing() {
+        in.reachable = false;
+        in.cable = Kind.CABLE_WAITING;
+        assertEquals(Kind.CABLE_WAITING, kind());
+    }
+
+    @Test public void someoneWithOnlyTheCableIsSentToTheReleasesPage() {
+        in.versionsDiffer = true;
+        assertEquals(Kind.VERSIONS_DIFFER, kind());
+        in.byCable = true;
+        assertEquals(Kind.VERSIONS_DIFFER_BY_CABLE, kind());
+        assertEquals(R.string.screen_releases, kind().action);
+    }
+
+    @Test public void onlyAMissingComputerIsTriedAgain() {
         for (Kind kind : Kind.values()) {
-            assertEquals(kind.name(), kind == Kind.NOT_FOUND, kind.canTryAgain);
+            assertEquals(kind.name(), kind == Kind.NOT_FOUND, kind.action == R.string.screen_try_again);
         }
     }
 

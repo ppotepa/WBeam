@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
-import { HostApiManager } from "./hostApiManager";
+import { HostApiManager, type ServiceAction } from "./hostApiManager";
 import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
 import type {
@@ -18,7 +18,7 @@ const EMPTY_PROBE: HostProbeBrief = {
   evdiAvailable: false,
 };
 
-type DeviceActionName = "connect" | "disconnect" | "install";
+type DeviceActionName = "connect" | "disconnect" | "install" | "usb";
 type DisplayMode = "virtual_monitor" | "duplicate";
 
 export type DeviceActionResult =
@@ -156,7 +156,8 @@ export function createSessionManager(api: HostApiManager) {
   // Errors of disconnect and install still describe something that went wrong.
   function clearStartErrorsOfStreaming(list: DeviceBasic[]): void {
     for (const device of list) {
-      if (isStreaming(device.streamState) && errorSources.get(device.serial) === "connect") {
+      const source = errorSources.get(device.serial);
+      if ((isStreaming(device.streamState) && source === "connect") || (device.usbState === "ready" && source === "usb")) {
         setDeviceActionError(device.serial, "");
       }
     }
@@ -291,7 +292,7 @@ export function createSessionManager(api: HostApiManager) {
     setServiceRefreshError("");
   }
 
-  async function callServiceAction(action: "service_install" | "service_uninstall" | "service_start" | "service_stop") {
+  async function callServiceAction(action: ServiceAction) {
     setServiceBusy(true);
     setError("");
     ++serviceStatusRequestId; // discard a pre-action poll already in flight
@@ -311,15 +312,7 @@ export function createSessionManager(api: HostApiManager) {
     setError("");
     ++serviceStatusRequestId; // invalidate service status fetched before upgrade
     try {
-      if (service().installed && service().active) {
-        try {
-          await api.serviceAction("service_stop");
-        } catch {
-          // Continue upgrade path even if stop races/fails.
-        }
-      }
-      await api.serviceAction("service_install");
-      await api.serviceAction("service_start");
+      await api.serviceAction("service_update");
       await refreshSnapshot();
     } catch (err) {
       setError(actionErrorMessage(err));
@@ -389,6 +382,10 @@ export function createSessionManager(api: HostApiManager) {
     });
   }
 
+  async function connectUsb(device: DeviceBasic): Promise<DeviceActionResult> {
+    return runDeviceAction(device, "usb", () => api.connectUsb(device.serial));
+  }
+
   async function disconnectDevice(device: DeviceBasic): Promise<DeviceActionResult> {
     return runDeviceAction(device, "disconnect", async () => {
       await api.disconnectDevice(device);
@@ -417,6 +414,7 @@ export function createSessionManager(api: HostApiManager) {
     callServiceAction,
     upgradeService,
     connectDevice,
+    connectUsb,
     disconnectDevice,
     unreadyDevices,
     streamStats,

@@ -79,6 +79,8 @@ function rethrowOwnTimeout(err: unknown): never {
   throw err;
 }
 
+export type ServiceAction = "service_install" | "service_uninstall" | "service_start" | "service_stop" | "service_update";
+
 export class HostApiManager {
   async getHostName(): Promise<string> {
     return withTimeout(invoke<string>("host_name"), 1500, "host_name");
@@ -109,9 +111,10 @@ export class HostApiManager {
     }
   }
 
-  async serviceAction(action: "service_install" | "service_uninstall" | "service_start" | "service_stop"): Promise<ServiceStatus> {
+  async serviceAction(action: ServiceAction): Promise<ServiceStatus> {
     try {
-      return await withTimeout(invoke<ServiceStatus>(action), 12000, action); // NOSONAR - S6551: dynamic action names are intentional
+      // Longer than the native side takes at most, so that its own answer arrives.
+      return await withTimeout(invoke<ServiceStatus>(action), action === "service_update" ? 80000 : 30000, action);
     } catch (err) {
       throw new Error(normalizeApiError(err, "service"));
     }
@@ -350,6 +353,15 @@ export class HostApiManager {
   // Files dragged over the window. GTK gives the place in the page's own pixels.
   async onFileDrop(handle: (drag: FileDrag) => void): Promise<() => void> {
     return getCurrentWebview().onDragDropEvent(({ payload }) => handle(payload));
+  }
+
+  // Switches a device without USB debugging over, so that its app answers.
+  async connectUsb(serial: string): Promise<void> {
+    try {
+      await withTimeout(invoke("usb_connect", { serial }), 15_000, "usb_connect");
+    } catch (err) {
+      rethrowOwnTimeout(err);
+    }
   }
 
   async connectWireless(address: string): Promise<string> {

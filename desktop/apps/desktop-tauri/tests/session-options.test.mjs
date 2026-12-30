@@ -210,4 +210,7 @@ test("sound and the shared clipboard go with a start only when the user turned t
   assert.ok(!plain.audio && !plain.clipboard);
   const both = buildSessionConfig("mirror", { ...defaults, audio: true, clipboard: true }, device(), "wayland_portal");
   assert.ok(both.audio && both.clipboard);
+  // Over Wi-Fi without encryption the key could be read, so the clipboard stays here.
+  const open = device({ serial: "192.168.1.20:5555" });
+  assert.ok(!buildSessionConfig("mirror", { ...defaults, clipboard: true }, open, "wayland_portal").clipboard);
 });

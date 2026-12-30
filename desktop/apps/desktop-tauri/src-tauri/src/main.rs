@@ -25,7 +25,7 @@ use crate::device_setup::{
     pairing_qr,
 };
 use crate::service::{
-    service_install, service_ready_for_device_actions, service_start, service_status, service_stop,
+    service_install, service_ready_for_device_actions, service_start, service_status, service_stop, service_update,
     service_uninstall,
 };
 use crate::stream_stats::device_stream_stats;
@@ -1150,21 +1150,17 @@ fn device_connect_blocking(
     connect_log(&serial, effective_stream_port, "device_connect begin");
     // Both only where the streamer can tell which display the device shows.
     let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "evdi");
-    let wants_touch = touch == Some(true)
-        && input_possible(supported_backend, extends, host_probe.touch)
-        && match touch_blocked(&serial) {
-            None => true,
-            Some(reason) => {
-                connect_log(&serial, effective_stream_port, &format!("touch stays off: {reason}"));
-                false
-            }
-        };
-    let allowed = touch::Allowed {
-        touch: wants_touch,
+    let wanted = touch::Allowed {
+        touch: touch == Some(true) && input_possible(supported_backend, extends, host_probe.touch),
         main_screen,
         clipboard: clipboard == Some(true),
         audio: audio == Some(true),
     };
+    let blocked = (wanted.touch || wanted.clipboard).then(|| touch_blocked(&serial)).flatten();
+    if let Some(reason) = blocked {
+        connect_log(&serial, effective_stream_port, &format!("touch and clipboard stay off: {reason}"));
+    }
+    let allowed = wanted.unless_exposed(blocked.is_some());
     let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), allowed)?;
     adb_prepare_connect(&serial, effective_stream_port, &key)?;
     connect_log(
@@ -1186,6 +1182,18 @@ fn device_connect_blocking(
         connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
         let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), allowed)?;
         adb_prepare_connect(&serial, port, &key)?;
+        // Over the cable the service sends the key, from the new session file.
+        if adb::is_cable(&serial) {
+            daemon_start_connect(
+                &serial,
+                stream_port,
+                port,
+                &normalized_mode,
+                &start_patch,
+                Some(supported_backend),
+                monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+            )?;
+        }
         effective_stream_port = port;
     }
     ui_service_log(
@@ -1202,6 +1210,29 @@ fn device_connect_blocking(
         &format!("device_connect ok response='{}'", resp),
     );
     Ok(resp)
+}
+
+/// "Connect" for a device on the cable without USB debugging: the service
+/// switches it over, and its app answers.
+#[tauri::command]
+async fn usb_connect(serial: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service_ready_for_device_actions()?;
+        let id = encode_query_component(&serial);
+        let url = format!("http://127.0.0.1:{}/v1/usb-connect?id={id}", wbeam_control_port());
+        let output = curl()
+            .args(["-fsS", "--max-time", "5", "-X", "POST", &url])
+            .output()
+            .map_err(|e| format!("curl failed: {e}"))?;
+        adb::invalidate_devices_cache();
+        if !output.status.success() {
+            connect_log(&serial, 0, &format!("usb-connect failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+            return Err("@usb-connect-failed".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("usb_connect worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1414,6 +1445,7 @@ fn main() {
             virtual_install_deps_status,
             device_connect,
             device_disconnect,
+            usb_connect,
             device_install_app,
             device_stream_stats,
             touch::touch_allow,
@@ -1440,7 +1472,8 @@ fn main() {
             service_install,
             service_uninstall,
             service_start,
-            service_stop
+            service_stop,
+            service_update
         ])
         .run(tauri::generate_context!())
         .expect("failed to run tauri app");

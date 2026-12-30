@@ -9,6 +9,9 @@ use gstreamer::prelude::*;
 use crate::capture::{GnomeView, PipeWireStream, Source};
 use crate::cli::ResolvedConfig;
 
+/// The element whose caps set the size of a new display, while it runs.
+pub(crate) const SIZE_FILTER: &str = "gnome_size";
+
 pub fn build_source(stream: &PipeWireStream, cfg: &ResolvedConfig) -> Result<gst::Element> {
     let src = gst::ElementFactory::make("pipewiresrc")
         .name("src")
@@ -40,6 +43,7 @@ fn from_gnome(src: gst::Element, cfg: &ResolvedConfig, new_display: bool) -> Res
     }
     src.set_property("name", "pipewire");
     let filter = gst::ElementFactory::make("capsfilter")
+        .name(SIZE_FILTER)
         .property("caps", caps.build())
         .build()
         .context("capsfilter missing")?;

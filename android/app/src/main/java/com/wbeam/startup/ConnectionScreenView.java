@@ -16,25 +16,27 @@ public final class ConnectionScreenView {
     private final TextView title;
     private final TextView text;
     private final View progress;
-    private final Button tryAgainButton;
+    private final Button actionButton;
     private final Button detailsButton;
     private final View detailsPanel;
     private final TextView detailsText;
     private boolean visible;
+    private ConnectionScreen.Kind shown;
 
-    public ConnectionScreenView(Activity activity, Runnable onTryAgain) {
+    public ConnectionScreenView(Activity activity, Runnable onTryAgain, Runnable onGetApp) {
         this.activity = activity;
         root = activity.findViewById(R.id.connectionScreen);
         title = activity.findViewById(R.id.connectionTitle);
         text = activity.findViewById(R.id.connectionText);
         progress = activity.findViewById(R.id.connectionProgress);
-        tryAgainButton = activity.findViewById(R.id.connectionTryAgain);
+        actionButton = activity.findViewById(R.id.connectionTryAgain);
         detailsButton = activity.findViewById(R.id.connectionDetailsButton);
         detailsPanel = activity.findViewById(R.id.connectionDetails);
         detailsText = activity.findViewById(R.id.connectionDetailsText);
         visible = root.getVisibility() == View.VISIBLE;
 
-        tryAgainButton.setOnClickListener(v -> onTryAgain.run());
+        actionButton.setOnClickListener(v -> (shown == ConnectionScreen.Kind.VERSIONS_DIFFER_BY_CABLE
+                ? onGetApp : onTryAgain).run());
         detailsButton.setOnClickListener(v -> {
             boolean show = detailsPanel.getVisibility() != View.VISIBLE;
             detailsPanel.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -48,11 +50,15 @@ public final class ConnectionScreenView {
             hide();
             return;
         }
+        shown = kind;
         setText(title, format(kind.title, screen.titleDetail));
         setText(text, format(kind.text, screen.textDetail));
         setText(detailsText, details);
         progress.setVisibility(kind.busy ? View.VISIBLE : View.GONE);
-        tryAgainButton.setVisibility(kind.canTryAgain ? View.VISIBLE : View.GONE);
+        if (kind.action != 0) {
+            setText(actionButton, activity.getString(kind.action));
+        }
+        actionButton.setVisibility(kind.action != 0 ? View.VISIBLE : View.GONE);
         if (!visible) {
             visible = true;
             root.animate().cancel(); // a running fade-out would hide the screen again

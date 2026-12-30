@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) const SERVICE_NAME: &str = "wbeam-daemon";
 
@@ -228,7 +228,7 @@ pub(crate) fn systemctl_user(args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user").args(args);
     apply_systemctl_user_env(&mut cmd);
-    let output = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(8), "systemctl")?;
+    let output = crate::process_timeout::command_output_timeout(&mut cmd, Duration::from_secs(20), "systemctl")?;
 
     if output.status.success() {
         return Ok(());
@@ -571,6 +571,47 @@ fn service_install_blocking() -> Result<ServiceStatus, String> {
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", SERVICE_NAME])?;
     Ok(service_status_blocking())
+}
+
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Puts this version's service in the place of the one that runs. systemd does it
+/// as one job, so a slow computer can't leave the old one stopped and the new one
+/// not started, whatever becomes of this program.
+#[tauri::command]
+pub(crate) async fn service_update() -> Result<ServiceStatus, String> {
+    let guard = ServiceActionGuard::acquire()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        service_update_blocking()
+    })
+    .await
+    .map_err(|e| format!("service_update worker failed: {e}"))?
+}
+
+fn service_update_blocking() -> Result<ServiceStatus, String> {
+    crate::ui_service_log("service_update", "begin", "");
+    service_install_blocking()?;
+    let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
+    let before = systemctl_show_prop("InvocationID");
+    systemctl_user(&["restart", "--no-block", SERVICE_NAME])?;
+    let deadline = Instant::now() + UPDATE_TIMEOUT;
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(250));
+        let run = systemctl_show_prop("InvocationID");
+        if run.is_some() && run != before {
+            match systemctl_state("is-active").as_deref() {
+                Some("active") => {
+                    crate::ui_service_log("service_update", "ok", "");
+                    return Ok(service_status_blocking());
+                }
+                Some("failed") => break,
+                _ => {}
+            }
+        }
+    }
+    crate::ui_service_log("service_update", "error", "the new service did not start in time");
+    Err("@service-unreachable".to_string())
 }
 
 #[tauri::command]

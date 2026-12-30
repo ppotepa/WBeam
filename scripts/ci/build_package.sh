@@ -50,6 +50,7 @@ stage_files() {
   printf '#!/bin/sh\nWBEAM_ROOT=/usr/lib/waybeam exec /usr/lib/waybeam/bin/wbeam-desktop-tauri "$@"\n' > "$work/waybeam-desktop"
   put 0755 "$work/waybeam" usr/bin/waybeam
   put 0755 "$work/waybeam-desktop" usr/bin/waybeam-desktop
+  put 0644 "$ROOT_DIR/config/70-wbeam-cable.rules" usr/lib/udev/rules.d/70-wbeam-cable.rules
   put 0644 "$ROOT_DIR/config/waybeam.desktop" usr/share/applications/waybeam.desktop
   put 0644 "$ROOT_DIR/config/waybeam-streamer.desktop" usr/share/applications/waybeam-streamer.desktop
   put 0644 "$ROOT_DIR/docs/assets/wbeam.svg" usr/share/icons/hicolor/scalable/apps/waybeam.svg
@@ -68,7 +69,7 @@ DESCRIPTION="WayBeam shows an extra display of a Linux Wayland desktop on an And
 
 # Library packages are found in the programs; these are only loaded at run time.
 DEB_DEPENDS="adb, curl, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly, gstreamer1.0-pipewire, pipewire-bin"
-DEB_RECOMMENDS="pkexec"
+DEB_RECOMMENDS="pkexec, libmtp-runtime"
 DEB_SUGGESTS="libevdi1 | libevdi0, evdi-dkms"
 RPM_REQUIRES=(android-tools curl gstreamer1-plugins-base gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 pipewire-gstreamer pipewire-utils)
 
@@ -117,6 +118,7 @@ SPEC
     printf 'Requires: %s\n' "${RPM_REQUIRES[@]}"
     cat <<SPEC
 Recommends:     polkit
+Recommends:     libmtp
 
 %description
 $(sed 's/^ //' <<< "$DESCRIPTION")
@@ -129,6 +131,7 @@ cp -a "$stage/." %{buildroot}/
 /usr/bin/waybeam
 /usr/bin/waybeam-desktop
 /usr/lib/waybeam
+/usr/lib/udev/rules.d/70-wbeam-cable.rules
 /usr/share/applications/waybeam.desktop
 /usr/share/applications/waybeam-streamer.desktop
 /usr/share/icons/hicolor/scalable/apps/waybeam.svg

@@ -106,11 +106,12 @@ def play(arguments) -> dict:
                   offers=[name for bit, name in FLAGS.items() if link.flags & bit])
     link.send(AUTH, b"\x03")
     link.send(VIEW, struct.pack(">HH", link.width, link.height))
-    # Two taps when the test window is there. GNOME may use up the first one to learn of the touch screen.
+    # Taps when the test window is there. A GNOME without a mouse of its own, as
+    # in the test, loses the first two taps of a new window.
     steps = []
     if arguments.touch:
         x, y = arguments.touch
-        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, [])]
+        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, []), (8.0, [(0, x, y)]), (8.1, [])]
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
     sound = []

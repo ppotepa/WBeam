@@ -208,6 +208,16 @@ test("service action updates the cached key so polling can detect a changed daem
   assert.equal(session.service().summary, "running");
 });
 
+test("an update of the service is one action, so that nothing can stop between the old and the new one", async () => {
+  const actions = [];
+  const session = createSessionManager(api({
+    serviceAction: async (action) => { actions.push(action); return service; },
+  }));
+  await session.refreshSnapshot();
+  await session.upgradeService();
+  assert.deepEqual(actions, ["service_update"]);
+});
+
 test("service action cannot be overwritten by an older pending poll", async () => {
   let resolveOld;
   let notifyFirst;

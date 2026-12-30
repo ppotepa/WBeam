@@ -15,6 +15,10 @@ public final class ConnectionScreen {
         LOOKING(R.string.screen_looking_title, R.string.screen_looking_text, true, false),
         NOT_FOUND(R.string.screen_not_found_title, R.string.screen_not_found_text, false, true),
         VERSIONS_DIFFER(R.string.screen_versions_title, R.string.screen_versions_text, false, false),
+        /** By cable the computer cannot install the app, so the user is sent to get it. */
+        VERSIONS_DIFFER_BY_CABLE(
+                R.string.screen_versions_title, R.string.screen_versions_cable_text, false,
+                R.string.screen_releases),
         IDLE(R.string.screen_idle_title, R.string.screen_idle_text, false, false),
         STARTING(R.string.screen_starting_title, R.string.screen_starting_text, true, false),
         RECONNECTING(R.string.screen_reconnecting_title, R.string.screen_reconnecting_text, true, false),
@@ -22,19 +26,27 @@ public final class ConnectionScreen {
         CODEC_UNSUPPORTED(R.string.screen_codec_title, R.string.screen_codec_text, false, false),
         SIZE_UNSUPPORTED(R.string.screen_size_title, R.string.screen_size_text, false, false),
         HOST_ERROR(R.string.screen_error_title, R.string.screen_error_text, false, false),
-        HOST_ERROR_UNKNOWN(R.string.screen_error_title, R.string.screen_error_unknown_text, false, false);
+        HOST_ERROR_UNKNOWN(R.string.screen_error_title, R.string.screen_error_unknown_text, false, false),
+        CABLE_WAITING(R.string.screen_cable_title, R.string.screen_cable_text, false, false),
+        CABLE_PORT_BUSY(R.string.screen_cable_busy_title, R.string.screen_cable_busy_text, false, false),
+        CABLE_BROKEN(R.string.screen_cable_broken_title, R.string.screen_cable_broken_text, false, false);
 
         public final int title;
         public final int text;
         /** Something is happening by itself, so waiting makes sense. */
         public final boolean busy;
-        public final boolean canTryAgain;
+        /** The label of the button, 0 without one. */
+        public final int action;
 
         Kind(int title, int text, boolean busy, boolean canTryAgain) {
+            this(title, text, busy, canTryAgain ? R.string.screen_try_again : 0);
+        }
+
+        Kind(int title, int text, boolean busy, int action) {
             this.title = title;
             this.text = text;
             this.busy = busy;
-            this.canTryAgain = canTryAgain;
+            this.action = action;
         }
     }
 
@@ -44,6 +56,8 @@ public final class ConnectionScreen {
         public boolean polled;
         public boolean reachable;
         public boolean versionsDiffer;
+        /** The session is that of a cable without USB debugging. */
+        public boolean byCable;
         public String daemonState;
         /** From {@link HostErrorTracker}. */
         public String hostError;
@@ -51,6 +65,8 @@ public final class ConnectionScreen {
         public String hostName;
         public LocalVideoState video;
         public long nowMs;
+        /** What the cable without USB debugging has to say instead, or null. */
+        public Kind cable;
     }
 
     public final Kind kind;
@@ -67,11 +83,14 @@ public final class ConnectionScreen {
         if (in.video.isShowing()) {
             return of(Kind.HIDDEN);
         }
+        if (in.cable != null) {
+            return of(in.cable);
+        }
         if (!in.reachable) {
             return of(in.polled ? Kind.NOT_FOUND : Kind.LOOKING);
         }
         if (in.versionsDiffer) {
-            return of(Kind.VERSIONS_DIFFER);
+            return of(in.byCable ? Kind.VERSIONS_DIFFER_BY_CABLE : Kind.VERSIONS_DIFFER);
         }
         if (LocalVideoState.isActive(in.daemonState)) {
             return resolveActive(in);

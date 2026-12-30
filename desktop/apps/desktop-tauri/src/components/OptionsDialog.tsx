@@ -4,7 +4,7 @@ import encoderOptions from "../config/connect-encoder-options.json";
 import { mirrorsSilently, resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
-  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem,
+  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem, exposedKey,
   type SessionOptions,
 } from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
@@ -173,7 +173,7 @@ export function OptionsDialog(props: {
             </label>
             <label class="choice">
               <input type="checkbox" checked={options().clipboard} onChange={(e) => patch({ clipboard: e.currentTarget.checked })} />
-              <span><strong>{t("options.clipboard")}</strong><small>{t("options.clipboardHint")}</small></span>
+              <span><strong>{t("options.clipboard")}</strong><small>{exposedKey(props.device) || t("options.clipboardHint")}</small></span>
             </label>
           </fieldset>
 
