@@ -8,6 +8,10 @@ ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 PATH="$PATH:/usr/sbin:/sbin"
 # shellcheck source=scripts/evdi-compat.sh
 source "$ROOT_DIR/scripts/evdi-compat.sh"
+# The ports come from where the panel and ./waybeam read them.
+# shellcheck source=host/scripts/wbeam_config.sh
+source "$ROOT_DIR/host/scripts/wbeam_config.sh"
+wbeam_load_config "$ROOT_DIR"
 
 BACKEND="${WBEAM_INSTALL_BACKEND:-auto}"
 YES=0
@@ -32,6 +36,8 @@ EVDI_STATE="unknown"
 ENCODER_STATE="unknown"
 DEVICE_STATE="pending"
 REBOOT_REQUIRED=0
+# Ports given as options, to be written into the user's settings.
+PORT_SETTINGS=()
 SELECTED_ANDROID_SERIAL=""
 
 usage() {
@@ -55,6 +61,7 @@ Options:
   --skip-device         leave out the device
   --control-port P      port of the service (5001)
   --stream-port P       first port for pictures (5000)
+                        Both go into ~/.config/wbeam/wbeam.conf.
   -h, --help            this text
 
 GNOME 43 and newer adds the display itself. KDE Plasma 6 does it after a
@@ -629,18 +636,22 @@ parse_args() {
         ;;
       --control-port)
         CONTROL_PORT="${2:-}"
+        PORT_SETTINGS+=("WBEAM_CONTROL_PORT=${2:-}")
         shift 2
         ;;
       --control-port=*)
         CONTROL_PORT="${1#*=}"
+        PORT_SETTINGS+=("WBEAM_CONTROL_PORT=${1#*=}")
         shift
         ;;
       --stream-port)
         STREAM_PORT="${2:-}"
+        PORT_SETTINGS+=("WBEAM_STREAM_PORT=${2:-}")
         shift 2
         ;;
       --stream-port=*)
         STREAM_PORT="${1#*=}"
+        PORT_SETTINGS+=("WBEAM_STREAM_PORT=${1#*=}")
         shift
         ;;
       -h|--help)
@@ -656,8 +667,30 @@ parse_args() {
   done
 }
 
+# Before anything is built: the service could not start, and the other one would
+# answer in its place.
+check_control_port() {
+  [[ "$DEVICE_ONLY" -eq 0 && "$SKIP_SERVICE" -eq 0 ]] || return 0
+  port_of_another_account "$CONTROL_PORT" || return 0
+  err "port $CONTROL_PORT belongs to another account on this computer. Run this again with other ports, for example: ./install-waybeam --control-port 5101 --stream-port 5100"
+  [[ "$DRY_RUN" -eq 1 ]]
+}
+
+# The panel and ./waybeam have to use the same ports as the service.
+keep_ports() {
+  [[ "${#PORT_SETTINGS[@]}" -gt 0 && "$DRY_RUN" -eq 0 ]] || return 0
+  local file="${XDG_CONFIG_HOME:-$HOME/.config}/wbeam/wbeam.conf" setting
+  mkdir -p "$(dirname "$file")"
+  touch "$file"
+  for setting in "${PORT_SETTINGS[@]}"; do
+    sed -i "/^[[:space:]]*${setting%%=*}[[:space:]]*=/d" "$file"
+    printf '%s\n' "$setting" >> "$file"
+  done
+}
+
 main() {
   parse_args "$@"
+  export WBEAM_CONTROL_PORT="$CONTROL_PORT" WBEAM_STREAM_PORT="$STREAM_PORT"
   BACKEND="$(normalize_backend "$BACKEND")"
   cd "$ROOT_DIR"
   detect_os
@@ -665,8 +698,10 @@ main() {
   detect_evdi
   detect_encoder
   print_probe
+  check_control_port
   print_plan
   confirm_plan
+  keep_ports
 
   install_system_deps
   allow_cable_without_debugging

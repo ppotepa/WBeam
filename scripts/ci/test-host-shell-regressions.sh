@@ -76,7 +76,12 @@ printf '#!/bin/sh\necho 4242\n' > "$tmp/bin/id"; chmod +x "$tmp/bin/id"
 if WBEAM_CONTROL_PORT="$port" "$runtime/wbeam" host probe 2> "$tmp/probe.err"; then false; fi
 [[ ! -e "$tmp/curl.log" ]]
 grep -Fq 'another account' "$tmp/probe.err"
-rm "$tmp/bin/id"
+# The installer stops before it builds anything, and names the way out.
+printf '#!/bin/sh\n' > "$tmp/bin/systemctl"; chmod +x "$tmp/bin/systemctl"
+if HOME="$tmp/home" WBEAM_CONTROL_PORT="$port" bash "$ROOT_DIR/scripts/install-wizard.sh" \
+  --yes --skip-system-deps --skip-build --skip-device > /dev/null 2> "$tmp/install.err"; then false; fi
+grep -Fq -- '--control-port' "$tmp/install.err"
+rm "$tmp/bin/id" "$tmp/bin/systemctl"
 kill "$listener"
 
 # The user's settings go before the defaults, but never decide the version.
@@ -113,6 +118,17 @@ grep -Fq 'Environment=WBEAM_CAPTURE_BACKEND=evdi' "$tmp/evdi.log"
 [[ ! -e "$XDG_DATA_HOME/applications" ]]
 status=0; bash "$installer" --dry-run --backend x11 > /dev/null 2>&1 || status=$?
 [[ "$status" -ne 0 ]]
+
+# Ports chosen at installation are the ones that ./waybeam and the panel use
+# afterwards, and a later run of the installer keeps them.
+printf '#!/bin/sh\n' > "$tmp/bin/systemctl"; chmod +x "$tmp/bin/systemctl"
+setup=(--yes --skip-system-deps --skip-build --skip-device)
+HOME="$tmp/home" bash "$installer" "${setup[@]}" --control-port 5601 --stream-port=5600 > /dev/null
+"$runtime/wbeam" host probe > /dev/null
+grep -Fxq 'http://127.0.0.1:5601/v1/host-probe' "$tmp/curl.log"
+HOME="$tmp/home" bash "$installer" "${setup[@]}" > /dev/null
+grep -Eq 'run_wbeamd.sh" 5601 5600$' "$tmp/home/.config/systemd/user/wbeam-daemon.service"
+rm -r "$tmp/bin/systemctl" "$XDG_CONFIG_HOME/wbeam" "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/icons"
 
 # Device lists: Wi-Fi serials can contain a space, and an empty list has no rows.
 mkdir -p "$tmp/adb"
@@ -177,7 +193,8 @@ shell_function() { awk -v start="$2() {" '$0 == start { on = 1 } on { print } on
 # last line (main) is dropped, so its ROOT_DIR finds evdi-compat.sh there.
 [[ "$(tail -n 1 "$ROOT_DIR/scripts/install-wizard.sh")" == 'main "$@"' ]]
 wizard_tree="$tmp/wizard-tree"
-mkdir -p "$wizard_tree/scripts" "$tmp/evdi-bin"
+mkdir -p "$wizard_tree/scripts" "$wizard_tree/host/scripts" "$tmp/evdi-bin"
+cp "$ROOT_DIR/host/scripts/wbeam_config.sh" "$wizard_tree/host/scripts/"
 cp "$ROOT_DIR/scripts/evdi-compat.sh" "$wizard_tree/scripts/"
 sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$wizard_tree/scripts/install-wizard.sh"
 cat > "$tmp/evdi-bin/sudo" <<'MOCK'
@@ -241,6 +258,7 @@ evdi_log="$tmp/evdi-steps.log"
   cp "$ROOT_DIR/config/waybeam.desktop" "$tree/config/"
   touch "$tree/docs/assets/wbeam.svg"
   cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
+  cp "$ROOT_DIR/host/scripts/wbeam_config.sh" "$tree/host/scripts/"
   sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"
   source "$tree/scripts/install-wizard.sh"
   CONTROL_PORT=5001 STREAM_PORT=5000 BACKEND=auto
@@ -263,8 +281,9 @@ evdi_log="$tmp/evdi-steps.log"
 # dollar sign. (GLib itself can't start programs with a percent sign in the path.)
 (
   tree="$tmp/wb \"root\" \$x/tree"
-  mkdir -p "$tree/scripts" "$tree/config" "$tree/docs/assets"
+  mkdir -p "$tree/scripts" "$tree/host/scripts" "$tree/config" "$tree/docs/assets"
   cp "$ROOT_DIR/scripts/evdi-compat.sh" "$tree/scripts/"
+  cp "$ROOT_DIR/host/scripts/wbeam_config.sh" "$tree/host/scripts/"
   cp "$ROOT_DIR/config/waybeam.desktop" "$tree/config/"
   touch "$tree/docs/assets/wbeam.svg"
   sed '$d' "$ROOT_DIR/scripts/install-wizard.sh" > "$tree/scripts/install-wizard.sh"

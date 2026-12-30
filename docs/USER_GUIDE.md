@@ -191,6 +191,7 @@ Press **Options** on the card. Changes apply the next time you start.
 | Touch does nothing | The hint under **Touch controls this computer** in **Options** says what is missing. |
 | "The Android tools on this computer (adb) are too old to pair over Wi-Fi" | See [below](#pairing-on-debian-12). |
 | The picture is dark | On Fedora, GNOME dims all screens behind its "Welcome to Fedora" window. Close that window. |
+| "Port 5001 belongs to another account on this computer" | Somebody else who is signed in runs WayBeam too. From a source checkout, run `./install-waybeam --control-port 5101 --stream-port 5100`. With a package, write the lines `WBEAM_CONTROL_PORT=5101` and `WBEAM_STREAM_PORT=5100` into `~/.config/wbeam/wbeam.conf`, then press **Stop** and **Start** for the service in **Settings**. |
 
 **Speed.** WayBeam uses the video encoder of your graphics card if GStreamer offers it, and otherwise the processor.
 With the processor alone, scrolling a full screen of text can drop to a few pictures per second on a slow computer. A
