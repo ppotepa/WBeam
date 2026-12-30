@@ -671,6 +671,7 @@ BASE_PACKAGES=(
   gstreamer1-plugins-bad-free
   gstreamer1-plugin-openh264
   pipewire-gstreamer
+  pipewire-utils
   polkit
   webkit2gtk4.1-devel
   libappindicator-gtk3-devel

@@ -1,5 +1,5 @@
-//! Frames that are no picture, such as clipboard text and sound. They wait in a
-//! short queue and go out between pictures.
+//! Frames that are no picture: clipboard text and sound. They wait here and go
+//! out between pictures.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -7,39 +7,46 @@ use std::sync::Mutex;
 use super::latency::lock;
 
 /// A fifth of a second of sound; the oldest goes when it is full.
-const CAPACITY: usize = 10;
+const SOUND_PACKETS: usize = 10;
 
-/// The kinds of such frames.
-#[allow(dead_code)] // For the clipboard.
-pub(crate) const AUX_CLIPBOARD: u8 = 1;
-#[allow(dead_code)] // For the sound.
-pub(crate) const AUX_AUDIO: u8 = 2;
+const CLIPBOARD: u8 = 1;
+const AUDIO: u8 = 2;
 
 #[derive(Default)]
-pub(crate) struct AuxQueue(Mutex<VecDeque<Vec<u8>>>);
+pub(crate) struct AuxQueue {
+    /// Only the newest text counts, and sound must not push it out.
+    clipboard: Mutex<Option<Vec<u8>>>,
+    sound: Mutex<VecDeque<Vec<u8>>>,
+}
 
 impl AuxQueue {
-    /// Queue one frame for the client that is connected.
-    #[allow(dead_code)] // For the clipboard and the sound.
-    pub(crate) fn push(&self, kind: u8, data: &[u8]) {
-        let mut queue = lock(&self.0);
-        if queue.len() == CAPACITY {
+    /// The computer's clipboard now holds this text.
+    pub(crate) fn clipboard(&self, text: &str) {
+        *lock(&self.clipboard) = Some([&[CLIPBOARD], text.as_bytes()].concat());
+    }
+
+    /// One Opus packet of 20 ms.
+    pub(crate) fn sound(&self, time_ms: u32, packet: &[u8]) {
+        let mut queue = lock(&self.sound);
+        if queue.len() == SOUND_PACKETS {
             queue.pop_front();
         }
-        queue.push_back([&[kind], data].concat());
+        queue.push_back([&[AUDIO][..], &time_ms.to_be_bytes(), packet].concat());
     }
 
     /// The payload of the next frame.
-    pub(super) fn pop(&self) -> Option<Vec<u8>> {
-        lock(&self.0).pop_front()
+    pub(crate) fn pop(&self) -> Option<Vec<u8>> {
+        let text = lock(&self.clipboard).take();
+        text.or_else(|| lock(&self.sound).pop_front())
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        lock(&self.0).is_empty()
+        lock(&self.clipboard).is_none() && lock(&self.sound).is_empty()
     }
 
     pub(super) fn clear(&self) {
-        lock(&self.0).clear();
+        *lock(&self.clipboard) = None;
+        lock(&self.sound).clear();
     }
 }
 
@@ -48,14 +55,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_queue_loses_the_oldest_and_never_grows() {
+    fn old_sound_goes_and_the_text_stays() {
         let queue = AuxQueue::default();
-        for n in 0..CAPACITY as u8 + 2 {
-            queue.push(AUX_AUDIO, &[n]);
+        queue.clipboard("first");
+        queue.clipboard("text");
+        for n in 0..SOUND_PACKETS as u32 + 2 {
+            queue.sound(n, &[9]);
         }
-        assert_eq!(queue.pop(), Some(vec![AUX_AUDIO, 2]));
-        assert_eq!(std::iter::from_fn(|| queue.pop()).count(), CAPACITY - 1);
-        queue.push(AUX_CLIPBOARD, b"text");
         assert_eq!(queue.pop(), Some(b"\x01text".to_vec()));
+        assert_eq!(queue.pop(), Some(vec![AUDIO, 0, 0, 0, 2, 9]));
+        assert_eq!(std::iter::from_fn(|| queue.pop()).count(), SOUND_PACKETS - 1);
+        assert!(queue.is_empty());
     }
 }

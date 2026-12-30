@@ -865,6 +865,7 @@ fn serve_client(
         Some(touch) => (touch.serve(&client.conn, decoder), None),
         None => (None, Listener::new(&client.conn, decoder)),
     });
+    link.set_connected(true);
     run_client_session(
         client,
         runtime,
@@ -876,6 +877,7 @@ fn serve_client(
         queue_stats,
         link,
     );
+    link.set_connected(false);
 }
 
 // ── Sender thread ─────────────────────────────────────────────────────────────
@@ -947,7 +949,6 @@ pub fn spawn_sender(
 mod tests {
     use super::*;
     use crate::input::wire::tests::Signer;
-    use crate::transport::aux_queue::AUX_CLIPBOARD;
     use std::sync::Once;
 
     static GST_INIT: Once = Once::new();
@@ -1433,8 +1434,9 @@ mod tests {
         greet(&mut client, Some(KEY));
         let (seq, _, payload) = read_frame(&mut client);
         assert!(connected_at.elapsed() < Duration::from_secs(3), "the silent one held it up");
+        assert!(link.connected());
         assert_eq!((seq, payload[0]), (0, 7));
-        link.aux.push(AUX_CLIPBOARD, b"text");
+        link.aux.clipboard("text");
         // A picture and the text, in either order; the text is not counted.
         let mut aux = None;
         let mut next = 1;
