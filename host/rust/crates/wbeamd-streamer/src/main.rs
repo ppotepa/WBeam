@@ -402,6 +402,10 @@ async fn run() -> Result<Option<String>> {
         timer.remove();
     }
 
+    // Sway keeps a display until told, and the daemon kills us after a moment.
+    if matches!(capture, PreparedCapture::Wlroots(_)) {
+        drop(capture);
+    }
     drop(sound);
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();
