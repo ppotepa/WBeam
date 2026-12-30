@@ -14,69 +14,25 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(realpath "${1:?the directory of WayBeam}")"
 desktop="${2:-gnome}"
 link="${WBEAM_TEST_LINK:-}"
+. "$here/desktop.sh"
 
-if [[ "$(id -u)" == 0 ]]; then
-  # GNOME asks for a system bus, and takes this directory as a sign of systemd-logind.
-  rm -rf /run/systemd/seats
-  if [[ ! -S /run/dbus/system_bus_socket ]]; then mkdir -p /run/dbus && dbus-daemon --system --fork; fi
-  if [[ "$desktop" == kde && ! -e /usr/share/applications/waybeam-streamer.desktop ]]; then
-    sed "s#^Exec=.*#Exec=$root/bin/wbeamd-streamer#" "$here/../../config/waybeam-streamer.desktop" \
-      > /usr/share/applications/waybeam-streamer.desktop
-  fi
-  id tester >/dev/null 2>&1 || useradd -m tester
-  keep=()
-  if [[ -n "$link" ]]; then
-    # Full packets of a real network, and only what leaves the stream's port is slowed.
-    ip link set dev lo mtu 1500 gso_max_size 1500 gso_max_segs 1
-    tc qdisc add dev lo root handle 1: prio bands 4 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
-    tc filter add dev lo parent 1: protocol ip u32 match ip sport "${WBEAM_TEST_RELAY:-5000}" 0xffff flowid 1:4
-    keep=(--inh-caps +net_admin --ambient-caps +net_admin)
-  fi
-  exec setpriv --reuid tester --regid tester --init-groups "${keep[@]}" env HOME=/home/tester bash "$0" "$@"
+if [[ "$(id -u)" == 0 && -n "$link" ]]; then
+  # Full packets of a real network, and only what leaves the stream's port is slowed.
+  ip link set dev lo mtu 1500 gso_max_size 1500 gso_max_segs 1
+  tc qdisc add dev lo root handle 1: prio bands 4 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
+  tc filter add dev lo parent 1: protocol ip u32 match ip sport "${WBEAM_TEST_RELAY:-5000}" 0xffff flowid 1:4
+  export WBEAM_TEST_CAPS=+net_admin
 fi
-if [[ "${WBEAM_TEST_BUS:-0}" == 0 ]]; then
-  rm -rf /tmp/picture; mkdir -m 700 /tmp/picture
-  XDG_RUNTIME_DIR=/tmp/picture WBEAM_TEST_BUS=1 exec dbus-run-session -- bash "$0" "$@"
-fi
+as_tester "$@"
+with_session_bus "$@"
 
-log=/tmp/picture
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
-until_true() { local i; for ((i = 0; i < 100; i++)); do "$@" && return 0; sleep 0.2; done; echo "[picture] waited in vain: $*" >&2; return 1; }
+start_desktop
+start_service
+write_session 5000 1
 
-export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
-pipewire > $log/pipewire.log 2>&1 &
-# Started before PipeWire listens, WirePlumber gives up, and no picture ever comes.
-until_true test -S "$XDG_RUNTIME_DIR/pipewire-0"
-wireplumber > $log/wireplumber.log 2>&1 &
-if [[ "$desktop" == gnome ]]; then
-  export XDG_CURRENT_DESKTOP=GNOME
-  gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x720 > $log/shell.log 2>&1 &
-  until_true grep -q 'GNOME Shell started' $log/shell.log
-  displays() {
-    gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig \
-      --method org.gnome.Mutter.DisplayConfig.GetCurrentState | grep -o "'is-current'" | wc -l
-  }
-else
-  export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
-  LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen > $log/shell.log 2>&1 &
-  until_true test -S "$XDG_RUNTIME_DIR/wayland-0"
-  displays() { kscreen-doctor -o 2> /dev/null | grep -c Output: || true; }
-fi
-until_true eval '[[ "$(displays)" == 1 ]]'
-
-WBEAM_ROOT="$root" "$root/host/scripts/run_wbeamd.sh" 5001 5000 > $log/service.log 2>&1 &
-until_true curl -fsS http://127.0.0.1:5001/v1/health > $log/health.json 2> /dev/null
-ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-header" "$@"; }
-
-key=00112233445566778899aabbccddeeff
-(umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
-
-# The speakers that the user listens to, and a streamer of before that left the
-# sound on its own sink.
-default_sink() { pw-metadata 0 default.configured.audio.sink | sed -n 's/.*"name": *"\([^"]*\)".*/\1/p'; }
-choose_sink() { pw-metadata 0 default.configured.audio.sink "{ \"name\": \"$1\" }" Spa:String:JSON > /dev/null; }
-pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=speakers node.description=Speakers media.class=Audio/Sink object.linger=true }' > /dev/null
-until_true pw-metadata 0 > /dev/null
+# A streamer of before left the sound on its own sink.
+add_speakers
 choose_sink wbeam-sink-9
 mkdir -p ~/.local/state/wbeam && printf '{ "name": "speakers" }' > ~/.local/state/wbeam/default-sink
 for sound in silence:0 tone:0.5; do
@@ -84,7 +40,7 @@ for sound in silence:0 tone:0.5; do
     ! audio/x-raw,rate=48000,channels=2,format=S16LE ! wavenc ! filesink location="$log/${sound%:*}.wav"
 done
 # What was copied before the start stays on the computer.
-if [[ "$desktop" == gnome ]]; then python3 "$here/seat_keyboard.py" & sleep 1; fi
+add_keyboard
 timeout 10 wl-copy "copied before"
 session="serial=TESTPAD1&stream_port=5000"
 ask -X POST "http://127.0.0.1:5001/v1/start?$session&capture_backend=$desktop&display_mode=virtual_monitor" \
