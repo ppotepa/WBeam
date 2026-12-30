@@ -18,7 +18,7 @@ runtime = Path(os.environ["XDG_RUNTIME_DIR"])
 fake = Path(os.environ["WBEAM_FAKE_ADB"])
 shots = Path(os.environ["WBEAM_PANEL_SHOTS"])
 installed = Path("/usr/lib/waybeam")
-gnome = sys.argv[1] == "gnome"
+gnome, kde, sway = (sys.argv[1] == name for name in ("gnome", "kde", "sway"))
 desk = ui.Desktop()
 background = []
 CABLE = "TESTPAD1\tdevice\n"
@@ -32,9 +32,10 @@ def step(text):
 
 
 def shot(name):
-    if gnome:
+    if gnome or sway:
         time.sleep(0.5)
-        desk.shot(str(shots / f"{name}.png"))
+        path = str(shots / f"{name}.png")
+        desk.shot(path) if gnome else subprocess.run(["grim", path], check=True)
 
 
 def spawn(command, out=None, **env):
@@ -83,7 +84,10 @@ def show_again():
 
 def close_window():
     """As a person does it, with the desktop's own shortcut."""
-    desk.keys("Alt", "F4")
+    if sway:
+        subprocess.run(["swaymsg", '[app_id="wbeam-desktop-tauri"] kill'], check=True, capture_output=True)
+    else:
+        desk.keys("Alt", "F4")
     ui.until(lambda: not shown(), what="the window to hide")
 
 
@@ -98,7 +102,12 @@ def starts():
 
 def layout():
     """The connected screens and which of them is the main one."""
-    if not gnome:
+    if sway:
+        out = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True).stdout
+        names = [output["name"] for output in json.loads(out) if output["active"]]
+        # Sway has no main screen.
+        return names, names[0]
+    if kde:
         out = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout
         outputs = [output for output in json.loads(out)["outputs"] if output["enabled"]]
         main = next((output for output in outputs if output["priority"] == 1), outputs[0])
@@ -219,13 +228,13 @@ start_panel()
 ui.until(lambda: ui.find("Install and turn on"), 30, "the set-up button")
 step(f"speed, start: the window can be used after {time.monotonic() - began:.1f} s")
 ui.wait_text(f"Android devices as displays for {computer}")
-if not gnome:
+if kde:
     # KWin's test screen has no place in the order; a real main screen is its first.
     subprocess.run(["kscreen-doctor", f"output.{layout()[1]}.priority.1"], check=True, capture_output=True)
 own_screen = layout()[1]
 shot("01-first-start")
 ui.press("Install and turn on")
-if not gnome:
+if kde:
     # KDE lets the streamer add a display only once a desktop file names it.
     ui.wait_text("KDE is not ready yet", 30)
     shot("02-kde-not-ready")
@@ -260,49 +269,79 @@ assert len(starts()) == 1
 step("ok: Stop ends it")
 
 # Mirroring shows the screen there is, without a question from the desktop.
-seen_before = len(starts())
-ui.press(MIRROR)
-ui.until(lambda: len(starts()) > seen_before, what="the app to be opened for the mirror")
-client, seen, _ = picture_from(starts()[-1], 12)
-ui.until(lambda: ui.find(STOP), 30, "Stop")
-client.wait(timeout=40)
-picture = json.loads(seen.read_text())
-assert picture["frames"] >= 1 and displays() == 1, picture
-ui.press(STOP)
-ui.until(lambda: ui.find(MIRROR), 30, "the offer to mirror again")
-step(f"ok: Mirror gives a {picture['size'][0]}x{picture['size'][1]} picture of the screen, without a question")
+# Sway has that only through its portal.
+if not sway or Path("/usr/share/xdg-desktop-portal/portals/wlr.portal").exists():
+    seen_before = len(starts())
+    ui.press(MIRROR)
+    ui.until(lambda: len(starts()) > seen_before, what="the app to be opened for the mirror")
+    client, seen, _ = picture_from(starts()[-1], 12)
+    ui.until(lambda: ui.find(STOP), 30, "Stop")
+    client.wait(timeout=40)
+    picture = json.loads(seen.read_text())
+    assert picture["frames"] >= 1 and displays() == 1, picture
+    ui.press(STOP)
+    ui.until(lambda: ui.find(MIRROR), 30, "the offer to mirror again")
+    step(f"ok: Mirror gives a {picture['size'][0]}x{picture['size'][1]} picture of the screen, without a question")
+else:
+    ui.press(MIRROR)
+    ui.wait_text("xdg-desktop-portal-wlr", 60)
+    shot("03-no-portal")
+    assert displays() == 1
+    step("ok: without Sway's portal, Mirror says what to install")
 
-# The new display as the main screen, and the old one back after Stop.
-ui.press("Options for Test Slate")
-ui.press("Make it the main screen")
-ui.press("Save")
-launch = extend()
-client, seen, _ = picture_from(launch, 15)
-ui.until(lambda: displays() == 2 and layout()[1] != own_screen, 30, "the new display to become the main screen")
-ui.until(lambda: ui.find(STOP), 30, "Stop")
-client.wait(timeout=40)
-width, height = turn(launch)
-time.sleep(5)
-assert displays() == 2 and layout()[1] != own_screen, f"turned, the main screen is {layout()[1]}"
-step(f"ok: turned to {width}x{height}, the added display is still the main screen")
-ui.press(STOP)
-ui.until(lambda: layout() == ([own_screen], own_screen), 30, "the old main screen")
-step("ok: the added display becomes the main screen, and the old one is back after Stop")
-ui.press("Options for Test Slate (changed)")
-ui.press("Make it the main screen")
-ui.press("Save")
-ui.until(lambda: ui.find("Options for Test Slate"), what="the options as before")
+if sway:
+    ui.press("Options for Test Slate")
+    ui.wait_text("Picture quality")
+    assert "main screen" not in ui.words(), "Sway has no main screen to offer"
+    shot("03-options")
+    ui.press("Cancel")
+    launch = extend()
+    client, seen, _ = picture_from(launch, 15)
+    ui.until(lambda: displays() == 2, what="a second display")
+    ui.until(lambda: ui.find(STOP), 30, "Stop")
+    client.wait(timeout=40)
+    width, height = turn(launch)
+    time.sleep(5)
+    assert displays() == 2
+    step(f"ok: turned to {width}x{height}")
+    ui.press(STOP)
+    ui.until(lambda: displays() == 1, what="the display to go")
+else:
+    # The new display as the main screen, and the old one back after Stop.
+    ui.press("Options for Test Slate")
+    ui.press("Make it the main screen")
+    ui.press("Save")
+    launch = extend()
+    client, seen, _ = picture_from(launch, 15)
+    ui.until(lambda: displays() == 2 and layout()[1] != own_screen, 30, "the new display to become the main screen")
+    ui.until(lambda: ui.find(STOP), 30, "Stop")
+    client.wait(timeout=40)
+    width, height = turn(launch)
+    time.sleep(5)
+    assert displays() == 2 and layout()[1] != own_screen, f"turned, the main screen is {layout()[1]}"
+    step(f"ok: turned to {width}x{height}, the added display is still the main screen")
+    ui.press(STOP)
+    ui.until(lambda: layout() == ([own_screen], own_screen), 30, "the old main screen")
+    step("ok: the added display becomes the main screen, and the old one is back after Stop")
+    ui.press("Options for Test Slate (changed)")
+    ui.press("Make it the main screen")
+    ui.press("Save")
+    ui.until(lambda: ui.find("Options for Test Slate"), what="the options as before")
 
 # Closing the window, once the user wants it to stay.
 ui.press("Settings")
 ui.press("Keep running in the background")
 ui.until(lambda: ui.find("Start when you log in"), what="the start at login")
 ui.press("Start when you log in")
+if not gnome:
+    assert "on-screen keyboard" not in ui.words(), "the keyboard switch is a setting of GNOME"
+if sway:
+    ui.wait_text("exec waybeam-desktop --hidden")
 autostart = Path.home() / ".config/autostart/waybeam.desktop"
 ui.until(autostart.exists, what="the login file")
 shot("04-settings")
 ui.press("Close")
-if gnome:
+if not kde:
     before = panels()
     close_window()
     assert panels() == before, "closing ended the program"
@@ -332,7 +371,7 @@ if gnome:
 ui.press("Options for Test Slate")
 ui.press("Start when it is connected")
 ui.press("Save")
-if gnome:
+if not kde:
     close_window()
 (fake / "devices").write_text("")
 time.sleep(10)
