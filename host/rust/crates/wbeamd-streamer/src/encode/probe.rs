@@ -1,7 +1,6 @@
 //! A few test pictures through an encoder, set up as for the stream.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -30,8 +29,8 @@ pub(super) fn try_out(
             .build()
             .map_err(|_| format!("{factory} cannot be created"))
     };
+    // Without an end: openh264enc warns about a parameter error when drained.
     let source = make("videotestsrc")?;
-    source.set_property("num-buffers", PICTURES);
     let caps = make("capsfilter")?;
     caps.set_property(
         "caps",
@@ -56,27 +55,28 @@ pub(super) fn try_out(
     pipeline.add_many(&chain).map_err(|err| err.to_string())?;
     gst::Element::link_many(&chain).map_err(|_| "it does not take these pictures".to_string())?;
 
-    let encoded = Arc::new(AtomicBool::new(false));
-    let seen = Arc::clone(&encoded);
+    let bus = pipeline.bus().ok_or("no message bus")?;
+    let (done, encoded) = (bus.clone(), AtomicI32::new(0));
     if let Some(pad) = sink.static_pad("sink") {
         pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-            seen.store(true, Ordering::Release);
+            if encoded.fetch_add(1, Ordering::AcqRel) + 1 == PICTURES {
+                let message = gst::message::Application::new(gst::Structure::new_empty("encoded"));
+                let _ = done.post(message);
+            }
             gst::PadProbeReturn::Ok
         });
     }
-    let bus = pipeline.bus().ok_or("no message bus")?;
     let started = pipeline.set_state(gst::State::Playing);
     let message = bus.timed_pop_filtered(
         // Why a start failed is on the bus already.
         if started.is_ok() { TIMEOUT } else { gst::ClockTime::ZERO },
-        &[gst::MessageType::Eos, gst::MessageType::Error],
+        &[gst::MessageType::Application, gst::MessageType::Error],
     );
     let result = match message.as_ref().map(|message| message.view()) {
         Some(gst::MessageView::Error(err)) => Err(err.error().to_string()),
-        Some(_) if encoded.load(Ordering::Acquire) => Ok(()),
-        Some(_) => Err("it encoded nothing".to_string()),
+        Some(_) => Ok(()),
         None if started.is_err() => Err("it does not start".to_string()),
-        None => Err("no answer within 3 seconds".to_string()),
+        None => Err("it encoded nothing within 3 seconds".to_string()),
     };
     let _ = pipeline.set_state(gst::State::Null);
     result
@@ -86,6 +86,8 @@ pub(super) fn try_out(
 mod tests {
     use super::*;
     use crate::encode::Kind;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     #[test]
     fn only_an_element_that_really_encodes_passes() {
@@ -104,5 +106,25 @@ mod tests {
         });
         assert!(broken.is_err());
         assert!(try_out(&element("no-such-encoder"), &picture, |_| {}).is_err());
+    }
+
+    #[test]
+    fn the_trial_never_drains_the_encoder() {
+        gst::init().unwrap();
+        let picture = Picture { width: 640, height: 400, fps: 60 };
+        let element = Encoder { kind: Kind::X264, hevc: false, factory: "identity".into() };
+        let drained = Arc::new(AtomicBool::new(false));
+        let tried = try_out(&element, &picture, |enc| {
+            let drained = Arc::clone(&drained);
+            let pad = enc.static_pad("sink").unwrap();
+            pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                if info.event().is_some_and(|event| event.type_() == gst::EventType::Eos) {
+                    drained.store(true, Ordering::Release);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        });
+        assert_eq!(tried, Ok(()));
+        assert!(!drained.load(Ordering::Acquire));
     }
 }

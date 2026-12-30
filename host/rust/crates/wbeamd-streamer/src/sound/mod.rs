@@ -1,11 +1,13 @@
 //! The computer's sound for the device. A sink of our own appears in the
 //! desktop's sound settings, and what is played into it goes to the app. Two
 //! programs of PipeWire hold the sink and record it; both end with us, however
-//! we end, and the sink goes with them.
+//! we end, and the sink goes with them. They also end with PipeWire, and are
+//! started again once it is back.
 
 mod default;
 
-use std::fs::File;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -179,6 +181,7 @@ fn pulseaudio_plays(proc: &Path) -> bool {
 }
 
 /// The sink in the desktop's sound settings, there while its program runs.
+/// `wait_for` tells when it is there.
 fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
     // The name goes inside quotes.
     let name: String = device_name
@@ -200,7 +203,11 @@ fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
             description.trim()
         )?;
     }
-    // Recording before it is there would record something else.
+    Ok(holder)
+}
+
+/// Recording before the sink is there would record something else.
+fn wait_for(node: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let listed = format!("node.name = \"{node}\"");
     while !answer("pw-cli", &["ls", "Node"])?.contains(&listed) {
@@ -209,7 +216,7 @@ fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    Ok(holder)
+    Ok(())
 }
 
 /// What is played into the sink, as raw samples on the program's output.
@@ -237,11 +244,15 @@ fn keep_default(
     settings: &dyn Settings,
     memory: &Path,
     node: &str,
+    start: &str,
     connected: &dyn Fn() -> bool,
     stop: &mpsc::Receiver<()>,
 ) {
     let report = |err: std::io::Error| eprintln!("[wbeam] the sound stays where it is: {err}");
-    let (mut taken, mut users_choice) = (false, false);
+    // PipeWire brings a default back when it is restarted: ours, then.
+    let mut taken = memory.exists() && default::is_default(settings, node);
+    let mut users_choice = !taken && default::chosen_since(settings, memory, start);
+    let mut noted = taken;
     let mut seen = Instant::now();
     loop {
         let stopping = !matches!(
@@ -250,9 +261,12 @@ fn keep_default(
         );
         if connected() && !stopping {
             seen = Instant::now();
+            // The note is gone: the stream of another device had the sound after
+            // us, has left and put the old default back. It is our turn again.
+            taken &= !noted || memory.exists();
             if !taken && !users_choice {
-                match default::take(settings, memory, node) {
-                    Ok(()) => taken = true,
+                match default::take(settings, memory, node, start) {
+                    Ok(()) => (taken, noted) = (true, memory.exists()),
                     Err(err) => {
                         report(err);
                         users_choice = true;
@@ -274,10 +288,10 @@ fn keep_default(
 }
 
 impl Keeper {
-    fn start(node: String, memory: PathBuf, link: Arc<Link>) -> Self {
+    fn start(node: String, memory: PathBuf, start: String, link: Arc<Link>) -> Self {
         let (stop, stopped) = mpsc::channel();
         let thread = thread::spawn(move || {
-            keep_default(&PwMetadata, &memory, &node, &|| link.connected(), &stopped);
+            keep_default(&PwMetadata, &memory, &node, &start, &|| link.connected(), &stopped);
         });
         Self { stop: Some(stop), thread: Some(thread) }
     }
@@ -289,21 +303,6 @@ impl Drop for Keeper {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-/// The sink, for as long as this is kept. Dropping it puts the default back.
-pub(crate) struct Sound {
-    default: Option<Keeper>,
-    _recording: Recording,
-    _sink: Program,
-    _lock: Option<File>,
-}
-
-impl Drop for Sound {
-    fn drop(&mut self) {
-        // Given back while the sink is still there.
-        self.default = None;
     }
 }
 
@@ -355,12 +354,96 @@ pub(crate) fn repair() {
     }
 }
 
+/// How often it is checked whether what was made still runs.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// The pause before the sound is set up again. It doubles while that does not work.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+const RETRY_AT_MOST: Duration = Duration::from_secs(30);
+
+/// What a thread of its own makes and keeps: the picture does not wait for it.
+/// Dropping this ends the thread after what it made is dropped.
+struct Background {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Background {
+    /// `make` runs again after `ended` says that what it made is over.
+    fn keep<T: 'static>(
+        mut make: impl FnMut() -> Option<T> + Send + 'static,
+        mut ended: impl FnMut(&mut T) -> bool + Send + 'static,
+    ) -> Self {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            // Programs started here end when this thread does, so it stays.
+            let mut made = make();
+            let (mut since, mut pause) = (Instant::now(), RETRY_AFTER);
+            loop {
+                let wait = if made.is_some() { LOOK_EVERY } else { pause };
+                if !matches!(stopped.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                    return;
+                }
+                if let Some(running) = &mut made {
+                    if ended(running) {
+                        made = None;
+                        if since.elapsed() > RETRY_AT_MOST {
+                            pause = RETRY_AFTER;
+                        }
+                    }
+                } else {
+                    made = make();
+                    since = Instant::now();
+                    pause = (pause * 2).min(RETRY_AT_MOST);
+                }
+            }
+        });
+        Self { stop: Some(stop), thread: Some(thread) }
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The sink, for as long as this is kept. Dropping it puts the default back.
+pub(crate) struct Sound {
+    _sink: Background,
+}
+
+/// Fields drop in this order: the default is given back while the sink is there.
+struct Offered {
+    _default: Option<Keeper>,
+    recording: Recording,
+    sink: Program,
+}
+
+impl Offered {
+    fn ended(&mut self) -> bool {
+        let over = |program: &mut Program| matches!(program.0.try_wait(), Ok(Some(_)));
+        over(&mut self.sink) || over(&mut self.recording.recorder)
+    }
+}
+
+/// The session's key tells one start of a stream from the next, but the note of
+/// the old default outlives it, so not as it is.
+fn mark(key: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// Offer the sink of the device that the desktop knows as `id`. None, after one
 /// line in the log, without a sound system; the picture does not depend on it.
+/// With `make_default`, the key of this start, the sink becomes the default.
 pub(crate) fn start(
     id: u32,
     device_name: Option<&str>,
-    make_default: bool,
+    make_default: Option<&str>,
     link: Arc<Link>,
 ) -> Option<Sound> {
     let node = format!("{PREFIX}{id}");
@@ -372,24 +455,50 @@ pub(crate) fn start(
         );
         return None;
     }
-    let started = offer(&node, device_name)
-        .and_then(|sink| Ok((sink, Recording::start(&node, Arc::clone(&link))?)));
-    match started {
-        Ok((sink, recording)) => {
-            println!("[wbeam] the desktop's sound settings now offer the device");
-            let memory = default::memory().filter(|_| make_default);
-            Some(Sound {
-                default: memory.map(|memory| Keeper::start(node, memory, link)),
-                _recording: recording,
-                _sink: sink,
-                _lock: lock,
-            })
+    let report = |err: anyhow::Error| eprintln!("[wbeam] no sound for the device: {err:#}");
+    let make_default = make_default.map(mark);
+    let mut first = Some(offer(&node, device_name).map_err(report).ok()?);
+    let device_name = device_name.map(str::to_string);
+    // Said once, not at every try while the sound system is away.
+    let mut failing = false;
+    let set_up = move || {
+        // Held for as long as this thread runs, also between two sinks.
+        let _ = &lock;
+        let offered = first
+            .take()
+            .map_or_else(|| offer(&node, device_name.as_deref()), Ok)
+            .and_then(|sink| {
+                wait_for(&node)?;
+                Ok((sink, Recording::start(&node, Arc::clone(&link))?))
+            });
+        let (sink, recording) = match offered {
+            Ok(offered) => offered,
+            Err(err) => {
+                if !std::mem::replace(&mut failing, true) {
+                    report(err);
+                }
+                return None;
+            }
+        };
+        failing = false;
+        println!("[wbeam] the desktop's sound settings now offer the device");
+        let keeper = make_default.clone().zip(default::memory()).map(|(start, memory)| {
+            Keeper::start(node.clone(), memory, start, Arc::clone(&link))
+        });
+        Some(Offered {
+            _default: keeper,
+            recording,
+            sink,
+        })
+    };
+    let ended = |offered: &mut Offered| {
+        let ended = offered.ended();
+        if ended {
+            eprintln!("[wbeam] the sound system ended; the sound is offered again once it is back");
         }
-        Err(err) => {
-            eprintln!("[wbeam] no sound for the device: {err:#}");
-            None
-        }
-    }
+        ended
+    };
+    Some(Sound { _sink: Background::keep(set_up, ended) })
 }
 
 #[cfg(test)]
@@ -487,7 +596,7 @@ mod tests {
             }
             true
         };
-        keep_default(&settings, &dir.join("default-sink"), "wbeam-sink-1", &connected, &stopped);
+        keep_default(&settings, &dir.join("default-sink"), "wbeam-sink-1", "a", &connected, &stopped);
         assert_eq!(
             settings.0.into_inner(),
             [
@@ -496,5 +605,159 @@ mod tests {
                 Some("{ \"name\": \"speakers\" }".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_default_that_came_back_without_the_app_is_given_back() {
+        use std::cell::RefCell;
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("wbeam-returned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let memory = dir.join("default-sink");
+        std::fs::write(&memory, "{ \"name\": \"speakers\" }").unwrap();
+        // As WirePlumber restores it, without spaces.
+        let settings = Fake(RefCell::new(Some("{\"name\":\"wbeam-sink-1\"}".into())));
+        let stopped = mpsc::channel().1;
+        keep_default(&settings, &memory, "wbeam-sink-1", "a", &|| false, &stopped);
+        assert_eq!(settings.0.into_inner().as_deref(), Some("{ \"name\": \"speakers\" }"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_output_that_the_user_picked_is_left_alone_after_a_restart() {
+        use std::cell::RefCell;
+
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        const HEADSET: &str = "{ \"name\": \"headset\" }";
+        let dir = std::env::temp_dir().join(format!("wbeam-picked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let memory = dir.join("default-sink");
+        // The app connected, the stream took the sound, the user picked another
+        // output, and PipeWire was restarted before anything was given back.
+        let settings = Fake(RefCell::new(Some("{ \"name\": \"speakers\" }".into())));
+        default::take(&settings, &memory, "wbeam-sink-1", "a").unwrap();
+        settings.set(Some(HEADSET)).unwrap();
+
+        let default_after = |start: &str| {
+            let (stop, stopped) = mpsc::channel();
+            let stop = RefCell::new(Some(stop));
+            let seen = RefCell::new(None);
+            let connected = || {
+                // At the second look the default is as the first one left it.
+                if seen.replace(settings.get().unwrap()).is_some() {
+                    stop.borrow_mut().take();
+                }
+                true
+            };
+            keep_default(&settings, &memory, "wbeam-sink-1", start, &connected, &stopped);
+            seen.into_inner().unwrap()
+        };
+        assert_eq!(default_after("a"), HEADSET);
+        // A stream that the user starts anew takes the sound again.
+        assert!(default_after("b").contains("wbeam-sink-1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sound_returns_to_a_device_when_the_other_one_leaves() {
+        use std::cell::{Cell, RefCell};
+
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("wbeam-second-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let memory = dir.join("default-sink");
+        let settings = Fake(RefCell::new(Some("{ \"name\": \"speakers\" }".into())));
+        let (stop, stopped) = mpsc::channel();
+        let stop = RefCell::new(Some(stop));
+        let (looks, last) = (Cell::new(0), RefCell::new(None));
+        let connected = || {
+            looks.set(looks.get() + 1);
+            match looks.get() {
+                // A second device takes the sound and leaves again.
+                2 => {
+                    default::take(&settings, &memory, "wbeam-sink-2", "a").unwrap();
+                    default::give_back(&settings, &memory, "wbeam-sink-2").unwrap();
+                }
+                4 => {
+                    *last.borrow_mut() = settings.get().unwrap();
+                    stop.borrow_mut().take();
+                }
+                _ => {}
+            }
+            true
+        };
+        keep_default(&settings, &memory, "wbeam-sink-1", "a", &connected, &stopped);
+        assert!(last.into_inner().unwrap().contains("wbeam-sink-1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_picture_does_not_wait_for_the_sound_system() {
+        struct Made(mpsc::Sender<&'static str>);
+        impl Drop for Made {
+            fn drop(&mut self) {
+                let _ = self.0.send("put away");
+            }
+        }
+        let (tell, told) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        // A sound system that answers only once the picture is under way.
+        let make = move || {
+            gate.recv_timeout(Duration::from_secs(5)).ok()?;
+            tell.send("made").unwrap();
+            Some(Made(tell.clone()))
+        };
+        let sound = Background::keep(make, |_| false);
+        go.send(()).unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok("made"));
+        assert!(told.recv_timeout(Duration::from_millis(100)).is_err(), "kept while wanted");
+        drop(sound);
+        assert_eq!(told.try_recv(), Ok("put away"));
+    }
+
+    #[test]
+    fn the_sound_comes_back_after_the_sound_system_ended() {
+        let (tell, told) = mpsc::channel();
+        let mut made = 0;
+        let make = move || {
+            made += 1;
+            tell.send(made).unwrap();
+            Some(made)
+        };
+        // The first one ends soon after it is made, the second one stays.
+        let sound = Background::keep(make, |number| *number == 1);
+        assert_eq!(told.recv_timeout(Duration::from_secs(1)), Ok(1));
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(2));
+        assert!(told.recv_timeout(Duration::from_secs(2)).is_err(), "made again while it runs");
+        let began = Instant::now();
+        drop(sound);
+        assert!(began.elapsed() < Duration::from_secs(1), "a stop waits for the next try");
     }
 }

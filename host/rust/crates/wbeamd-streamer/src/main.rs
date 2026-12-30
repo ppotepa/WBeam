@@ -34,7 +34,7 @@ use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::pick_encoder;
 use gnome::SharedPlacement;
 use input::{PenScreen, Picture, TouchInput, Viewed};
-use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
+use pipeline::{make_pipeline, on_first_encoded_frame, read_service, watch_pipewire};
 use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
 /// A new display of GNOME shows its first frame at once, or never.
@@ -300,7 +300,8 @@ async fn run() -> Result<Option<String>> {
     let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
     let sound = shared.as_ref().and_then(|session| {
         let name = args.device_name.as_deref();
-        sound::start(cfg.display_id, name, session.audio, control.link())
+        let key = session.key.as_deref().filter(|_| session.audio);
+        sound::start(cfg.display_id, name, key, control.link())
     });
     let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
     let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)
@@ -397,7 +398,16 @@ async fn run() -> Result<Option<String>> {
             glib::ControlFlow::Continue
         })
     });
+    let pipewire_gone =
+        matches!(capture, PreparedCapture::Wayland(_)).then(|| watch_pipewire(&main_loop));
     main_loop.run();
+    if pipewire_gone.is_some_and(|gone| gone.load(Ordering::Acquire)) {
+        *failure.borrow_mut() = Some(
+            "PipeWire was restarted and the picture ended with it. Start again if it does not \
+             come back by itself."
+                .into(),
+        );
+    }
     if let Some(timer) = timer {
         timer.remove();
     }

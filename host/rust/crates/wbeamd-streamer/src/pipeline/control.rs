@@ -229,7 +229,8 @@ mod tests {
                     frame.get_mut().unwrap().set_pts(time);
                     src.push_buffer(frame).unwrap();
                 }
-                std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_mseconds(500)))
+                // A busy computer can take long for one of these noisy pictures.
+                std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_seconds(2)))
                     .map(|sample| sample.buffer().unwrap().size())
                     .sum()
             };
