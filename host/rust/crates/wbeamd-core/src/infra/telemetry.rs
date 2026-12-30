@@ -23,7 +23,9 @@ pub fn telemetry_dir() -> PathBuf {
             .join("wbeam")
             .join("telemetry")
     } else {
-        PathBuf::from("/tmp/wbeam/telemetry")
+        // Not /tmp, where another account could have made the folder.
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        runtime.unwrap_or_default().join("wbeam").join("telemetry")
     }
 }
 
