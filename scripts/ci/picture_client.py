@@ -76,11 +76,11 @@ def play(arguments) -> dict:
                   offers=[name for bit, name in FLAGS.items() if link.flags & bit])
     link.send(AUTH, b"\x03")
     link.send(VIEW, struct.pack(">HH", link.width, link.height))
-    # A slow tap, some time after the first picture.
+    # Two taps when the test window is there. GNOME may use up the first one to learn of the touch screen.
     steps = []
     if arguments.touch:
         x, y = arguments.touch
-        steps = [(1.0, [(0, x, y)]), (1.1, []), (2.0, [(0, x, y)]), (2.1, [(0, x + 0.01, y)]), (2.2, [])]
+        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, [])]
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
     try:

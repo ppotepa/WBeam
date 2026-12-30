@@ -6,7 +6,7 @@
 # ROOT is /usr/lib/waybeam or a checkout with built programs. KDE also needs a
 # render device; without a graphics card "modprobe vgem" on the computer makes one.
 set -Eeuo pipefail
-trap 'echo "[picture][FAIL] line $LINENO" >&2; tail -n 25 /tmp/picture/{service,shell,window}.log >&2 2>/dev/null || true' ERR
+trap 'echo "[picture][FAIL] line $LINENO" >&2; tail -n ${WBEAM_TEST_LINES:-25} /tmp/picture/{service,shell,window}.log ~/.local/state/wbeam/logs/* >&2 2>/dev/null || true' ERR
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(realpath "${1:?the directory of WayBeam}")"
 desktop="${2:-gnome}"
