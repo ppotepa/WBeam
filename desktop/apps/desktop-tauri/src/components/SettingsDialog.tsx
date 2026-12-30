@@ -238,16 +238,16 @@ function TouchSection(props: {
       <Show when={props.state === "unsupported" && !props.own}>
         <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
-      {/* The desktop's own display needs no permission, so only the driver does there. */}
-      <Show when={props.state === "setup" && (!props.own || props.driver)}>
-        <Show when={props.own}><p class="hint">{t("touch.driverNeedsPermission")}</p></Show>
+      {/* The desktop's own display takes touches without it; the pen and the driver don't. */}
+      <Show when={props.state === "setup"}>
+        <p class="hint">{t(!props.own ? "touch.pen" : props.driver ? "touch.penAndDriver" : "touch.penOwn")}</p>
         <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
         <div class="row">
-          <button class="btn primary" disabled={busy()} onClick={() => void allow()}>
+          <button class="btn" classList={{ primary: !props.own }} disabled={busy()} onClick={() => void allow()}>
             <Show when={busy()}><Loader2 size={16} class="spinning" /></Show>
-            {t("touch.allow")}
+            {t(props.own ? "touch.allowPen" : "touch.allow")}
           </button>
         </div>
       </Show>
