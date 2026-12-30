@@ -53,6 +53,8 @@ export function DeviceCard(props: {
   ].filter(Boolean).join(", ");
   // A start installs or updates the app first.
   const canStart = () => ["ready", "failed", "needs-app", "needs-update"].includes(stage());
+  // Then replacing is the only thing that gets further.
+  const replaces = () => props.onReplace !== undefined && canStart();
   const canStop = () => stage() === "live" || stage() === "no-picture" || stage() === "starting";
 
   return (
@@ -86,7 +88,7 @@ export function DeviceCard(props: {
         <StateIcon tone={props.view.tone} />
         <div>
           <strong role="status">{props.view.title}</strong>
-          <Show when={props.view.detail}><p>{props.view.detail}</p></Show>
+          <Show when={!replaces() && props.view.detail}><p>{props.view.detail}</p></Show>
         </div>
       </div>
 
@@ -94,12 +96,12 @@ export function DeviceCard(props: {
         <p class="notice bad" role="alert">{props.error}</p>
       </Show>
 
-      <Show when={props.onReplace && canStart()}>
+      <Show when={replaces()}>
         <button class="btn primary wide" onClick={() => props.onReplace?.()}>{t("card.replaceApp")}</button>
         <p class="hint">{t("card.replaceHint")}</p>
       </Show>
 
-      <Show when={canStart()}>
+      <Show when={canStart() && !replaces()}>
         <div class="uses">
           <button
             class="use primary" disabled={!props.canExtend} onClick={() => props.onStart("extend")}

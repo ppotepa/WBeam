@@ -359,7 +359,7 @@ export default function App() {
           <Show when={upkeep.asks(mismatch(), streamsActive())}>
             <section class="setup" aria-labelledby="upgrade-title">
               <h2 id="upgrade-title">{t("app.upgradeTitle")}</h2>
-              <p>{t("app.upgradeText", { service: session.daemonVersion(), panel: session.hostVersion() })}</p>
+              <p>{t("app.upgradeText")}</p>
               <button class="btn primary wide" disabled={session.serviceBusy()} onClick={() => void session.upgradeService()}>
                 <Show when={session.serviceBusy()}><Loader2 size={17} class="spinning" /></Show>
                 {t("app.upgrade")}
