@@ -43,7 +43,8 @@ fn test_dir() -> &'static PathBuf {
              [ -e \"$dir/adb-hangs\" ] && exec sleep 30\n\
              [ -e \"$dir/adb-fails\" ] && exit 1\n\
              echo 'List of devices attached'\n\
-             cat \"$dir\"/devices/* 2>/dev/null;;\n\
+             cat \"$dir\"/devices/* 2>/dev/null\n\
+             true;; # a device unplugged while this lists is no failure\n\
              *' reverse '*) echo \"$*\" >> \"$dir/reverses\"\n\
              case \"$2\" in *-hangs) exec sleep 120;; esac;;\n\
              *'adb-'*'wm size'*)\n\
