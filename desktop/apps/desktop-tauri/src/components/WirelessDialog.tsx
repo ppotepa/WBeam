@@ -3,7 +3,7 @@ import Loader2 from "lucide-solid/icons/loader-2";
 import type { DeviceBasic, PairingQr, WirelessService } from "../types";
 import { AccessibleDialog } from "./AccessibleDialog";
 import { addressFor, isConnected, isInUse, type KnownDevice } from "../managers/wifiMemory";
-import { isPairingCode, isWirelessAddress } from "../managers/wirelessForm";
+import { createEmptySearchWatch, isPairingCode, isWirelessAddress } from "../managers/wirelessForm";
 import { t } from "../i18n";
 
 // How often the network is asked again while the window is open.
@@ -25,7 +25,9 @@ export function WirelessDialog(props: {
   const [code, setCode] = createSignal("");
   const [address, setAddress] = createSignal("");
   const [busy, setBusy] = createSignal<Step | "">("");
-  const [paired, setPaired] = createSignal(false);
+  const [paired, setPaired] = createSignal<"pair" | "qr" | "">("");
+  const [byHand, setByHand] = createSignal(false);
+  const emptySearch = createEmptySearchWatch(Date.now());
   const [services, setServices] = createSignal<WirelessService[]>([]);
   const [searchError, setSearchError] = createSignal("");
   const [qr, setQr] = createSignal<PairingQr | null>(null);
@@ -63,17 +65,17 @@ export function WirelessDialog(props: {
   }
 
   // Only the port is left to type, or nothing when the device connects by itself.
-  function afterPairing(pairedAddress: string): void {
-    setPaired(true);
+  function afterPairing(step: "pair" | "qr", pairedAddress: string): void {
+    setPaired(step);
     if (!address()) setAddress(pairedAddress.replace(/:\d+$/, ":"));
     connectInput.focus();
   }
 
   function pair(event: Event): void {
     event.preventDefault();
-    if (!busy()) setPaired(false);
+    if (!busy()) setPaired("");
     const target = pairAddress().trim();
-    void run("pair", () => props.onPair(target, code().trim()), () => afterPairing(target));
+    void run("pair", () => props.onPair(target, code().trim()), () => afterPairing("pair", target));
   }
 
   function connect(event: Event): void {
@@ -83,6 +85,12 @@ export function WirelessDialog(props: {
 
   function connectTo(target: string): void {
     void run("found", () => props.onConnect(target), () => props.onClose());
+  }
+
+  function enterCode(target: string): void {
+    setByHand(true);
+    setPairAddress(target);
+    codeInput.focus();
   }
 
   function reconnect(known: KnownDevice): void {
@@ -96,7 +104,7 @@ export function WirelessDialog(props: {
     const offer = services().find((service) => service.kind === "pairing" && service.name === shown.name);
     if (!offer) return;
     setQr(null);
-    void run("qr", () => props.onPairQr(offer.address, shown.password), () => afterPairing(offer.address));
+    void run("qr", () => props.onPairQr(offer.address, shown.password), () => afterPairing("qr", offer.address));
   }
 
   let searching = false;
@@ -112,6 +120,7 @@ export function WirelessDialog(props: {
       setServices([]);
       setSearchError(message(err));
     } finally {
+      if (emptySearch(found().length, Date.now())) setByHand(true);
       searching = false;
     }
   }
@@ -142,7 +151,7 @@ export function WirelessDialog(props: {
                         <Show
                           when={service.kind !== "pairing"}
                           fallback={(
-                            <button class="btn" type="button" onClick={() => { setPairAddress(service.address); codeInput.focus(); }}>
+                            <button class="btn" type="button" onClick={() => enterCode(service.address)}>
                               {t("wifi.enterCode")}
                             </button>
                           )}
@@ -161,6 +170,34 @@ export function WirelessDialog(props: {
               </Show>
             </Show>
             <Show when={error()?.step === "found"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
+          </section>
+
+          <section class="setting">
+            <Show
+              when={qr()}
+              fallback={(
+                <button
+                  class="btn wide" type="button" disabled={!!busy() || !!searchError()}
+                  onClick={() => void run("qr", async () => setQr(await props.onQr()), () => setPaired(""))}
+                >
+                  <Show when={busy() === "qr"}><Loader2 size={16} class="spinning" /></Show>
+                  {t("wifi.qrButton")}
+                </button>
+              )}
+            >
+              {(shown) => (
+                <>
+                  <p class="hint">{t("wifi.qrHint")}</p>
+                  {/* Four white squares around it, or a camera does not find it. */}
+                  <svg class="qr" role="img" aria-label={t("wifi.qrLabel")} viewBox={`-4 -4 ${shown().size + 8} ${shown().size + 8}`}>
+                    <rect x="-4" y="-4" width="100%" height="100%" fill="#fff" />
+                    <path d={shown().path} fill="#000" />
+                  </svg>
+                </>
+              )}
+            </Show>
+            <Show when={error()?.step === "qr"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
+            <Show when={paired() === "qr"}><p class="notice ok" role="status">{t("wifi.paired")}</p></Show>
           </section>
 
           <Show when={props.known.length > 0}>
@@ -196,92 +233,70 @@ export function WirelessDialog(props: {
             </section>
           </Show>
 
-          <section class="setting">
-            <Show
-              when={qr()}
-              fallback={(
-                <button
-                  class="btn wide" type="button" disabled={!!busy() || !!searchError()}
-                  onClick={() => void run("qr", async () => setQr(await props.onQr()), () => setPaired(false))}
-                >
-                  <Show when={busy() === "qr"}><Loader2 size={16} class="spinning" /></Show>
-                  {t("wifi.qrButton")}
-                </button>
-              )}
-            >
-              {(shown) => (
-                <>
-                  <p class="hint">{t("wifi.qrHint")}</p>
-                  {/* Four white squares around it, or a camera does not find it. */}
-                  <svg class="qr" role="img" aria-label={t("wifi.qrLabel")} viewBox={`-4 -4 ${shown().size + 8} ${shown().size + 8}`}>
-                    <rect x="-4" y="-4" width="100%" height="100%" fill="#fff" />
-                    <path d={shown().path} fill="#000" />
-                  </svg>
-                </>
-              )}
-            </Show>
-            <Show when={error()?.step === "qr"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
-          </section>
+          <details class="by-hand" open={byHand()} onToggle={(e) => setByHand(e.currentTarget.open)}>
+            <summary>{t("wifi.byHand")}</summary>
+            <form onSubmit={pair}>
+              <h3>{t("wifi.pairTitle")}</h3>
+              <p class="hint">{t("wifi.pairHint")}</p>
+              <div class="fields two">
+                <label>
+                  <span>{t("wifi.address")}</span>
+                  <input
+                    id="pair-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:37123"
+                    value={pairAddress()} onInput={(e) => setPairAddress(e.currentTarget.value)}
+                    aria-describedby={described("pair", pairMissing())}
+                    aria-invalid={error()?.step === "pair" || (!!pairAddress() && !isWirelessAddress(pairAddress()))}
+                  />
+                </label>
+                <label>
+                  <span>{t("wifi.code")}</span>
+                  <input
+                    ref={codeInput} id="pair-code" inputmode="numeric" autocomplete="off" maxlength={6} placeholder="123456"
+                    value={code()} onInput={(e) => setCode(e.currentTarget.value)}
+                    aria-describedby={described("pair", pairMissing())}
+                    aria-invalid={error()?.step === "pair" || (!!code() && !isPairingCode(code()))}
+                  />
+                </label>
+              </div>
+              <Show when={error()?.step === "pair"}><p class="notice bad" id="pair-error" role="alert">{error()?.text}</p></Show>
+              <Show when={paired() === "pair"}><p class="notice ok" role="status">{t("wifi.paired")}</p></Show>
+              <Show when={pairMissing()}><p class="hint" id="pair-missing">{pairMissing()}</p></Show>
+              <button class="btn" type="submit" disabled={!!busy() || !!pairMissing()} aria-describedby={described("pair", pairMissing())}>
+                <Show when={busy() === "pair"}><Loader2 size={16} class="spinning" /></Show>
+                {t("wifi.pair")}
+              </button>
+            </form>
 
-          <form onSubmit={pair}>
-            <h3>{t("wifi.pairTitle")}</h3>
-            <p class="hint">{t("wifi.pairHint")}</p>
-            <div class="fields two">
-              <label>
-                <span>{t("wifi.address")}</span>
-                <input
-                  id="pair-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:37123"
-                  value={pairAddress()} onInput={(e) => setPairAddress(e.currentTarget.value)}
-                  aria-describedby={described("pair", pairMissing())}
-                  aria-invalid={error()?.step === "pair" || (!!pairAddress() && !isWirelessAddress(pairAddress()))}
-                />
-              </label>
-              <label>
-                <span>{t("wifi.code")}</span>
-                <input
-                  ref={codeInput} id="pair-code" inputmode="numeric" autocomplete="off" maxlength={6} placeholder="123456"
-                  value={code()} onInput={(e) => setCode(e.currentTarget.value)}
-                  aria-describedby={described("pair", pairMissing())}
-                  aria-invalid={error()?.step === "pair" || (!!code() && !isPairingCode(code()))}
-                />
-              </label>
-            </div>
-            <Show when={error()?.step === "pair"}><p class="notice bad" id="pair-error" role="alert">{error()?.text}</p></Show>
-            <Show when={paired()}><p class="notice ok" role="status">{t("wifi.paired")}</p></Show>
-            <Show when={pairMissing()}><p class="hint" id="pair-missing">{pairMissing()}</p></Show>
-            <button class="btn" type="submit" disabled={!!busy() || !!pairMissing()} aria-describedby={described("pair", pairMissing())}>
-              <Show when={busy() === "pair"}><Loader2 size={16} class="spinning" /></Show>
-              {t("wifi.pair")}
-            </button>
-          </form>
-
-          <form id="wireless-connect" onSubmit={connect}>
-            <h3>{t("wifi.connectTitle")}</h3>
-            <p class="hint">{t("wifi.connectHint")}</p>
-            <div class="fields">
-              <label>
-                <span>{t("wifi.address")}</span>
-                <input
-                  ref={connectInput} id="connect-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:41234"
-                  value={address()} onInput={(e) => setAddress(e.currentTarget.value)}
-                  aria-describedby={described("connect", connectMissing())}
-                  aria-invalid={error()?.step === "connect" || (!!address() && !!connectMissing())}
-                />
-              </label>
-            </div>
-            <Show when={error()?.step === "connect"}><p class="notice bad" id="connect-error" role="alert">{error()?.text}</p></Show>
-            <Show when={connectMissing()}><p class="hint" id="connect-missing">{connectMissing()}</p></Show>
-          </form>
+            <form id="wireless-connect" onSubmit={connect}>
+              <h3>{t("wifi.connectTitle")}</h3>
+              <p class="hint">{t("wifi.connectHint")}</p>
+              <div class="fields">
+                <label>
+                  <span>{t("wifi.address")}</span>
+                  <input
+                    ref={connectInput} id="connect-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:41234"
+                    value={address()} onInput={(e) => setAddress(e.currentTarget.value)}
+                    aria-describedby={described("connect", connectMissing())}
+                    aria-invalid={error()?.step === "connect" || (!!address() && !!connectMissing())}
+                  />
+                </label>
+              </div>
+              <Show when={error()?.step === "connect"}><p class="notice bad" id="connect-error" role="alert">{error()?.text}</p></Show>
+              <Show when={connectMissing()}><p class="hint" id="connect-missing">{connectMissing()}</p></Show>
+            </form>
+          </details>
         </div>
         <div class="dialog-actions">
           <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>{t("wifi.close")}</button>
-          <button
-            class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !!connectMissing()}
-            aria-describedby={described("connect", connectMissing())}
-          >
-            <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
-            {t("wifi.connect")}
-          </button>
+          <Show when={byHand()}>
+            <button
+              class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !!connectMissing()}
+              aria-describedby={described("connect", connectMissing())}
+            >
+              <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
+              {t("wifi.connect")}
+            </button>
+          </Show>
         </div>
       </section>
     </AccessibleDialog>

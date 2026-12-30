@@ -272,6 +272,7 @@ export const pl: Catalogue = {
   "wifi.ready": "Można połączyć",
   "wifi.waitsForCode": "Czeka na sparowanie",
   "wifi.enterCode": "Wpisz kod",
+  "wifi.byHand": "Wpisz adres ręcznie",
   "wifi.remembered": "Łączone wcześniej",
   "wifi.forget": "Zapomnij",
   "wifi.forgetNamed": "Zapomnij: {name}",

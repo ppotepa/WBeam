@@ -267,6 +267,7 @@ export const en = {
   "wifi.ready": "Ready to connect",
   "wifi.waitsForCode": "Waiting to be paired",
   "wifi.enterCode": "Enter code",
+  "wifi.byHand": "Enter the address by hand",
   "wifi.remembered": "Connected before",
   "wifi.forget": "Forget",
   "wifi.forgetNamed": "Forget {name}",

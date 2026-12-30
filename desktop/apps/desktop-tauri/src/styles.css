@@ -131,6 +131,9 @@ h3 { font-size: 15px; font-weight: 650; }
 .found li { display: flex; align-items: center; gap: 8px; }
 .found li > span { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
 .qr { width: 220px; max-width: 100%; justify-self: center; shape-rendering: crispEdges; }
+.by-hand { padding-top: 10px; border-top: 1px solid var(--line); }
+.by-hand > summary { min-height: 38px; align-content: center; font-weight: 650; cursor: pointer; }
+.by-hand > form { margin-top: 8px; }
 .device { display: grid; gap: 14px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .device-head { display: flex; align-items: center; gap: 12px; }
 .device-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--sunken); }
