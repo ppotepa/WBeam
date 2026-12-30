@@ -2,7 +2,7 @@
 # Extends a real desktop without a screen or a device: the service adds a
 # display, a stand-in for the app shows it and touches it.
 #   try-picture.sh ROOT [gnome|kde|sway]  as root in a container with that desktop,
-#                                       pipewire and python3-gi (gtk3)
+#                                       pipewire with its tools, wl-clipboard and python3-gi (gtk3)
 # ROOT is /usr/lib/waybeam or a checkout with built programs. KDE also needs a
 # render device; without a graphics card "modprobe vgem" on the computer makes one.
 # WBEAM_TEST_LINK=none|10mbit|gaps measures the data rate instead, see measure_rate.sh
