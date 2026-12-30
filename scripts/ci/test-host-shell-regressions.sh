@@ -93,9 +93,11 @@ rm "$XDG_CONFIG_HOME/wbeam/wbeam.conf"
 installer="$ROOT_DIR/scripts/install-wizard.sh"
 bash "$installer" --dry-run --skip-system-deps --skip-build --skip-device > "$tmp/auto.log"
 if grep -Fq WBEAM_CAPTURE_BACKEND "$tmp/auto.log"; then false; fi
-# The panel is built by the installer: the menu entry has no terminal for that.
-bash "$installer" --dry-run --skip-system-deps --skip-device > "$tmp/build.log"
+# The installer builds everything, so that nothing is missing later: the menu
+# entry has no terminal to build the panel in, and the panel can't build the app.
+bash "$installer" --dry-run --skip-system-deps > "$tmp/build.log"
 grep -Fq 'desktop.sh --build' "$tmp/build.log"
+grep -Fq 'wbeam android build' "$tmp/build.log"
 # Building it needs no desktop and opens nothing.
 mkdir -p "$runtime/desktop/apps/desktop-tauri" "$tmp/tools"
 cp "$ROOT_DIR/desktop.sh" "$runtime/"

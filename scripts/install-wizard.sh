@@ -224,7 +224,7 @@ print_plan() {
       echo "  - start the service ${SERVICE_NAME} now and at every login, and add a menu entry"
     fi
   fi
-  if [[ "$SKIP_DEVICE" -eq 0 ]]; then echo "  - build the app and install it on your device"; fi
+  if [[ "$SKIP_DEVICE" -eq 0 ]]; then echo "  - build the app and install it on your device, if one is connected"; fi
 }
 
 confirm_plan() {
@@ -546,6 +546,9 @@ device_onboarding() {
     DEVICE_STATE="skipped"
     return 0
   }
+
+  # Also without a device now: the panel installs this package later.
+  if [[ "$SKIP_BUILD" -eq 0 ]]; then run_cmd "$ROOT_DIR/wbeam" android build; fi
 
   if ! command -v adb >/dev/null 2>&1; then
     warn "adb is missing, so the app was not installed. Install adb, then run: ./waybeam device setup"
