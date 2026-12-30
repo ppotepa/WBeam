@@ -224,7 +224,7 @@ pub(crate) async fn write_problem_report(details: String, hide: Vec<String>) -> 
         let private = Private {
             home: home.display().to_string(),
             user: std::env::var("USER").unwrap_or_default(),
-            host: output_of("hostname", &[]),
+            host: crate::computer_name(),
             serials,
         };
         let report = format!(

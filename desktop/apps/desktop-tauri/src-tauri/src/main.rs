@@ -703,14 +703,15 @@ fn refusal(payload: &str, status_code: &str) -> String {
         .unwrap_or_else(|| format!("@service-failed|{status_code}"))
 }
 
+/// The computer's name, empty when the kernel does not say. Asked of the kernel,
+/// because not every system has the `hostname` command.
+pub(crate) fn computer_name() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").map(|name| name.trim().to_string()).unwrap_or_default()
+}
+
 #[tauri::command]
 fn host_name() -> String {
-    Command::new("hostname")
-        .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "unknown-host".to_string())
+    computer_name()
 }
 
 #[tauri::command]
