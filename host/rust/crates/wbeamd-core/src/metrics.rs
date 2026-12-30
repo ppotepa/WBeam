@@ -3,7 +3,25 @@
 use super::*;
 use infra::sockets::waiting_bytes;
 
+/// The rates that connections carried, by device and whether it is Wi-Fi. The
+/// next run of a device starts there while the service lives, so that a slow
+/// connection does not get the full rate again.
+static CARRIED: std::sync::Mutex<BTreeMap<(Option<String>, bool), u32>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
 impl DaemonCore {
+    fn remember_rate(&self, rate: &RateControl) {
+        if let Some(kbps) = rate.worked() {
+            let mut carried = CARRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            carried.insert((self.target_serial.clone(), rate.wifi), kbps);
+        }
+    }
+
+    pub(crate) fn carried_rate(&self, wifi: bool) -> Option<u32> {
+        let carried = CARRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        carried.get(&(self.target_serial.clone(), wifi)).copied()
+    }
+
     pub async fn metrics(&self) -> MetricsResponse {
         let inner = self.inner.lock().await;
         let mut metrics = inner.metrics.clone();
@@ -291,6 +309,9 @@ impl DaemonCore {
             if !restart {
                 if can_adapt {
                     Self::adapt(&mut inner, &client, previous_client.as_ref(), now, waiting);
+                    if let Some(rate) = &inner.rate {
+                        self.remember_rate(rate);
+                    }
                 } else {
                     inner.metrics.adaptive_action = "hold-warmup".to_string();
                 }

@@ -770,6 +770,36 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
 }
 
 #[tokio::test]
+async fn a_slow_connection_does_not_get_the_full_rate_again_at_the_next_start() {
+    let session = Session::new("carried-rate", "TESTPAD-carried", &listening_stub());
+    session.start(automatic()).await;
+    session.wait(1, STATE_STREAMING).await;
+    session.settle().await;
+
+    // 8 Mbit flow, and even the fastest picture is half a second later than before.
+    for smallest in [20, 520] {
+        let event = format!(
+            r#"{{"event":"latency","min_ms":{smallest},"p50_ms":600,"p95_ms":700,"frames":60}}"#
+        );
+        session.says(&event).await;
+        let report = ClientMetricsRequest {
+            recv_bps: 1_000_000,
+            recv_fps: 60.0,
+            present_fps: 60.0,
+            ..Default::default()
+        };
+        session.core.ingest_client_metrics(report).await.unwrap();
+    }
+    assert_eq!(session.heard(1).await, ["bitrate 6667"]);
+
+    session.core.stop().await.unwrap();
+    session.start(automatic()).await;
+    session.wait(2, STATE_STREAMING).await;
+    assert!(session.lines("launches")[1].contains("--bitrate-kbps 6667 "));
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_chosen_data_rate_never_changes() {
     let session = Session::new("fixed-rate", "TESTPAD-fixed", &listening_stub());
     let chosen = ConfigPatch {
