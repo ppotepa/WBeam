@@ -82,7 +82,13 @@ until_true curl -fsS http://127.0.0.1:5001/v1/health > $log/health.json 2> /dev/
 ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-header" "$@"; }
 
 key=00112233445566778899aabbccddeeff
-(umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
+main_screen=0
+if [[ "$desktop" == kde ]]; then
+  # The user wants it as the main screen, and had it left of the other one.
+  main_screen=1
+  mkdir -p ~/.local/state/wbeam && echo -1600,0 > ~/.local/state/wbeam/kde-display-1
+fi
+(umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=$main_screen clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
 
 # The speakers that the user listens to, and a streamer of before that left the
 # sound on its own sink.
@@ -121,6 +127,16 @@ python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from th
   --series $log/series.txt > $log/client.json &
 client=$!
 until_true eval '[[ "$(displays)" == 2 ]]'
+if [[ "$desktop" == kde ]]; then
+  placed() {
+    kscreen-doctor -j | python3 -c 'import json, sys
+ours, other = sorted(json.load(sys.stdin)["outputs"], key=lambda o: o["name"] != "Virtual-waybeam-1")
+print("priority", ours["priority"], "left of the screen by", other["pos"]["x"] - ours["pos"]["x"], file=sys.stderr)
+sys.exit(not (ours["priority"] == 1 and other["pos"]["x"] - ours["pos"]["x"] == 1600))' 2> $log/placed.txt
+  }
+  until_true placed || { cat $log/placed.txt >&2; false; }
+  cat $log/placed.txt
+fi
 python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.log &
 # Two seconds of silence and two of a tone, into whatever is the default.
 until_true eval '[[ "$(default_sink)" == wbeam-sink-1 ]]'
