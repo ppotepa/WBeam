@@ -222,5 +222,8 @@ sudo dnf remove waybeam        # Fedora
 adb uninstall com.wbeam        # the app, with the device connected; or remove it on the device
 ```
 
+Removing the package ends the service and the panel of everybody who still has them running. Each user's own files stay
+in their home directory, and the removal names them.
+
 From a source checkout, run `./waybeam uninstall` and delete the directory. The EVDI driver stays, see
 [its page](DRIVER.md#remove).
