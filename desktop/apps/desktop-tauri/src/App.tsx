@@ -23,10 +23,13 @@ import { createEvdiSetup } from "./managers/evdiSetup";
 import { HostApiManager } from "./managers/hostApiManager";
 import { createPollingLoop } from "./managers/pollingLoop";
 import { createSessionLauncher } from "./managers/sessionLauncher";
+import { loadFlag, saveFlag } from "./managers/panelSettings";
 import { createSessionManager } from "./managers/sessionManager";
 import {
-  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint, type SessionOptions,
+  anyStartsByItself, isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint,
+  startsByItself, type SessionOptions,
 } from "./managers/sessionOptions";
+import { createStreamWatch } from "./managers/streamWatch";
 import type { DeviceBasic, SessionUse } from "./types";
 
 const POLL_MS = 1200;
@@ -45,6 +48,8 @@ export default function App() {
   const [options, setOptions] = createSignal<Record<string, SessionOptions>>({});
   const [startingAll, setStartingAll] = createSignal(false);
   const [startAllNote, setStartAllNote] = createSignal("");
+  const [background, setBackground] = createSignal(loadFlag("background"));
+  const watch = createStreamWatch();
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -95,11 +100,42 @@ export default function App() {
     });
   }
 
-  function saveOptions(serial: string, next: SessionOptions): void {
-    const key = optionsKey(serial);
+  function keepOptions(key: string, next: SessionOptions): void {
     setOptions((prev) => ({ ...prev, [key]: next }));
     saveSessionOptions(key, next);
+  }
+
+  function saveOptions(serial: string, next: SessionOptions): void {
+    // "Start when it is connected" begins with the next connection.
+    const device = findDevice(serial);
+    if (device) watch.started(device.deviceId);
+    keepOptions(optionsKey(serial), next);
     setOptionsFor(null);
+  }
+
+  function rememberUse(serial: string, lastUse: SessionUse): void {
+    if (optionsOf(serial).lastUse !== lastUse) keepOptions(optionsKey(serial), { ...optionsOf(serial), lastUse });
+  }
+
+  async function start(serial: string, use: SessionUse): Promise<void> {
+    const device = findDevice(serial);
+    if (device) watch.started(device.deviceId);
+    const result = await launcher.start(serial, use, optionsOf(serial));
+    if (result.ok) rememberUse(serial, use);
+    else await api.notify(t("notify.failed", { name: device?.model ?? serial }), result.error ?? "");
+  }
+
+  function stop(device: DeviceBasic): void {
+    watch.stopped(device.deviceId);
+    void session.disconnectDevice(device);
+  }
+
+  async function keepRunning(on: boolean): Promise<void> {
+    saveFlag("background", on);
+    setBackground(on);
+    await api.setBackground(on);
+    // Starting at login would only open a window nobody asked for.
+    if (!on) await api.setStartAtLogin(false);
   }
 
   // Installing and starting is one decision for the user.
@@ -113,8 +149,11 @@ export default function App() {
     if (startingAll()) return;
     setStartingAll(true);
     setStartAllNote("");
+    const targets = eligible();
+    for (const device of targets) watch.started(device.deviceId);
     try {
       const result = await launcher.startAll(optionsOf);
+      if (result.started > 0) for (const device of targets) rememberUse(device.serial, "extend");
       if (result.reason) setStartAllNote(result.reason);
       else if (result.failed + result.skipped > 0) {
         setStartAllNote(t("app.startAllResult", { started: result.started, failed: result.failed, skipped: result.skipped }));
@@ -130,6 +169,18 @@ export default function App() {
     return answer;
   }
 
+  createEffect(() => {
+    const devices = session.devices();
+    if (session.deviceSnapshotStale() || session.deviceActionBusy().length > 0) return;
+    const seen = watch.look(
+      devices,
+      (device) => startsByItself(optionsOf(device.serial)),
+      (device) => session.hostProbe().reachable && launcher.canStart(device, "extend", optionsOf(device.serial)),
+    );
+    for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
+    if (seen.start) void start(seen.start.serial, "extend");
+  });
+
   // Screen readers choose their voice by this.
   createEffect(() => { document.documentElement.lang = language(); });
 
@@ -137,7 +188,8 @@ export default function App() {
     let disposed = false;
     const poller = createPollingLoop({
       delayMs: POLL_MS,
-      shouldPoll: () => !document.hidden
+      // A hidden window keeps looking when something waits for it.
+      shouldPoll: () => (!document.hidden || background() || anyStartsByItself())
         && session.deviceActionBusy().length === 0
         && !session.refreshInFlight(),
       work: () => session.refreshSnapshot({ silent: true, forceDevices: false }),
@@ -158,6 +210,7 @@ export default function App() {
       evdi.dispose();
     });
 
+    void api.setBackground(background()).catch((err) => console.warn(err));
     void (async () => {
       try {
         const name = await api.getHostName();
@@ -277,7 +330,6 @@ export default function App() {
                   <Show when={findDevice(serial)}>
                     {(device) => {
                       const extendBackend = () => resolveUseBackend("extend", optionsOf(serial), session.hostProbe());
-                      const start = (use: SessionUse) => void launcher.start(serial, use, optionsOf(serial));
                       return (
                         <DeviceCard
                           device={device()}
@@ -288,8 +340,8 @@ export default function App() {
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
                           onInstall={() => void session.installApp(device())}
-                          onStart={start}
-                          onStop={() => void session.disconnectDevice(device())}
+                          onStart={(use) => void start(serial, use)}
+                          onStop={() => stop(device())}
                           onOptions={() => setOptionsFor(serial)}
                         />
                       );
@@ -336,6 +388,12 @@ export default function App() {
           }}
           streamsActive={streamsActive()}
           driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== undefined}
+          background={{
+            on: background(),
+            keepRunning,
+            startsAtLogin: () => api.startAtLogin(),
+            startAtLogin: (on) => api.setStartAtLogin(on),
+          }}
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}
           serviceVersion={session.daemonVersion()}

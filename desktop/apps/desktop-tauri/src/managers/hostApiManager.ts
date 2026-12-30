@@ -165,6 +165,27 @@ export class HostApiManager {
     }
   }
 
+  async setBackground(on: boolean): Promise<void> {
+    await withTimeout(invoke("set_background", { on }), 2500, "set_background");
+  }
+
+  async startAtLogin(): Promise<boolean> {
+    return withTimeout(invoke<boolean>("start_at_login"), 2500, "start_at_login");
+  }
+
+  async setStartAtLogin(on: boolean): Promise<void> {
+    try {
+      await withTimeout(invoke("set_start_at_login", { on }), 2500, "set_start_at_login");
+    } catch (err) {
+      throw new Error(say(formatUnknownError(err)));
+    }
+  }
+
+  // The native side shows it only while the window is hidden.
+  async notify(title: string, body: string): Promise<void> {
+    await invoke("notify_if_hidden", { title, body }).catch((err: unknown) => console.warn(err));
+  }
+
   async getEvdiDepsDoctor(): Promise<VirtualDoctor> {
     try {
       const doctor = await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");

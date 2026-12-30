@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod background;
 mod branding;
 // The service's own rule for which adb names are one device.
 #[path = "../../../../../host/rust/crates/wbeamd-core/src/domain/device_name.rs"]
@@ -36,7 +37,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::Manager;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1258,13 +1258,27 @@ fn main() {
         std::env::set_var(name, value);
     }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // The start at login may find it running; then nothing should appear.
+            if !argv.iter().any(|argument| argument == background::HIDDEN) {
+                background::show(app);
             }
         }))
+        .setup(|app| {
+            // The window starts invisible, so that a hidden start never flashes it.
+            if !std::env::args().any(|argument| argument == background::HIDDEN) {
+                background::show(app.handle());
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if background::keeps_running() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             host_name,
             list_devices_basic,
@@ -1280,6 +1294,10 @@ fn main() {
             touch::touch_allow,
             touch::screen_keyboard,
             touch::set_screen_keyboard,
+            background::set_background,
+            background::start_at_login,
+            background::set_start_at_login,
+            background::notify_if_hidden,
             adb_pair_device,
             adb_connect_device,
             service_install,

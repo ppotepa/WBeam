@@ -41,6 +41,10 @@ export function createSessionLauncher(api: Api, session: Session) {
     return { ok: false, serial, action: "connect", state: "failed", error };
   }
 
+  function canStart(device: DeviceBasic, use: SessionUse, options: SessionOptions): boolean {
+    return blockReason(device, resolveUseBackend(use, options, session.hostProbe())) === "";
+  }
+
   async function start(serial: string, use: SessionUse, options: SessionOptions): Promise<DeviceActionResult> {
     if (session.deviceSnapshotStale()) return refuse(serial, t("block.listStale"));
     // Always the current entry, never the one the card was drawn with.
@@ -103,5 +107,5 @@ export function createSessionLauncher(api: Api, session: Session) {
     return result;
   }
 
-  return { start, startAll, eligible };
+  return { start, startAll, eligible, canStart };
 }

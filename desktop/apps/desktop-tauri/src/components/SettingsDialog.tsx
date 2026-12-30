@@ -99,6 +99,57 @@ function KeyboardChoice(props: { readonly keyboard: ScreenKeyboard }) {
   );
 }
 
+export type Background = {
+  readonly on: boolean;
+  readonly keepRunning: (on: boolean) => Promise<void>;
+  readonly startsAtLogin: () => Promise<boolean>;
+  readonly startAtLogin: (on: boolean) => Promise<void>;
+};
+
+function BackgroundSection(props: { readonly background: Background }) {
+  const [login, setLogin] = createSignal(false);
+  const [error, setError] = createSignal("");
+  onMount(() => { props.background.startsAtLogin().then(setLogin, () => setLogin(false)); });
+  async function change(box: HTMLInputElement, apply: (on: boolean) => Promise<void>): Promise<void> {
+    const wanted = box.checked;
+    setError("");
+    try {
+      await apply(wanted);
+    } catch (err) {
+      box.checked = !wanted;
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return (
+    <section class="setting">
+      <h3>{t("background.title")}</h3>
+      <label class="choice">
+        <input
+          type="checkbox" checked={props.background.on}
+          onChange={(e) => void change(e.currentTarget, async (on) => {
+            await props.background.keepRunning(on);
+            if (!on) setLogin(false);
+          })}
+        />
+        <span><strong>{t("background.keep")}</strong><small>{t("background.keepWhat")}</small></span>
+      </label>
+      <Show when={props.background.on}>
+        <label class="choice">
+          <input
+            type="checkbox" checked={login()}
+            onChange={(e) => void change(e.currentTarget, async (on) => {
+              await props.background.startAtLogin(on);
+              setLogin(on);
+            })}
+          />
+          <span><strong>{t("background.login")}</strong><small>{t("background.loginWhat")}</small></span>
+        </label>
+      </Show>
+      <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
+    </section>
+  );
+}
+
 function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
   // GNOME's own display takes touches without any permission.
@@ -151,6 +202,7 @@ export function SettingsDialog(props: {
   readonly setup: EvdiSetup;
   readonly streamsActive: boolean;
   readonly driver: boolean;
+  readonly background: Background;
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
@@ -179,6 +231,7 @@ export function SettingsDialog(props: {
               keyboard={props.keyboard} onAllow={props.onAllowTouch}
             />
           </Show>
+          <BackgroundSection background={props.background} />
           <section class="setting">
             <h3>{t("settings.language")}</h3>
             <div class="fields">

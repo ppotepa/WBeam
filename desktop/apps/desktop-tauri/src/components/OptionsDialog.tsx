@@ -139,9 +139,20 @@ export function OptionsDialog(props: {
               </span>
             </label>
           </fieldset>
+
+          <fieldset>
+            <legend>{t("options.start")}</legend>
+            <label class="choice">
+              <input type="checkbox" checked={options().autoStart} onChange={(e) => patch({ autoStart: e.currentTarget.checked })} />
+              <span>
+                <strong>{t("options.autoStart")}</strong>
+                <small>{t(options().lastUse === "mirror" ? "options.autoStartMirror" : "options.autoStartHint")}</small>
+              </span>
+            </label>
+          </fieldset>
         </div>
         <div class="dialog-actions">
-          <button class="btn quiet" type="button" onClick={() => setOptions({ ...DEFAULT_SESSION_OPTIONS })}>{t("options.reset")}</button>
+          <button class="btn quiet" type="button" onClick={() => setOptions({ ...DEFAULT_SESSION_OPTIONS, lastUse: options().lastUse })}>{t("options.reset")}</button>
           <span class="spacer" />
           <button class="btn" type="button" onClick={() => props.onClose()}>{t("options.cancel")}</button>
           <button class="btn primary" type="submit">{t("options.save")}</button>

@@ -20,6 +20,9 @@ export type SessionOptions = {
   sizeId: string;
   touch: boolean;
   mainScreen: boolean;
+  // "Start when it is connected", and what such a start does.
+  autoStart: boolean;
+  lastUse: SessionUse;
 };
 
 export const SIZE_PRESETS = presets.presets as SizePreset[];
@@ -34,6 +37,8 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
+  autoStart: false,
+  lastUse: "extend",
 };
 
 const STORAGE_KEY = "wbeam.session.options.v1";
@@ -64,6 +69,8 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
+    autoStart: typeof value.autoStart === "boolean" ? value.autoStart : d.autoStart,
+    lastUse: oneOf(value.lastUse, ["extend", "mirror"], d.lastUse),
   };
 }
 
@@ -92,7 +99,19 @@ export function saveSessionOptions(
 }
 
 export function isDefaultOptions(options: SessionOptions): boolean {
-  return JSON.stringify(sanitizeOptions(options)) === JSON.stringify(DEFAULT_SESSION_OPTIONS);
+  // What was used last is not a choice made in Options.
+  return JSON.stringify(sanitizeOptions({ ...options, lastUse: DEFAULT_SESSION_OPTIONS.lastUse }))
+    === JSON.stringify(DEFAULT_SESSION_OPTIONS);
+}
+
+// The desktop asks which screen to mirror at every start, so only extending
+// can start by itself.
+export function startsByItself(options: Pick<SessionOptions, "autoStart" | "lastUse">): boolean {
+  return options.autoStart && options.lastUse === "extend";
+}
+
+export function anyStartsByItself(storage: Storage = globalThis.localStorage): boolean {
+  return Object.values(readAll(storage)).some((saved) => startsByItself(sanitizeOptions(saved)));
 }
 
 // Only the desktop's own screen sharing can show an existing display. The other
