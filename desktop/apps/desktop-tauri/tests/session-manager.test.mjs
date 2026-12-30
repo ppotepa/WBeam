@@ -313,6 +313,24 @@ test("a start counts as slow only while the same start goes on", async (t) => {
   assert.deepEqual(await after(1_000), []);
 });
 
+test("a hidden window asks for no live numbers", async () => {
+  const asked = [];
+  const session = createSessionManager(api({
+    getDevices: async () => ({ hostApkVersion: "1", daemonApkVersion: "1", devices: [{ ...device, streamState: "STREAMING" }], error: null }),
+    getStreamStats: async (d) => { asked.push(d.serial); return { framesSent: 5 }; },
+  }));
+  globalThis.document = { hidden: true };
+  try {
+    await session.refreshSnapshot({ silent: true, forceDevices: true });
+    assert.deepEqual(asked, []);
+    globalThis.document.hidden = false;
+    await session.refreshSnapshot({ silent: true, forceDevices: true });
+    assert.deepEqual(asked, [device.serial]);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test("the reason of a failed start is read until the session is stopped", async () => {
   const asked = [];
   const session = createSessionManager(api({

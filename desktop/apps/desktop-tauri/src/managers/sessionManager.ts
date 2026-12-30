@@ -267,7 +267,8 @@ export function createSessionManager(api: HostApiManager) {
       // reads retain adaptive backoff; queued user/visibility reads can force.
       await loadDevices(loading(), forceDevices);
       noteSlowStarts();
-      await loadStreamStats();
+      // Live numbers that nobody sees are not worth asking for.
+      if (!globalThis.document?.hidden) await loadStreamStats();
     },
     (busy, interactive) => {
       setRefreshInFlight(busy);

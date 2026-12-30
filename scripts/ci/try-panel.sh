@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Works the real panel on a real desktop without a screen or a device: a
+# stand-in plays adb and one device, another the little of systemd that the
+# panel uses, and the service and the picture are real.
+#   try-panel.sh ROOT [gnome|kde]     as root in a container with that desktop,
+#       pipewire, python3-gi, at-spi2-core, webkit2gtk4.1, pipewire-gstreamer
+#       (for screenshots) and glibc-langpack-pl. For the Wi-Fi search and the QR
+#       code also avahi, avahi-tools, android-tools and zbar. With podman add
+#       --security-opt label=disable --security-opt unmask=/proc/* so that GTK
+#       can run its image loaders in their sandbox.
+# ROOT is like try-picture.sh takes it, with the panel as bin/wbeam-desktop-tauri
+# (build it as build_package.sh does, into WBEAM_PANEL_TARGET_DIR).
+# WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME only).
+set -Eeuo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(realpath "${1:?the directory of WayBeam}")"
+desktop="${2:-gnome}"
+installed=/usr/lib/waybeam
+
+if [[ "$(id -u)" == 0 ]]; then
+  rm -rf /run/systemd/seats
+  if [[ ! -S /run/dbus/system_bus_socket ]]; then mkdir -p /run/dbus && dbus-daemon --system --fork; fi
+  if command -v avahi-daemon > /dev/null; then avahi-daemon --daemonize > /dev/null 2>&1 || true; fi
+  # As a package lays it out, so that the panel finds itself the way it does for users.
+  rm -rf $installed
+  mkdir -p $installed
+  cp -r "$root"/. $installed/
+  # For the trial's stand-in for a package update.
+  chmod a+w $installed/VERSION.txt
+  printf '#!/bin/sh\nWBEAM_ROOT=%s exec %s/bin/wbeam-desktop-tauri "$@"\n' $installed $installed > /usr/bin/waybeam-desktop
+  chmod 755 /usr/bin/waybeam-desktop
+  [[ "$desktop" != kde ]] || sed "s#^Exec=.*#Exec=$installed/bin/wbeamd-streamer#" "$here/../../config/waybeam-streamer.desktop" \
+    > /usr/share/applications/waybeam-streamer.desktop
+  id somebody > /dev/null 2>&1 || useradd -m somebody
+  uid="$(id -u somebody)"
+  install -d -m 700 -o somebody -g somebody "/run/user/$uid"
+  shots="${WBEAM_PANEL_SHOTS:-/tmp/panel-shots}"
+  install -d -m 777 "$shots"
+  exec setpriv --reuid somebody --regid somebody --init-groups env HOME=/home/somebody USER=somebody \
+    XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+    WBEAM_PANEL_SHOTS="$shots" bash "$0" "$@"
+fi
+
+log="$XDG_RUNTIME_DIR/try"
+mkdir -p "$log/bin" "$log/adb"
+cp "$here/panel_adb.py" "$log/bin/adb"
+cp "$here/panel_systemctl.py" "$log/bin/systemctl"
+cp "$here/panel_systemctl.py" "$log/bin/journalctl"
+chmod 755 "$log/bin/"*
+trap 'for pid in $(cat "$XDG_RUNTIME_DIR"/systemctl/pid 2>/dev/null) $(jobs -p); do kill "$pid" 2>/dev/null || true; done; pkill -u "$(id -u)" -f wbeam-desktop-tauri || true' EXIT
+until_true() { local i; for ((i = 0; i < 100; i++)); do "$@" && return 0; sleep 0.2; done; echo "[panel] waited in vain: $*" >&2; return 1; }
+
+export PATH="$log/bin:$PATH" WBEAM_FAKE_ADB="$log/adb"
+# As a desktop session has it; a test of another language sets its own.
+export LANG=C.UTF-8
+unset LC_ALL LC_CTYPE LANGUAGE
+export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
+# No graphics card in a container.
+export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork
+pipewire > "$log/pipewire.log" 2>&1 &
+until_true test -S "$XDG_RUNTIME_DIR/pipewire-0"
+wireplumber > "$log/wireplumber.log" 2>&1 &
+if [[ "$desktop" == gnome ]]; then
+  export XDG_CURRENT_DESKTOP=GNOME
+  gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x1024 > "$log/shell.log" 2>&1 &
+  until_true grep -qs "GNOME Shell started" "$log/shell.log"
+else
+  export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
+  kwin_wayland --virtual --width 1280 --height 1024 --no-lockscreen > "$log/shell.log" 2>&1 &
+  until_true test -S "$XDG_RUNTIME_DIR/wayland-0"
+fi
+gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' > /dev/null
+# Services started by systemd get the session's variables, without the panel's.
+env > "$log/session.env"
+
+python3 -u "$here/try_panel.py" "$desktop"
