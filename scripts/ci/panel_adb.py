@@ -47,7 +47,8 @@ def shell(serial, command):
         if part == "getprop ro.serialno":
             print(serial_number(serial))
         elif part == "getprop ro.product.model":
-            print("Test Slate" if serial_number(serial) == "TESTPAD1" else "Test Tablet")
+            slate = os.environ.get("WBEAM_FAKE_MODEL", "Test Slate")
+            print(slate if serial_number(serial) == "TESTPAD1" else "Test Tablet")
         elif part.startswith("getprop "):
             print(PROPS.get(part.split()[1], ""))
         elif part == "wm size":
@@ -107,7 +108,10 @@ def main():
         keep({name: what for name, what in devices().items() if name != rest[0]})
         print(f"disconnected {rest[0]}")
     elif verb == "mdns":
-        if Path("/usr/bin/adb").exists():
+        if (state / "mdns").exists():
+            print("List of discovered mdns services")
+            print((state / "mdns").read_text(), end="")
+        elif Path("/usr/bin/adb").exists():
             return subprocess.run(["/usr/bin/adb", "mdns", *rest]).returncode
         print("List of discovered mdns services")
     return 0

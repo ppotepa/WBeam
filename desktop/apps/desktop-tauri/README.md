@@ -1,4 +1,4 @@
-# WayBeam Desktop
+# WayBeam
 
 Tauri 2 application with SolidJS, TypeScript and Vite. The frontend talks to
 the Rust bridge; the bridge calls the host daemon and manages local ADB/service

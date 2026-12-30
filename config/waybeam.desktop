@@ -10,3 +10,4 @@ Terminal=false
 Categories=Utility;
 Keywords=display;monitor;screen;tablet;phone;ekran;tablet;telefon;
 StartupNotify=true
+StartupWMClass=wbeam-desktop-tauri
