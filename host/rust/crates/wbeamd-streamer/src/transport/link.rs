@@ -1,7 +1,9 @@
 //! What the pipeline and the sender tell each other while the stream runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::aux_queue::AuxQueue;
 use super::latency::{lock, CaptureTimes};
@@ -14,6 +16,9 @@ pub(crate) struct Link {
     size: Mutex<(u32, u32)>,
     /// A client is being served.
     connected: AtomicBool,
+    /// Where the text goes that was copied on the device, with a shared
+    /// clipboard.
+    paste: OnceLock<UnboundedSender<String>>,
 }
 
 impl Link {
@@ -22,6 +27,19 @@ impl Link {
             size: Mutex::new((width, height)),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn on_paste(&self, to: UnboundedSender<String>) {
+        let _ = self.paste.set(to);
+    }
+
+    pub(crate) fn shares_clipboard(&self) -> bool {
+        self.paste.get().is_some()
+    }
+
+    /// Takes what the device copied.
+    pub(crate) fn paster(&self) -> Option<UnboundedSender<String>> {
+        self.paste.get().cloned()
     }
 
     pub(crate) fn connected(&self) -> bool {

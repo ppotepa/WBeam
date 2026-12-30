@@ -17,6 +17,10 @@ rand = "0.8"
 bytes = "1"
 libc = "0.2"
 wbtp-core = { path = "../../../../shared/protocol/rust/crates/wbtp-core" }
+# The clipboard of KDE and wlroots desktops, spoken in Rust, without libwayland.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [features]
 # Empty: libevdi is loaded at run time. Kept until no build script names it.

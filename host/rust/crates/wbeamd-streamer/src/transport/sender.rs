@@ -861,6 +861,9 @@ fn serve_client(
     ));
     println!("[wbeam-framed] client connected: {address}");
     // Reads what the client sends until the session is over.
+    if let (Some(decoder), Some(paste)) = (client.decoder.as_mut(), link.paster()) {
+        decoder.on_clipboard(move |text| drop(paste.send(text)));
+    }
     let _reader = client.decoder.take().map(|decoder| match touch {
         Some(touch) => (touch.serve(&client.conn, decoder), None),
         None => (None, Listener::new(&client.conn, decoder)),
