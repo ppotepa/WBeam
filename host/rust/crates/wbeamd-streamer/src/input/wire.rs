@@ -25,10 +25,13 @@ const TYPE_PEN: u8 = 3;
 const TYPE_KEY: u8 = 4;
 const TYPE_TEXT: u8 = 5;
 const TYPE_MOUSE: u8 = 6;
+const TYPE_CLIPBOARD: u8 = 7;
 const TYPE_VIEW: u8 = 8;
 const TYPE_SHOWN: u8 = 9;
 /// The version of the stream that the app proves the key with.
 const VERSION: u8 = 3;
+/// The longest text that is taken for the clipboard.
+const CLIPBOARD_MAX: usize = 60_000;
 /// Length of the message that has to come first.
 pub(crate) const AUTH_LEN: usize = HEADER_LEN + 1 + SIGNATURE_LEN;
 const TIME_LEN: usize = 4;
@@ -93,6 +96,8 @@ pub(crate) struct Mouse {
 pub(crate) struct Decoder {
     /// Told the number of each frame that the app says it showed.
     shown: Option<Box<dyn Fn(u32) + Send>>,
+    /// Given what was copied on the device, when the clipboard is shared.
+    clipboard: Option<Box<dyn Fn(String) + Send>>,
     key: String,
     session_id: u64,
     accepted: u64,
@@ -103,7 +108,8 @@ pub(crate) struct Decoder {
 impl Decoder {
     pub(crate) fn new(key: &str, session_id: u64) -> Self {
         let key = key.to_string();
-        Self { shown: None, key, session_id, accepted: 0, refused: false, buffer: Vec::new() }
+        let (shown, clipboard) = (None, None);
+        Self { shown, clipboard, key, session_id, accepted: 0, refused: false, buffer: Vec::new() }
     }
 
     /// What shows the client that this computer has the key too.
@@ -117,6 +123,10 @@ impl Decoder {
 
     pub(crate) fn on_shown(&mut self, shown: impl Fn(u32) + Send + 'static) {
         self.shown = Some(Box::new(shown));
+    }
+
+    pub(crate) fn on_clipboard(&mut self, copied: impl Fn(String) + Send + 'static) {
+        self.clipboard = Some(Box::new(copied));
     }
 
     /// Whether `message`, the first of the connection, proves the key.
@@ -153,6 +163,13 @@ impl Decoder {
                     events.extend(std::str::from_utf8(payload).ok().map(|text| Event::Text(text.into())));
                 }
                 TYPE_MOUSE => events.extend(parse_mouse(payload)),
+                TYPE_CLIPBOARD if payload.len() <= CLIPBOARD_MAX => {
+                    if let (Some(copied), Ok(text)) =
+                        (&self.clipboard, std::str::from_utf8(payload))
+                    {
+                        copied(text.into());
+                    }
+                }
                 TYPE_VIEW => events.extend(parse_view(payload)),
                 TYPE_SHOWN => {
                     if let (Some(shown), Ok(seq)) = (&self.shown, body[HEADER_LEN..].try_into()) {
@@ -393,6 +410,18 @@ pub(crate) mod tests {
             Event::Mouse(Mouse { x: 258, y: 772, buttons: 5, wheel_y: 120, wheel_x: -120 }),
             Event::View(2000, 1200),
         ]);
+    }
+
+    #[test]
+    fn what_the_device_copied_is_taken_only_from_the_key_holder() {
+        let (copied, taken) = std::sync::mpsc::channel();
+        let mut decoder = Decoder::new(KEY, SESSION);
+        decoder.on_clipboard(move |text| copied.send(text).unwrap());
+        let mut signer = Signer::new(KEY, SESSION);
+        decoder.push(&signer.seal(&message(TYPE_CLIPBOARD, "zaż".as_bytes())));
+        decoder.push(&signer.seal(&message(TYPE_CLIPBOARD, &[b'a'; CLIPBOARD_MAX + 1])));
+        decoder.push(&message(TYPE_CLIPBOARD, b"forged"));
+        assert_eq!(taken.try_iter().collect::<Vec<_>>(), ["zaż"]);
     }
 
     #[test]

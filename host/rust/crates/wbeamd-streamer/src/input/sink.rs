@@ -208,7 +208,7 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     fn session() -> (Gnome, UnboundedReceiver<Call>) {
-        let (remote, calls) = Remote::recorded();
+        let (remote, calls) = Remote::channel();
         (Gnome::new(remote, Box::new(|| Some((1280.0, 800.0)))), calls)
     }
 

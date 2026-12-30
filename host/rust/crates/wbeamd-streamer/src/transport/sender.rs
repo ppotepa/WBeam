@@ -482,6 +482,26 @@ fn wait_for_connection(
     Ok(false)
 }
 
+/// What waits in the socket is delay: at 10 Mbit/s four megabytes were seconds
+/// behind the screen. Large enough that a free link loses nothing at 60 Mbit/s
+/// with large keyframes.
+#[cfg(unix)]
+const SEND_BUFFER: libc::c_int = 512 * 1024;
+
+#[cfg(unix)]
+fn limit_send_buffer(stream: &TcpStream) {
+    let bytes = SEND_BUFFER;
+    unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &bytes as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of_val(&bytes) as libc::socklen_t,
+        );
+    }
+}
+
 fn accept_client(
     listener: &TcpListener,
     runtime: SenderRuntime,
@@ -499,20 +519,7 @@ fn accept_client(
             let _ = stream.set_nodelay(true);
             let _ = stream.set_nonblocking(false);
             #[cfg(unix)]
-            {
-                use std::os::fd::AsRawFd;
-                let fd = stream.as_raw_fd();
-                let sndbuf: libc::c_int = 4 * 1024 * 1024;
-                unsafe {
-                    libc::setsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_SNDBUF,
-                        &sndbuf as *const _ as *const libc::c_void,
-                        std::mem::size_of_val(&sndbuf) as libc::socklen_t,
-                    );
-                }
-            }
+            limit_send_buffer(&stream);
             let _ = stream.set_write_timeout(
                 runtime
                     .write_timeout_ms(configured_write_timeout_ms)
@@ -858,6 +865,9 @@ fn serve_client(
     ));
     println!("[wbeam-framed] client connected: {address}");
     // Reads what the client sends until the session is over.
+    if let (Some(decoder), Some(paste)) = (client.decoder.as_mut(), link.paster()) {
+        decoder.on_clipboard(move |text| drop(paste.send(text)));
+    }
     let _reader = client.decoder.take().map(|decoder| match touch {
         Some(touch) => (touch.serve(&client.conn, decoder), None),
         None => (None, Listener::new(&client.conn, decoder)),
@@ -1262,6 +1272,60 @@ mod tests {
         let mut payload = vec![0u8; len as usize];
         client.read_exact(&mut payload).unwrap();
         (seq, header[5] & 0x02 != 0, payload)
+    }
+
+    #[test]
+    fn large_keyframes_at_sixty_megabit_lose_no_frame_on_a_faster_link() {
+        use std::io::Read;
+        init_gst();
+        let megabit = 200.0;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (host, _) = listener.accept().unwrap();
+        limit_send_buffer(&host);
+        host.set_write_timeout(Some(Duration::from_millis(34))).unwrap();
+        // Reads as a device on a link of this speed takes it.
+        let reader = thread::spawn(move || {
+            let (mut began, mut bytes, mut frames) = (None, 0, 0);
+            let mut header = [0u8; 22];
+            while client.read_exact(&mut header).is_ok() {
+                let mut payload = vec![0; u32::from_be_bytes(header[18..22].try_into().unwrap()) as usize];
+                client.read_exact(&mut payload).unwrap();
+                let began = *began.get_or_insert_with(Instant::now);
+                (bytes, frames) = (bytes + payload.len(), frames + 1);
+                let due = Duration::from_secs_f64(bytes as f64 * 8.0 / (megabit * 1e6));
+                thread::sleep(due.saturating_sub(began.elapsed()));
+            }
+            frames
+        });
+        let (tx, rx) = mpsc::sync_channel(sender_queue_capacity(StreamMode::Ultra));
+        let stats = QueueStats::new();
+        let queued = stats.clone();
+        let running = Arc::new(AtomicBool::new(false));
+        // Sixty pictures a second, one in sixty a keyframe of a megabyte: 60 Mbit/s.
+        let producer = thread::spawn(move || {
+            // After the client session has started.
+            let began = Instant::now() + Duration::from_millis(100);
+            for number in 0..240u32 {
+                thread::sleep((began + Duration::from_secs(1) * number / 60).saturating_duration_since(Instant::now()));
+                let key = number % 60 == 0;
+                let size = if key { 1_000_000 } else { 110_000 };
+                enqueue_frame(&tx, frame(key, 1, size), &running, &queued);
+            }
+        });
+        run_client_session(
+            Client::new(host, "127.0.0.1:1".parse().unwrap(), 1, (0, 0)),
+            test_runtime(),
+            &|| true,
+            &rx,
+            &Arc::new(Mutex::new(None)),
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(AtomicU64::new(0)),
+            &stats,
+            &Link::default(),
+        );
+        producer.join().unwrap();
+        assert_eq!(reader.join().unwrap(), 240);
     }
 
     #[test]

@@ -33,7 +33,7 @@ test("serialized polling: no request overlap while work is in flight", async () 
   let count = 0;
   const pending = new Promise((r) => { resolve = r; });
   const poll = createPollingLoop({
-    delayMs: 1200, shouldPoll: () => true,
+    delayMs: () => 1200, shouldPoll: () => true,
     work: () => { count++; return pending; },
     onError: (error) => { throw error; }, clock: fake.clock,
   });
@@ -55,7 +55,7 @@ test("blocked or hidden refresh only reschedules without polling", async () => {
   let visible = false;
   let count = 0;
   const poll = createPollingLoop({
-    delayMs: 1200, shouldPoll: () => visible,
+    delayMs: () => 1200, shouldPoll: () => visible,
     work: async () => { count++; },
     onError: (error) => { throw error; }, clock: fake.clock,
   });
@@ -71,12 +71,32 @@ test("blocked or hidden refresh only reschedules without polling", async () => {
   assert.equal(fake.jobs.size, 0);
 });
 
+test("a window that went out of sight is looked after less often", async () => {
+  const fake = fakeClock();
+  const waited = [];
+  let hidden = false;
+  const poll = createPollingLoop({
+    delayMs: () => hidden ? 5000 : 1200, shouldPoll: () => true,
+    work: async () => {}, onError: (error) => { throw error; },
+    clock: { ...fake.clock, schedule: (callback, delayMs) => { waited.push(delayMs); return fake.clock.schedule(callback); } },
+  });
+  poll.start();
+  hidden = true;
+  fake.fire();
+  await new Promise((r) => setImmediate(r));
+  hidden = false;
+  fake.fire();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(waited, [1200, 5000, 1200]);
+  poll.stop();
+});
+
 test("stop during async work prevents the next schedule", async () => {
   const fake = fakeClock();
   let resolve;
   const pending = new Promise((r) => { resolve = r; });
   const poll = createPollingLoop({
-    delayMs: 1200, shouldPoll: () => true,
+    delayMs: () => 1200, shouldPoll: () => true,
     work: () => pending, onError: () => {}, clock: fake.clock,
   });
   poll.start();

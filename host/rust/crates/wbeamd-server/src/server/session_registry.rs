@@ -21,6 +21,8 @@ pub(crate) struct SessionQuery {
     pub(crate) stream_port: Option<u16>,
     pub(crate) display_mode: Option<String>,
     pub(crate) capture_backend: Option<String>,
+    /// The screen to mirror, a `connector` of the host probe's `monitors`.
+    pub(crate) monitor: Option<String>,
 }
 
 /// Both session maps are held under a single lock to avoid the double-lock

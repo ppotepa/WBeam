@@ -11,11 +11,12 @@ use gstreamer as gst;
 
 use crate::cli::{CaptureBackend, ResolvedConfig, WaylandSourceType};
 use crate::gnome;
+use backend::kwin::Show;
 
 pub(crate) use backend::kwin::available as kde_available;
 pub(crate) use backend::mutter::{Call, Remote};
 pub(crate) use backend::wayland::SIZE_FILTER as NEW_DISPLAY_SIZE;
-pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, PipeWireStream, Source};
+pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, Kde, PipeWireStream, Source};
 
 // ─── Structured machine-readable event protocol ──────────────────────────────
 // Lines prefixed with `WBEAM_EVENT:` carry JSON payloads consumed by wbeamd-core.
@@ -58,6 +59,10 @@ impl PreparedCapture {
                     };
                     println!("[wbeam] GNOME shares {what} without asking");
                 }
+                if let Source::Kde(kde) = &stream.source {
+                    let what = if kde.mirror { "the screen" } else { "a new display" };
+                    println!("[wbeam] KDE shares {what} without asking");
+                }
                 println!("[wbeam] Got PipeWire node id: {}", stream.node_id);
             }
             PreparedCapture::Evdi => {
@@ -73,6 +78,9 @@ impl PreparedCapture {
         let (backend, label) = match self {
             PreparedCapture::Wayland(PipeWireStream { source: Source::Gnome(_), .. }) => {
                 ("gnome", "GNOME screencast")
+            }
+            PreparedCapture::Wayland(PipeWireStream { source: Source::Kde(_), .. }) => {
+                ("kde", "KDE screencast")
             }
             PreparedCapture::Wayland(_) => ("wayland_portal", "Wayland screencast"),
             PreparedCapture::Evdi => ("evdi", "EVDI capture"),
@@ -90,22 +98,30 @@ impl PreparedCapture {
 pub async fn prepare_capture(cfg: &ResolvedConfig, monitor: Option<&str>) -> Result<PreparedCapture> {
     match cfg.capture_backend {
         CaptureBackend::Gnome => new_gnome_display().await,
-        CaptureBackend::WaylandPortal => {
-            // GNOME itself mirrors its main screen without a question.
-            if cfg.wayland_source_type == WaylandSourceType::Monitor
-                && backend::mutter::available().await
-            {
-                return mirrored_gnome_screen(monitor).await;
-            }
-            let source_type = match cfg.wayland_source_type {
-                WaylandSourceType::Monitor => "monitor",
-                WaylandSourceType::Virtual => "virtual",
-            };
+        CaptureBackend::Kde if backend::kwin::available() => {
+            let size = (cfg.width, cfg.height);
+            kde_screen(Show::NewDisplay { display_id: cfg.display_id, size }, false)
+        }
+        CaptureBackend::Kde => {
             println!(
-                "[wbeam] Requesting ScreenCast portal session source_type={source_type} (KDE prompt expected)..."
+                "[wbeam] KDE gives this program no display of its own, as no installed \
+                 waybeam-streamer.desktop names it; asking through the desktop's portal"
             );
-            let stream = request_portal_stream(cfg).await?;
-            Ok(PreparedCapture::Wayland(stream))
+            let mut cfg = cfg.clone();
+            cfg.wayland_source_type = WaylandSourceType::Virtual;
+            through_portal(&cfg).await
+        }
+        CaptureBackend::WaylandPortal => {
+            // GNOME and KDE mirror a screen without a question.
+            if cfg.wayland_source_type == WaylandSourceType::Monitor {
+                if backend::mutter::available().await {
+                    return mirrored_gnome_screen(monitor).await;
+                }
+                if backend::kwin::available() {
+                    return kde_screen(Show::Monitor(monitor.map(str::to_string)), true);
+                }
+            }
+            through_portal(cfg).await
         }
         CaptureBackend::Evdi => {
             backend::evdi::require_library()?;
@@ -115,6 +131,25 @@ pub async fn prepare_capture(cfg: &ResolvedConfig, monitor: Option<&str>) -> Res
             "unresolved AUTO capture backend; select GNOME, EVDI or Wayland Portal"
         ),
     }
+}
+
+async fn through_portal(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
+    let source_type = match cfg.wayland_source_type {
+        WaylandSourceType::Monitor => "monitor",
+        WaylandSourceType::Virtual => "virtual",
+    };
+    println!(
+        "[wbeam] Requesting ScreenCast portal session source_type={source_type} (KDE prompt expected)..."
+    );
+    let stream = request_portal_stream(cfg).await?;
+    Ok(PreparedCapture::Wayland(stream))
+}
+
+fn kde_screen(show: Show, mirror: bool) -> Result<PreparedCapture> {
+    let screen = backend::kwin::start(show)?;
+    let (remote, ended, placement) = (screen.remote, screen.ended, screen.placement);
+    let kde = Kde { remote, ended, placement, mirror };
+    Ok(PreparedCapture::Wayland(PipeWireStream { node_id: screen.node_id, source: Source::Kde(kde) }))
 }
 
 async fn new_gnome_display() -> Result<PreparedCapture> {

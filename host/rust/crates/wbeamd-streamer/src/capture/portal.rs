@@ -16,7 +16,7 @@ use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::WindowIdentifier;
 
 use crate::cli::{ResolvedConfig, WaylandSourceType};
-use crate::gnome::Monitor;
+use crate::gnome::{Monitor, SharedPlacement};
 
 use super::backend::mutter::Remote;
 
@@ -39,6 +39,17 @@ pub enum Source {
     },
     /// From GNOME itself, see `backend::mutter`.
     Gnome(Gnome),
+    /// From KDE itself, see `backend::kwin`.
+    Kde(Kde),
+}
+
+#[derive(Debug)]
+pub struct Kde {
+    pub remote: Remote,
+    pub ended: Arc<AtomicBool>,
+    pub placement: SharedPlacement,
+    /// An existing screen, and not a new display.
+    pub mirror: bool,
 }
 
 #[derive(Debug)]

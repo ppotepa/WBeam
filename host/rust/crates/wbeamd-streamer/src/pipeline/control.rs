@@ -47,9 +47,12 @@ impl Control {
     }
 
     /// Where to send the width and height that the picture shall have from now
-    /// on. The encoder starts anew with them, and the client, which is told the
-    /// size only in HELLO, is made to connect again.
-    #[allow(dead_code)] // For the view messages of the app.
+    /// on, for the view messages of the app. Only the newest of several waiting
+    /// sizes counts, and sides are made even. The encoder starts anew with
+    /// them; a size that it cannot encode is refused with a line in the log and
+    /// the old one stays. The client, told the size only in HELLO, is made to
+    /// connect again once a picture of the new size is there. The source may
+    /// deliver another size, which is then scaled.
     pub(crate) fn sizes(self: &Arc<Self>) -> mpsc::Sender<(u32, u32)> {
         let (sender, wanted) = mpsc::channel::<(u32, u32)>();
         let control = Arc::clone(self);

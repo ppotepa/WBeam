@@ -32,6 +32,8 @@ mod session_tests;
 const TRANSITION_RESPONSE_BUDGET: Duration = Duration::from_millis(1000);
 /// How long KDE may take to show the display of a start.
 const NEW_OUTPUT_WAIT: Duration = Duration::from_secs(5);
+/// The streamer asks KWin for it as soon as it runs.
+const KDE_DISPLAY_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Parser)]
 #[command(name = "wbeamd-rust", about = "WayBeam host daemon in Rust")]
@@ -515,6 +517,7 @@ async fn post_start(
     let overrides = StartOverrides {
         display_mode: query.display_mode.clone(),
         capture_backend: query.capture_backend.clone(),
+        monitor: query.monitor.clone(),
     };
     // Before a session is created or moved to another port.
     if let Err(err) = overrides.validate() {
@@ -576,7 +579,14 @@ async fn start_session(
         };
         let is_wayland_portal = backend == "wayland_portal";
         let is_evdi = backend == "evdi";
-        let stopping = core.status().await.base.state == "STOPPING";
+        let is_kde = backend == "kde";
+        let before = core.status().await.base;
+        let stopping = before.state == "STOPPING";
+        if is_kde {
+            state
+                .kscreen
+                .stop_keeping(display_id(&state, before.stream_port));
+        }
         let displays = if is_wayland_portal || is_evdi {
             state.kscreen.before_start().await
         } else {
@@ -601,6 +611,14 @@ async fn start_session(
         match result {
             Ok(resp) => {
                 usb::started(&state, serial, resp.base.stream_port);
+                if is_kde {
+                    let port = resp.base.stream_port;
+                    let main_screen =
+                        state.access.session_value(port, "main_screen").as_deref() == Some("1");
+                    state
+                        .kscreen
+                        .keep(display_id(&state, port), main_screen, KDE_DISPLAY_WAIT);
+                }
                 // Run layout configuration in background — don't block the HTTP response.
                 tokio::spawn(async move {
                     post_start_output_layout(
@@ -618,6 +636,16 @@ async fn start_session(
             Err(err) => return Err((core, err)),
         }
     }
+}
+
+/// The number of the device's display, as the streamer takes it.
+fn display_id(state: &AppState, stream_port: u16) -> u32 {
+    state
+        .access
+        .session_value(stream_port, "display_id")
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id != 0)
+        .unwrap_or(1)
 }
 
 async fn run_start_with_portal_gate(

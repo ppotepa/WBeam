@@ -35,7 +35,7 @@ use crate::virtual_monitor::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -549,6 +549,21 @@ pub(crate) fn ui_service_log(command: &str, phase: &str, details: &str) {
     );
 }
 
+/// Whether this differs from what was said last about `command`.
+fn is_news(command: &str, said: &str) -> bool {
+    static LAST: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    last.insert(command.to_string(), said.to_string()).as_deref() != Some(said)
+}
+
+/// For what the panel asks with each look: only news goes to the log, or the
+/// looks push everything else out of it.
+pub(crate) fn ui_service_log_news(command: &str, phase: &str, details: &str) {
+    if is_news(command, &format!("{phase} {details}")) {
+        ui_service_log(command, phase, details);
+    }
+}
+
 fn normalize_encoder_name(value: Option<String>) -> Option<String> {
     let trimmed = value
         .as_deref()
@@ -754,14 +769,15 @@ fn refusal(payload: &str, status_code: &str) -> String {
         .unwrap_or_else(|| format!("@service-failed|{status_code}"))
 }
 
+/// The computer's name, empty when the kernel does not say. Asked of the kernel,
+/// because not every system has the `hostname` command.
+pub(crate) fn computer_name() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname").map(|name| name.trim().to_string()).unwrap_or_default()
+}
+
 #[tauri::command]
 fn host_name() -> String {
-    Command::new("hostname")
-        .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "unknown-host".to_string())
+    computer_name()
 }
 
 #[tauri::command]
@@ -788,7 +804,6 @@ async fn host_probe_brief() -> HostProbeBrief {
 }
 
 fn host_probe_brief_blocking() -> HostProbeBrief {
-    ui_service_log("host_probe_brief", "begin", "");
     let control_port = wbeam_control_port();
     let url = format!("http://127.0.0.1:{control_port}/host-probe");
     let output = curl()
@@ -796,7 +811,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         .output();
 
     let Ok(output) = output else {
-        ui_service_log("host_probe_brief", "error", "curl failed");
+        ui_service_log_news("host_probe_brief", "error", "curl failed");
         return HostProbeBrief {
             reachable: false,
             os: "unknown".to_string(),
@@ -813,7 +828,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
     };
 
     if !output.status.success() {
-        ui_service_log("host_probe_brief", "error", "curl non-success");
+        ui_service_log_news("host_probe_brief", "error", "curl non-success");
         return HostProbeBrief {
             reachable: false,
             os: "unknown".to_string(),
@@ -877,7 +892,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             .map(|items| items.iter().filter_map(|item| Monitor::deserialize(item).ok()).collect())
             .unwrap_or_default(),
     };
-    ui_service_log(
+    ui_service_log_news(
         "host_probe_brief",
         "ok",
         &format!(
@@ -1402,8 +1417,14 @@ fn start_environment(var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str,
 
 #[cfg(test)]
 mod layout_tests {
-    use super::{read_config, root_above, start_environment};
+    use super::{is_news, read_config, root_above, start_environment};
     use std::fs;
+
+    #[test]
+    fn what_stays_the_same_is_logged_once() {
+        let heard = ["on", "on", "off", "off", "on"].map(|said| is_news("a-test", said));
+        assert_eq!(heard, [true, false, true, false, true]);
+    }
 
     #[test]
     fn a_program_finds_its_package_or_checkout() {

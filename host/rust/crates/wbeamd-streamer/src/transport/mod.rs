@@ -11,6 +11,8 @@ use crate::cli::StreamMode;
 /// The video is for this computer only: `adb` carries it to the device.
 /// HELLO byte[5]: the computer's sound comes along.
 pub(crate) const HELLO_AUDIO: u8 = 0x40;
+/// HELLO byte[5]: the clipboard is shared.
+pub(crate) const HELLO_CLIPBOARD: u8 = 0x80;
 
 pub(crate) fn listen(port: u16) -> std::io::Result<TcpListener> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;

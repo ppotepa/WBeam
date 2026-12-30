@@ -10,7 +10,7 @@ use crate::capture::{GnomeView, PipeWireStream, Source};
 use crate::cli::ResolvedConfig;
 
 /// The element whose caps set the size of a new display, while it runs.
-pub(crate) const SIZE_FILTER: &str = "gnome_size";
+pub(crate) const SIZE_FILTER: &str = "desktop_size";
 
 pub fn build_source(stream: &PipeWireStream, cfg: &ResolvedConfig) -> Result<gst::Element> {
     let src = gst::ElementFactory::make("pipewiresrc")
@@ -25,21 +25,29 @@ pub fn build_source(stream: &PipeWireStream, cfg: &ResolvedConfig) -> Result<gst
             src.set_property("fd", fd.as_raw_fd());
             Ok(src)
         }
-        Source::Gnome(gnome) => {
-            from_gnome(src, cfg, matches!(gnome.view, GnomeView::NewDisplay { .. }))
-        }
+        // GNOME makes a new display as large as the caps ask, and holds its
+        // rate to them. A monitor keeps its size, and a rate in the caps can
+        // fail to match, so its frames are thinned here.
+        Source::Gnome(gnome) => match gnome.view {
+            GnomeView::NewDisplay { .. } => from_desktop(src, cfg, true, true),
+            GnomeView::Mirror(_) => from_desktop(src, cfg, false, false),
+        },
+        // KDE made the new display in its size already.
+        Source::Kde(kde) => from_desktop(src, cfg, !kde.mirror, false),
     }
 }
 
-/// GNOME makes a new display as large as the caps ask. A monitor keeps its size,
-/// and a rate in its caps can fail to match, so its frames are thinned here.
-fn from_gnome(src: gst::Element, cfg: &ResolvedConfig, new_display: bool) -> Result<gst::Element> {
+/// A picture without a portal, as `src` delivers it: in the size of the start,
+/// and at its rate from the desktop (`rated`) or thinned here.
+fn from_desktop(
+    src: gst::Element, cfg: &ResolvedConfig, sized: bool, rated: bool,
+) -> Result<gst::Element> {
     let mut caps = gst::Caps::builder("video/x-raw");
-    if new_display {
-        caps = caps
-            .field("width", cfg.width as i32)
-            .field("height", cfg.height as i32)
-            .field("max-framerate", gst::Fraction::new(cfg.fps as i32, 1));
+    if sized {
+        caps = caps.field("width", cfg.width as i32).field("height", cfg.height as i32);
+    }
+    if rated {
+        caps = caps.field("max-framerate", gst::Fraction::new(cfg.fps as i32, 1));
     }
     src.set_property("name", "pipewire");
     let filter = gst::ElementFactory::make("capsfilter")
@@ -51,7 +59,7 @@ fn from_gnome(src: gst::Element, cfg: &ResolvedConfig, new_display: bool) -> Res
     bin.add_many([&src, &filter])?;
     src.link(&filter)?;
     let pad = filter.static_pad("src").context("capsfilter without a source pad")?;
-    if !new_display {
+    if !rated {
         limit_rate(&pad, cfg.fps);
     }
     bin.add_pad(&gst::GhostPad::with_target(&pad)?)?;
