@@ -1371,14 +1371,14 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
         let serial_param = encode_query_component(&serial);
         let url = format!("http://127.0.0.1:{control_port}/v1/stop?serial={serial_param}");
         let output = curl()
-            .args(["-sS", "--max-time", "3", "-X", "POST", &url])
+            .args(["-sS", "--fail", "--max-time", "3", "-X", "POST", &url])
             .output()
             .map_err(|e| format!("curl failed: {e}"))?;
         if output.status.success() {
             res = Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
     }
-    touch::forget_key(effective_stream_port);
+    touch::forget_key_after(&res, effective_stream_port);
     if res.is_ok() {
         let _ = launch_app(&serial, effective_stream_port, None, false);
     }
