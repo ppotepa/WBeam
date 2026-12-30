@@ -13,6 +13,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public class FileSenderTest {
@@ -59,6 +60,16 @@ public class FileSenderTest {
         assertFalse(request, request.contains(KEY));
         assertArrayEquals(content, daemon.bodies.get(1));
         assertEquals(Long.valueOf(content.length), progress.get(progress.size() - 1));
+    }
+
+    @Test(timeout = 10_000) public void moreThanTwentyFilesForOneShareAreNotSent() {
+        FileSender.Item item = new FileSender.Item("a.txt", content.length, () -> new ByteArrayInputStream(content));
+        FileSender.Result result = FileSender.send(
+                Collections.nCopies(21, item), (index, name, sent, total) -> true);
+        assertEquals(FileSender.Problem.TOO_MANY, result.problem);
+        assertEquals(0, daemon.requests.size());
+        assertEquals(FileSender.Problem.NONE, FileSender.send(
+                Collections.nCopies(20, item), (index, name, sent, total) -> true).problem);
     }
 
     @Test(timeout = 10_000) public void withoutARunningPictureNothingIsSent() {
