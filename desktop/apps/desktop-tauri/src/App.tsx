@@ -111,7 +111,10 @@ export default function App() {
         ?? resolveUseBackend("mirror", optionsOf(device.serial), session.hostProbe()),
       startingBackend: backend && backend !== "auto" ? backend : null,
       slowStart: session.slowStarts().includes(device.serial),
-      use: started ? (started.displayMode === "duplicate" ? "mirror" : "extend") : null,
+      // A panel that was closed in between still knows what it started last.
+      use: started
+        ? (started.displayMode === "duplicate" ? "mirror" : "extend")
+        : optionsOf(device.serial).lastUse,
       pending: pendingAction(device.serial),
       stats: session.streamStats()[device.serial],
     });
