@@ -83,11 +83,6 @@ pub struct ClientMetricsRequest {
     /// Observed client output-release intervals; absent on older clients.
     #[serde(default)]
     pub frametime_ms_p95: Option<f64>,
-    /// False unless the client has a valid capture-to-presentation clock mapping.
-    #[serde(default)]
-    pub e2e_latency_available: bool,
-    pub e2e_latency_ms_p50: f64,
-    pub e2e_latency_ms_p95: f64,
     pub transport_queue_depth: u32,
     pub decode_queue_depth: u32,
     pub render_queue_depth: u32,
@@ -112,9 +107,6 @@ impl Default for ClientMetricsRequest {
             decode_time_ms_p95: 0.0,
             render_time_ms_p95: 0.0,
             frametime_ms_p95: None,
-            e2e_latency_available: false,
-            e2e_latency_ms_p50: 0.0,
-            e2e_latency_ms_p95: 0.0,
             transport_queue_depth: 0,
             decode_queue_depth: 0,
             render_queue_depth: 0,
@@ -128,19 +120,9 @@ impl Default for ClientMetricsRequest {
 }
 
 impl ClientMetricsRequest {
-    /// Reject legacy clock-domain errors and non-finite/unbounded timings before
-    /// they enter status, logs or adaptation. Unknown E2E is explicitly unavailable.
+    /// Reject non-finite and unbounded timings before they enter status or logs.
     pub fn normalize_timing_measurements(&mut self) {
         let valid_ms = |value: f64| value.is_finite() && (0.0..=60_000.0).contains(&value);
-        if !self.e2e_latency_available
-            || !valid_ms(self.e2e_latency_ms_p50)
-            || !valid_ms(self.e2e_latency_ms_p95)
-            || self.e2e_latency_ms_p50 > self.e2e_latency_ms_p95
-        {
-            self.e2e_latency_available = false;
-            self.e2e_latency_ms_p50 = 0.0;
-            self.e2e_latency_ms_p95 = 0.0;
-        }
         self.frametime_ms_p95 = self.frametime_ms_p95.filter(|value| valid_ms(*value) && *value > 0.0);
     }
 }
@@ -469,7 +451,14 @@ pub fn validate_config_with_presets(
     current: &ActiveConfig,
     preset_map: &BTreeMap<String, ActiveConfig>,
 ) -> Result<ActiveConfig, ValidationError> {
-    let base_profile = canonical_profile_name(patch.profile.as_deref().unwrap_or(&current.profile));
+    // A named data rate is kept as it is: that is the "default" profile. The
+    // "adaptive" one, "Automatic", chooses its own.
+    let named = match &patch.profile {
+        Some(profile) => profile,
+        None if patch.bitrate_kbps.is_some() => DEFAULT_PROFILE,
+        None => &current.profile,
+    };
+    let base_profile = canonical_profile_name(named);
     if !preset_map.contains_key(&base_profile) {
         return Err(ValidationError::InvalidProfile);
     }
@@ -591,40 +580,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_metrics_have_no_verified_latency_or_frame_percentile() {
-        let mut payload = serde_json::to_value(ClientMetricsRequest::default()).unwrap();
-        let object = payload.as_object_mut().unwrap();
-        object.remove("frametime_ms_p95");
-        object.remove("e2e_latency_available");
-        object.insert("e2e_latency_ms_p50".into(), serde_json::json!(1_700_000_000_000.0));
-        object.insert("e2e_latency_ms_p95".into(), serde_json::json!(1_700_000_000_000.0));
-        let mut client: ClientMetricsRequest = serde_json::from_value(payload).unwrap();
-        client.normalize_timing_measurements();
-        assert_eq!(client.frametime_ms_p95, None);
-        assert!(!client.e2e_latency_available);
-        assert_eq!(client.e2e_latency_ms_p95, 0.0);
-    }
-
-    #[test]
-    fn invalid_or_epoch_sized_latency_cannot_be_marked_available() {
-        for invalid in [-1.0, f64::NAN, f64::INFINITY, 1_700_000_000_000.0] {
+    fn an_unmeasured_frame_time_stays_unknown() {
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, 1_700_000_000_000.0] {
             let mut client = ClientMetricsRequest {
-                e2e_latency_available: true,
-                e2e_latency_ms_p50: invalid,
-                e2e_latency_ms_p95: invalid,
                 frametime_ms_p95: Some(invalid),
                 ..Default::default()
             };
             client.normalize_timing_measurements();
-            assert!(!client.e2e_latency_available);
-            assert_eq!(client.e2e_latency_ms_p50, 0.0);
-            assert_eq!(client.e2e_latency_ms_p95, 0.0);
-            assert_eq!(client.frametime_ms_p95, None);
+            assert_eq!(client.frametime_ms_p95, None, "{invalid}");
         }
-    }
-
-    #[test]
-    fn observed_percentile_is_preserved_without_fps_inference() {
         let mut client = ClientMetricsRequest {
             present_fps: 60.0,
             frametime_ms_p95: Some(31.25),
@@ -632,22 +596,24 @@ mod tests {
         };
         client.normalize_timing_measurements();
         assert_eq!(client.frametime_ms_p95, Some(31.25));
-        assert!(!client.e2e_latency_available);
-        let encoded = serde_json::to_value(&client).unwrap();
-        assert_eq!(encoded["frametime_ms_p95"], 31.25);
-        assert_eq!(encoded["e2e_latency_available"], false);
     }
 
     #[test]
-    fn reversed_latency_percentiles_are_rejected() {
-        let mut client = ClientMetricsRequest {
-            e2e_latency_available: true,
-            e2e_latency_ms_p50: 30.0,
-            e2e_latency_ms_p95: 10.0,
+    fn a_named_data_rate_is_kept_and_automatic_chooses_its_own() {
+        let presets = presets();
+        let automatic = presets[ADAPTIVE_PROFILE].clone();
+        let named = ConfigPatch {
+            bitrate_kbps: Some(20_000),
             ..Default::default()
         };
-        client.normalize_timing_measurements();
-        assert!(!client.e2e_latency_available);
+        let cfg = validate_config_with_presets(named, &automatic, &presets).unwrap();
+        assert_eq!((cfg.profile.as_str(), cfg.bitrate_kbps), ("default", 20_000));
+        let other = ConfigPatch {
+            fps: Some(30),
+            ..Default::default()
+        };
+        let cfg = validate_config_with_presets(other, &automatic, &presets).unwrap();
+        assert_eq!(cfg.profile, "adaptive");
     }
 
     fn base_config(encoder: &str, bitrate_kbps: u32) -> ActiveConfig {

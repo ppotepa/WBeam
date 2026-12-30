@@ -11,12 +11,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use nix::libc;
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
 use tracing::{debug, info, warn};
 use wbeamd_api::{
+    ADAPTIVE_PROFILE, DEFAULT_PROFILE,
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
     HostProbeResponse, KpiSnapshot, MetricsResponse, MetricsSnapshot, PresetsResponse,
@@ -27,10 +28,7 @@ use wbeamd_api::{
 pub mod domain;
 pub mod infra;
 
-use domain::policy::{
-    adaptation_cooldown_secs, adaptation_reason, config_for_level, high_pressure_streak_required,
-    is_high_pressure, is_low_pressure, low_pressure_streak_required, MAX_ADAPTATION_LEVEL,
-};
+use domain::policy::{congestion, default_bitrate_kbps, parse_size, RateControl};
 use domain::state::{
     STATE_ERROR, STATE_IDLE, STATE_RECONNECTING, STATE_STARTING, STATE_STOPPING, STATE_STREAMING,
 };
@@ -308,17 +306,6 @@ fn wbeam_setting(settings: &HashMap<String, String>, key: &str) -> Option<String
         .filter(|v| !v.is_empty())
 }
 
-fn wbeam_setting_bool(settings: &HashMap<String, String>, key: &str, default: bool) -> bool {
-    wbeam_setting(settings, key)
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(default)
-}
-
 fn wbeam_setting_u64(settings: &HashMap<String, String>, key: &str, default: u64) -> u64 {
     wbeam_setting(settings, key)
         .and_then(|v| v.parse::<u64>().ok())
@@ -382,8 +369,27 @@ fn runtime_config_path_for_session(root: &Path, session_label: Option<&str>) -> 
     config_dir.join("runtime_state.json")
 }
 
+/// Whether `a` asks for what `b` already runs with. "Automatic" sets its own
+/// data rate, so that does not count there.
+fn same_settings(a: &ActiveConfig, b: &ActiveConfig) -> bool {
+    let mut a = a.clone();
+    if a.profile == ADAPTIVE_PROFILE {
+        a.bitrate_kbps = b.bitrate_kbps;
+    }
+    a == *b
+}
+
+/// Write the data rates to the streamer as they come.
+async fn write_rates(mut streamer: ChildStdin, mut rates: mpsc::UnboundedReceiver<u32>) {
+    while let Some(kbps) = rates.recv().await {
+        if streamer.write_all(format!("bitrate {kbps}\n").as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
 fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfig>) -> ActiveConfig {
-    for key in ["default", "baseline"] {
+    for key in [ADAPTIVE_PROFILE, DEFAULT_PROFILE] {
         if let Some(cfg) = presets.get(key) {
             return cfg.clone();
         }
@@ -573,7 +579,8 @@ enum StartReason {
     StartRequest,
     ApplyRequest,
     AutoReconnect,
-    AdaptiveRestart,
+    /// The device received frames but showed none.
+    NoPicture,
 }
 
 impl StartReason {
@@ -582,7 +589,7 @@ impl StartReason {
             Self::StartRequest => "start_request",
             Self::ApplyRequest => "apply_request",
             Self::AutoReconnect => "auto_reconnect",
-            Self::AdaptiveRestart => "adaptive_restart",
+            Self::NoPicture => "no_picture",
         }
     }
 
@@ -618,7 +625,6 @@ struct Inner {
     state: String,
     active_config: ActiveConfig,
     effective_runtime_config: Option<EffectiveRuntimeConfig>,
-    baseline_config: ActiveConfig,
     last_error: String,
     host_name: String,
     started_at: Instant,
@@ -638,10 +644,12 @@ struct Inner {
     last_device_check_at: Option<Instant>,
     /// Since when adb has not listed the device, while there is no client.
     device_missing_since: Option<Instant>,
-    adaptation_level: u8,
-    high_pressure_streak: u8,
-    low_pressure_streak: u8,
-    last_adaptation_at: Option<Instant>,
+    /// The data rate of an "Automatic" run.
+    rate: Option<RateControl>,
+    /// Takes new data rates to the streamer of the current run.
+    rate_to_streamer: Option<mpsc::UnboundedSender<u32>>,
+    /// When the streamer last measured a latency that was not acted on yet.
+    latency_at: Option<Instant>,
     no_present_streak: u8,
     last_no_present_recovery_at: Option<Instant>,
     presets: BTreeMap<String, ActiveConfig>,
@@ -661,9 +669,8 @@ impl Inner {
     ) -> Self {
         Self {
             state: STATE_IDLE.to_string(),
-            active_config: active_config.clone(),
+            active_config,
             effective_runtime_config: None,
-            baseline_config: active_config,
             last_error: String::new(),
             host_name,
             started_at: Instant::now(),
@@ -681,10 +688,9 @@ impl Inner {
             client_connected: false,
             last_device_check_at: None,
             device_missing_since: None,
-            adaptation_level: 0,
-            high_pressure_streak: 0,
-            low_pressure_streak: 0,
-            last_adaptation_at: None,
+            rate: None,
+            rate_to_streamer: None,
+            latency_at: None,
             no_present_streak: 0,
             last_no_present_recovery_at: None,
             presets,
@@ -709,11 +715,7 @@ impl Inner {
             && !self.client_connected
     }
 
-    fn reset_adaptation(&mut self) {
-        self.adaptation_level = 0;
-        self.high_pressure_streak = 0;
-        self.low_pressure_streak = 0;
-        self.last_adaptation_at = None;
+    fn reset_recovery(&mut self) {
         self.no_present_streak = 0;
         self.last_no_present_recovery_at = None;
     }
@@ -730,6 +732,19 @@ impl Inner {
         self.metrics.drops = 0;
         self.metrics.bitrate_actual_bps = 0;
         self.metrics.bitrate_estimated = false;
+        self.metrics.adaptive_level = 0;
+        self.latency_at = None;
+    }
+
+    /// Change the rate of the running stream, without a restart.
+    fn send_rate(&mut self, kbps: u32) {
+        self.active_config.bitrate_kbps = kbps;
+        if let Some(effective) = self.effective_runtime_config.as_mut() {
+            effective.bitrate_kbps = kbps;
+        }
+        if let Some(streamer) = &self.rate_to_streamer {
+            let _ = streamer.send(kbps);
+        }
     }
 }
 
@@ -774,7 +789,6 @@ pub struct DaemonCore {
     /// Set once a stop removed this session; it must not start again.
     closed: Arc<watch::Sender<bool>>,
     auto_start: bool,
-    allow_live_adaptive_restart: bool,
     reconnect_backoff: Duration,
     stop_cooldown: Duration,
     start_timeout: Duration,
@@ -949,11 +963,6 @@ impl DaemonCore {
             stop_requests: Arc::new(watch::Sender::new(0)),
             closed: Arc::new(watch::Sender::new(false)),
             auto_start: true,
-            allow_live_adaptive_restart: wbeam_setting_bool(
-                &settings,
-                "WBEAM_ALLOW_LIVE_ADAPTIVE_RESTART",
-                false,
-            ),
             reconnect_backoff,
             stop_cooldown: Duration::from_secs(12),
             start_timeout: Duration::from_secs(wbeam_setting_u64(
@@ -1113,7 +1122,6 @@ impl DaemonCore {
         metrics.stream_uptime_sec = stream_uptime;
         metrics.client_connected = inner.client_connected;
         metrics.kpi.target_fps = inner.active_config.fps;
-        metrics.adaptive_level = inner.adaptation_level;
 
         if stream_uptime > 0 {
             let fps = u64::from(inner.active_config.fps);
@@ -1225,7 +1233,7 @@ impl DaemonCore {
 
             let already_running = inner.current_pid.is_some()
                 && inner.is_live()
-                && cfg == inner.active_config
+                && same_settings(&cfg, &inner.active_config)
                 && self.is_same_launch(&launch, &inner.launch);
             if already_running {
                 return Ok(self.status_from_inner(&inner));
@@ -1286,13 +1294,12 @@ impl DaemonCore {
             }
             let patch = self.oriented_patch(patch, &inner.launch);
             let cfg = validate_config_with_presets(patch, &inner.active_config, &inner.presets)?;
-            if cfg == inner.active_config || self.stop_ticket() != ticket {
+            if same_settings(&cfg, &inner.active_config) || self.stop_ticket() != ticket {
                 return Ok(self.status_from_inner(&inner));
             }
             if !inner.is_live() {
                 inner.active_config = cfg.clone();
-                inner.baseline_config = cfg.clone();
-                inner.reset_adaptation();
+                inner.reset_recovery();
                 let status = self.status_from_inner(&inner);
                 drop(inner);
                 let _ = config_store::persist_config(&self.runtime_config_path, &cfg)
@@ -1324,7 +1331,7 @@ impl DaemonCore {
 
     fn log_client_metrics(client: &ClientMetricsRequest) {
         debug!(
-            "client-metrics trace_id={} recv={:.1}fps decode={:.1}fps present={:.1}fps recv≈{:.2}Mb/s decode_p95={:.1}ms e2e_p95={:.1}ms e2e_available={}",
+            "client-metrics trace_id={} recv={:.1}fps decode={:.1}fps present={:.1}fps recv≈{:.2}Mb/s decode_p95={:.1}ms",
             client
                 .trace_id
                 .map(|t| format!("{:#018x}", t))
@@ -1334,8 +1341,6 @@ impl DaemonCore {
             client.present_fps,
             (client.recv_bps as f64 * 8.0) / 1_000_000.0,
             client.decode_time_ms_p95,
-            client.e2e_latency_ms_p95,
-            client.e2e_latency_available,
         );
     }
 
@@ -1360,15 +1365,17 @@ impl DaemonCore {
 
     fn update_client_kpis(inner: &mut Inner, client: &ClientMetricsRequest) {
         inner.metrics.latest_client_metrics = Some(client.clone());
+        // The latency is the streamer's to tell.
+        let latency = inner.metrics.kpi.clone();
         inner.metrics.kpi = KpiSnapshot {
             target_fps: inner.active_config.fps,
             recv_fps: client.recv_fps,
             decode_fps: client.decode_fps,
             present_fps: client.present_fps,
             frametime_ms_p95: client.frametime_ms_p95,
-            e2e_latency_available: client.e2e_latency_available,
-            e2e_latency_ms_p50: client.e2e_latency_ms_p50,
-            e2e_latency_ms_p95: client.e2e_latency_ms_p95,
+            e2e_latency_available: latency.e2e_latency_available,
+            e2e_latency_ms_p50: latency.e2e_latency_ms_p50,
+            e2e_latency_ms_p95: latency.e2e_latency_ms_p95,
             decode_time_ms_p95: client.decode_time_ms_p95,
             render_time_ms_p95: client.render_time_ms_p95,
         };
@@ -1441,7 +1448,7 @@ impl DaemonCore {
         inner: &mut Inner,
         client: &ClientMetricsRequest,
         now: Instant,
-    ) -> Option<ActiveConfig> {
+    ) -> bool {
         let restart_ready = inner
             .last_no_present_recovery_at
             .map(|t| now.duration_since(t) >= NO_PRESENT_RESTART_COOLDOWN)
@@ -1451,13 +1458,12 @@ impl DaemonCore {
                 .map(|t| now.duration_since(t) >= METRICS_RESTART_MIN_RUN)
                 .unwrap_or(true);
         if !restart_ready || inner.no_present_streak < NO_PRESENT_RESTART_STREAK_REQUIRED {
-            return None;
+            return false;
         }
 
         inner.no_present_streak = 0;
         inner.last_no_present_recovery_at = Some(now);
         inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
-        inner.metrics.adaptive_level = inner.adaptation_level;
         inner.metrics.adaptive_action = "recover-restart".to_string();
         inner.metrics.adaptive_reason = format!(
             "present_fps={:.1} recv_fps={:.1} q={}/{}/{}",
@@ -1471,115 +1477,50 @@ impl DaemonCore {
             "triggering no-present recovery restart run_id={} reason={}",
             inner.run_id, inner.metrics.adaptive_reason
         );
-        Some(inner.active_config.clone())
+        true
     }
 
-    fn set_warmup_hold(inner: &mut Inner) {
-        inner.high_pressure_streak = 0;
-        inner.low_pressure_streak = 0;
-        inner.metrics.adaptive_level = inner.adaptation_level;
-        inner.metrics.adaptive_action = "hold-warmup".to_string();
-        inner.metrics.adaptive_reason = "waiting for stable STREAMING warmup".to_string();
-    }
-
-    fn update_pressure_streaks(inner: &mut Inner, client: &ClientMetricsRequest) -> (bool, bool) {
-        let high = is_high_pressure(inner.active_config.fps, client);
-        let low = is_low_pressure(inner.active_config.fps, client);
-        if high {
-            inner.high_pressure_streak = inner.high_pressure_streak.saturating_add(1);
-            inner.low_pressure_streak = 0;
-            inner.metrics.backpressure_high_events =
-                inner.metrics.backpressure_high_events.saturating_add(1);
-        } else if low {
-            inner.low_pressure_streak = inner.low_pressure_streak.saturating_add(1);
-            inner.high_pressure_streak = 0;
-            inner.metrics.backpressure_recover_events =
-                inner.metrics.backpressure_recover_events.saturating_add(1);
-        } else {
-            inner.high_pressure_streak = 0;
-            inner.low_pressure_streak = 0;
-        }
-        (high, low)
-    }
-
-    fn apply_adaptation_level(inner: &mut Inner, now: Instant) -> bool {
-        let profile = inner.baseline_config.profile.as_str();
-        let cooldown = Duration::from_secs(adaptation_cooldown_secs(profile));
-        let high_streak_required = high_pressure_streak_required(profile);
-        let low_streak_required = low_pressure_streak_required(profile);
-        let cooldown_ready = inner
-            .last_adaptation_at
-            .map(|t| now.duration_since(t) >= cooldown)
-            .unwrap_or(true);
-        if cooldown_ready && inner.high_pressure_streak >= high_streak_required {
-            if inner.adaptation_level < MAX_ADAPTATION_LEVEL {
-                inner.adaptation_level = inner.adaptation_level.saturating_add(1);
-                inner.metrics.adaptive_action = "degrade".to_string();
-                inner.high_pressure_streak = 0;
-                return true;
-            }
-            inner.metrics.adaptive_action = "degrade-clamped".to_string();
-            inner.high_pressure_streak = 0;
-            return false;
-        }
-        if cooldown_ready && inner.low_pressure_streak >= low_streak_required {
-            if inner.adaptation_level > 0 {
-                inner.adaptation_level = inner.adaptation_level.saturating_sub(1);
-                inner.metrics.adaptive_action = "recover".to_string();
-                inner.low_pressure_streak = 0;
-                return true;
-            }
-            inner.metrics.adaptive_action = "recover-clamped".to_string();
-            inner.low_pressure_streak = 0;
-            return false;
-        }
-        inner.metrics.adaptive_action = "hold".to_string();
-        false
-    }
-
-    fn finalize_adaptation(
-        &self,
+    /// Let the rate of an "Automatic" stream follow one report.
+    fn adapt(
         inner: &mut Inner,
         client: &ClientMetricsRequest,
-        high: bool,
-        low: bool,
+        previous: Option<&ClientMetricsRequest>,
         now: Instant,
-    ) -> Option<ActiveConfig> {
-        if !Self::apply_adaptation_level(inner, now) {
-            inner.metrics.adaptive_level = inner.adaptation_level;
-            return None;
-        }
-
-        inner.last_adaptation_at = Some(now);
-        inner.metrics.adaptive_events = inner.metrics.adaptive_events.saturating_add(1);
-        inner.metrics.adaptive_level = inner.adaptation_level;
-
-        let reason = adaptation_reason(client, high, low);
-        inner.metrics.adaptive_reason = reason.clone();
-        info!(
-            run_id = inner.run_id,
-            level = inner.adaptation_level,
-            action = %inner.metrics.adaptive_action,
-            reason = %reason,
-            "adaptation level changed"
-        );
-
-        let target_cfg = config_for_level(&inner.baseline_config, inner.adaptation_level);
-        if target_cfg == inner.active_config || inner.current_pid.is_none() {
-            return None;
-        }
-        if self.allow_live_adaptive_restart {
-            inner.active_config = target_cfg.clone();
-            inner.metrics.restart_count = inner.metrics.restart_count.saturating_add(1);
-            return Some(target_cfg);
-        }
-
-        inner.metrics.adaptive_action = format!("{}-pending", inner.metrics.adaptive_action);
-        inner.metrics.adaptive_reason = format!(
-            "{} | pending size={} fps={} bitrate={}",
-            reason, target_cfg.size, target_cfg.fps, target_cfg.bitrate_kbps
-        );
-        None
+    ) {
+        // The device counts its late frames from the start of its player.
+        let late = previous.map_or(0, |previous| {
+            client.too_late_frames.saturating_sub(previous.too_late_frames)
+        });
+        // The streamer measures every few seconds while frames are shown.
+        let latency = inner
+            .latency_at
+            .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(6))
+            .map(|_| inner.metrics.kpi.e2e_latency_ms_p95);
+        let problem = congestion(client, late, inner.metrics.transport_runtime.queue_drops, latency);
+        let Some(rate) = inner.rate.as_mut() else {
+            inner.metrics.adaptive_action = "fixed".to_string();
+            return;
+        };
+        let changed = rate.report(problem.is_some(), now);
+        inner.metrics.adaptive_level = rate.level();
+        let metrics = &mut inner.metrics;
+        let events = match problem {
+            Some(_) => &mut metrics.backpressure_high_events,
+            None => &mut metrics.backpressure_recover_events,
+        };
+        *events = events.saturating_add(1);
+        let Some(kbps) = changed else {
+            metrics.adaptive_action = "hold".to_string();
+            return;
+        };
+        let action = if problem.is_some() { "degrade" } else { "recover" };
+        metrics.adaptive_action = action.to_string();
+        metrics.adaptive_reason = problem.unwrap_or_else(|| "no problem for a while".to_string());
+        metrics.adaptive_events = metrics.adaptive_events.saturating_add(1);
+        info!(run_id = inner.run_id, kbps, action, reason = %metrics.adaptive_reason, "data rate changed");
+        // What was measured led to this; only newer values count.
+        inner.latency_at = None;
+        inner.send_rate(kbps);
     }
 
     fn adaptive_action(inner: &Inner) -> String {
@@ -1597,7 +1538,7 @@ impl DaemonCore {
         Self::log_client_metrics(&client);
         Self::fill_client_timestamp(&mut client);
 
-        let restart_cfg;
+        let restart;
         let run_id;
         let action;
         let base;
@@ -1622,29 +1563,24 @@ impl DaemonCore {
             Self::append_client_telemetry(&mut inner, &client);
             Self::update_no_present_streak(&mut inner, &client);
 
-            let mut next_restart_cfg =
-                Self::maybe_schedule_no_present_restart(&mut inner, &client, now);
-            if next_restart_cfg.is_none() {
-                if !can_adapt {
-                    Self::set_warmup_hold(&mut inner);
+            restart = Self::maybe_schedule_no_present_restart(&mut inner, &client, now);
+            if !restart {
+                if can_adapt {
+                    Self::adapt(&mut inner, &client, previous_client.as_ref(), now);
                 } else {
-                    let (high, low) = Self::update_pressure_streaks(&mut inner, &client);
-                    next_restart_cfg =
-                        self.finalize_adaptation(&mut inner, &client, high, low, now);
+                    inner.metrics.adaptive_action = "hold-warmup".to_string();
                 }
             }
 
             action = Self::adaptive_action(&inner);
             base = self.base_from_inner(&inner);
-            restart_cfg = next_restart_cfg;
         }
 
-        if let Some(cfg) = restart_cfg {
+        if restart {
             let core = self.clone();
             let ticket = self.stop_ticket();
             tokio::spawn(async move {
-                core.restart_run(run_id, Some(cfg), StartReason::AdaptiveRestart, ticket)
-                    .await;
+                core.restart_run(run_id, StartReason::NoPicture, ticket).await;
             });
         }
 
@@ -1715,6 +1651,7 @@ impl DaemonCore {
             h.abort();
         }
         inner.client_connected = false;
+        inner.rate_to_streamer = None;
         inner.run_started_at = None;
         inner.stream_started_at = None;
         inner.last_output_at = None;
@@ -1777,10 +1714,10 @@ impl DaemonCore {
         cfg: &ActiveConfig,
         launch: &LaunchRequest,
         capture_backend: &str,
-    ) -> (String, Option<u32>) {
+    ) -> (String, Option<u32>, bool) {
         let virtual_mode = launch.mode().is_virtual();
         let serial = self.target_serial.as_deref();
-        let (screen, limit) = tokio::join!(
+        let (screen, limit, wifi) = tokio::join!(
             async {
                 if virtual_mode {
                     adb::device_screen(serial).await
@@ -1789,6 +1726,7 @@ impl DaemonCore {
                 }
             },
             adb::decoder_limit(serial, &cfg.encoder),
+            adb::over_wifi(serial),
         );
         let detected = screen.as_ref().map(|screen| screen.size.as_str());
         if virtual_mode && launch.explicit_size.is_none() && detected.is_none() {
@@ -1821,7 +1759,7 @@ impl DaemonCore {
             );
         }
         let dpi = screen.and_then(|screen| picture_dpi(&size, &screen));
-        (size, dpi)
+        (size, dpi, wifi)
     }
 
     async fn touch_reverse_refresh(&self) {
@@ -1851,16 +1789,14 @@ impl DaemonCore {
         launch_size: &str,
         capture_backend: &str,
         reason: StartReason,
+        rate: Option<RateControl>,
     ) -> (u64, Option<u32>) {
-        let (run_id, existing_pid, provisional_effective, baseline_cfg) = {
+        let (run_id, existing_pid, provisional_effective) = {
             let mut inner = self.inner.lock().await;
             let existing_pid = inner.current_pid;
             if reason.is_user_request() {
-                inner.baseline_config = cfg.clone();
-                inner.reset_adaptation();
+                inner.reset_recovery();
                 inner.auto_restarts = 0;
-            }
-            if reason.is_user_request() {
                 inner.device_missing_since = None;
             }
             // Keep the crash reason readable while the session restarts itself.
@@ -1872,6 +1808,8 @@ impl DaemonCore {
             inner.stream_error = None;
             inner.client_connected = false;
             inner.reset_run_metrics();
+            inner.metrics.adaptive_level = rate.as_ref().map_or(0, RateControl::level);
+            inner.rate = rate;
             inner.state = STATE_STARTING.to_string();
             inner.metrics.start_count = inner.metrics.start_count.saturating_add(1);
             inner.run_id = inner.run_id.saturating_add(1);
@@ -1909,16 +1847,11 @@ impl DaemonCore {
                 snapshot_reason: format!("{}:provisional", reason.as_str()),
             };
             inner.effective_runtime_config = Some(provisional_effective.clone());
-            (
-                run_id,
-                existing_pid,
-                provisional_effective,
-                inner.baseline_config.clone(),
-            )
+            (run_id, existing_pid, provisional_effective)
         };
         self.persist_effective_runtime_snapshot(run_id, &provisional_effective);
 
-        let _ = config_store::persist_config(&self.runtime_config_path, &baseline_cfg)
+        let _ = config_store::persist_config(&self.runtime_config_path, cfg)
             .map_err(|e| tracing::warn!("persist config: {e}"));
         (run_id, existing_pid)
     }
@@ -2144,7 +2077,7 @@ impl DaemonCore {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
-        cmd.stdin(Stdio::null())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
@@ -2177,6 +2110,11 @@ impl DaemonCore {
             return Err(CoreError::StartCancelled);
         }
         let pipe_readers = self.spawn_stream_pipe_readers(run_id, &mut child);
+        inner.rate_to_streamer = child.stdin.take().map(|stdin| {
+            let (rates, receiver) = mpsc::unbounded_channel();
+            tokio::spawn(write_rates(stdin, receiver));
+            rates
+        });
         inner.current_pid = Some(pid);
         // The start timeout covers the streamer, not the preparations before it.
         inner.run_started_at = Some(Instant::now());
@@ -2262,14 +2200,29 @@ impl DaemonCore {
         // client timeout is short (~1.5s) and reverse may fail/lag on tethered links.
         self.spawn_reverse_refresh();
 
-        let (launch_size, dpi) = tokio::select! {
+        let (launch_size, dpi, wifi) = tokio::select! {
             biased;
             _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
             size = self.resolve_launch_size(&cfg, &launch, &capture_backend) => size,
         };
 
+        let mut cfg = cfg;
+        let rate = (cfg.profile == ADAPTIVE_PROFILE).then(|| {
+            let ceiling = default_bitrate_kbps(&launch_size, cfg.fps, &cfg.encoder, wifi);
+            // A restart of the session's own keeps what it had come down to.
+            let start_at = if reason.is_user_request() {
+                ceiling
+            } else {
+                cfg.bitrate_kbps
+            };
+            RateControl::new(ceiling, start_at, wifi)
+        });
+        if let Some(rate) = &rate {
+            cfg.bitrate_kbps = rate.rate();
+        }
+
         let (run_id, existing_pid) = self
-            .begin_start_attempt(&cfg, &launch, &launch_size, &capture_backend, reason)
+            .begin_start_attempt(&cfg, &launch, &launch_size, &capture_backend, reason, rate)
             .await;
         self.stop_existing_process(existing_pid).await;
 
@@ -2416,6 +2369,13 @@ impl DaemonCore {
     }
 
     fn handle_structured_stream_event(inner: &mut Inner, run_id: u64, event_json: &str) {
+        if let Ok(event) = serde_json::from_str::<serde_json::Value>(event_json) {
+            match event["event"].as_str() {
+                Some("latency") => return Self::note_latency(inner, &event),
+                Some("size") => return Self::note_size(inner, run_id, &event),
+                _ => {}
+            }
+        }
         if event_json.contains("\"streaming_started\"") {
             Self::mark_streaming_started(inner);
             info!(run_id, stream_event = "streaming-started");
@@ -2434,6 +2394,8 @@ impl DaemonCore {
             // What the client last reported is no longer what the device shows.
             inner.metrics.latest_client_metrics = None;
             inner.metrics.kpi.present_fps = 0.0;
+            inner.metrics.kpi.e2e_latency_available = false;
+            inner.latency_at = None;
             warn!(
                 run_id,
                 stream_event = "client-disconnected",
@@ -2445,6 +2407,39 @@ impl DaemonCore {
             if let Some(transport) = proc::parse_transport_event(event_json) {
                 inner.metrics.transport_runtime = transport;
             }
+        }
+    }
+
+    /// The streamer's measure of capture to screen of the device.
+    fn note_latency(inner: &mut Inner, event: &serde_json::Value) {
+        let (Some(p50), Some(p95)) = (event["p50_ms"].as_f64(), event["p95_ms"].as_f64()) else {
+            return;
+        };
+        inner.metrics.kpi.e2e_latency_available = true;
+        inner.metrics.kpi.e2e_latency_ms_p50 = p50;
+        inner.metrics.kpi.e2e_latency_ms_p95 = p95;
+        inner.latency_at = Some(Instant::now());
+    }
+
+    /// The picture changed its size during the run.
+    fn note_size(inner: &mut Inner, run_id: u64, event: &serde_json::Value) {
+        let (Some(width), Some(height)) = (event["width"].as_u64(), event["height"].as_u64()) else {
+            return;
+        };
+        let size = format!("{width}x{height}");
+        info!(run_id, %size, "picture size changed");
+        if parse_size(&size).is_none() {
+            return;
+        }
+        let Some(effective) = inner.effective_runtime_config.as_mut() else {
+            return;
+        };
+        effective.size = size.clone();
+        let (fps, encoder) = (inner.active_config.fps, inner.active_config.encoder.clone());
+        if let Some(rate) = inner.rate.as_mut() {
+            let ceiling = default_bitrate_kbps(&size, fps, &encoder, rate.wifi);
+            let kbps = rate.resize(ceiling);
+            inner.send_rate(kbps);
         }
     }
 
@@ -2463,7 +2458,7 @@ impl DaemonCore {
             let ticket = self.stop_ticket();
             tokio::spawn(async move {
                 sleep(delay).await;
-                core.restart_run(run_id, None, StartReason::AutoReconnect, ticket)
+                core.restart_run(run_id, StartReason::AutoReconnect, ticket)
                     .await;
             });
         }
@@ -2557,7 +2552,6 @@ impl DaemonCore {
     async fn restart_run(
         &self,
         run_id: u64,
-        cfg: Option<ActiveConfig>,
         reason: StartReason,
         ticket: u64,
     ) {
@@ -2575,10 +2569,7 @@ impl DaemonCore {
             {
                 return;
             }
-            (
-                cfg.unwrap_or_else(|| inner.active_config.clone()),
-                inner.launch.clone(),
-            )
+            (inner.active_config.clone(), inner.launch.clone())
         };
         match self.start_with_config(cfg, launch, reason, ticket).await {
             Ok(()) | Err(CoreError::StartCancelled) => {}
@@ -2975,133 +2966,16 @@ mod tests {
         assert!(!contains_subslice(b"abcdef", b""));
     }
 
-    /// Client metrics indicating high decode pressure (decode_p95 > 12 ms).
-    fn high_pressure_client() -> ClientMetricsRequest {
-        ClientMetricsRequest {
-            decode_time_ms_p95: 15.0,
-            render_time_ms_p95: 3.0,
-            present_fps: 60.0,
-            recv_fps: 60.0,
-            ..Default::default()
-        }
-    }
-
-    /// Client metrics that satisfy all low-pressure conditions.
-    fn low_pressure_client() -> ClientMetricsRequest {
-        // balanced_default fps = 60; target * 0.98 = 58.8
-        ClientMetricsRequest {
-            decode_time_ms_p95: 4.0,
-            render_time_ms_p95: 2.0,
-            present_fps: 60.0,
-            recv_fps: 60.0,
-            transport_queue_depth: 0,
-            decode_queue_depth: 0,
-            render_queue_depth: 0,
-            too_late_frames: 0,
-            ..Default::default()
-        }
-    }
-
-    /// Build a DaemonCore whose inner state looks like it's been streaming
-    /// for 10 seconds (satisfies can_adapt) with adaptation cooldown cleared.
+    /// A core whose inner state looks like a stream that runs for a while.
     async fn streaming_core_ready() -> DaemonCore {
         let core = DaemonCore::new(PathBuf::from("/tmp/test-wbeam-b2"), 15000, 15001);
         {
             let mut inner = core.inner.lock().await;
             inner.state = STATE_STREAMING.to_string();
             inner.current_pid = Some(99999);
-            // stream started 10 s ago – passes the 8 s warmup guard
             inner.stream_started_at = Some(Instant::now() - Duration::from_secs(10));
-            inner.last_adaptation_at = None; // cooldown clear
-            inner.adaptation_level = 0;
-            inner.high_pressure_streak = 0;
-            inner.low_pressure_streak = 0;
         }
         core
-    }
-
-    // ── is_high_pressure ────────────────────────────────────────────────────
-
-    #[test]
-    fn test_high_pressure_decode_p95() {
-        let inner = default_inner();
-        let client = ClientMetricsRequest {
-            decode_time_ms_p95: 13.0, // > 12.0
-            present_fps: 60.0,
-            ..Default::default()
-        };
-        assert!(is_high_pressure(inner.active_config.fps, &client));
-    }
-
-    #[test]
-    fn test_high_pressure_fps_drop() {
-        let inner = default_inner(); // fps target = 60
-        let client = ClientMetricsRequest {
-            present_fps: 50.0, // < 60 * 0.90 = 54
-            decode_time_ms_p95: 5.0,
-            ..Default::default()
-        };
-        assert!(is_high_pressure(inner.active_config.fps, &client));
-    }
-
-    #[test]
-    fn test_high_pressure_too_late_frames() {
-        let inner = default_inner();
-        let client = ClientMetricsRequest {
-            too_late_frames: 1,
-            present_fps: 60.0,
-            decode_time_ms_p95: 5.0,
-            ..Default::default()
-        };
-        assert!(is_high_pressure(inner.active_config.fps, &client));
-    }
-
-    #[test]
-    fn test_not_high_pressure_healthy() {
-        let inner = default_inner();
-        let client = ClientMetricsRequest {
-            decode_time_ms_p95: 8.0, // ≤ 12.0
-            render_time_ms_p95: 5.0, // ≤ 7.0
-            present_fps: 59.0,       // 59 >= 60 * 0.90 = 54
-            ..Default::default()
-        };
-        assert!(!is_high_pressure(inner.active_config.fps, &client));
-    }
-
-    // ── is_low_pressure ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_low_pressure_all_healthy() {
-        let inner = default_inner();
-        assert!(is_low_pressure(
-            inner.active_config.fps,
-            &low_pressure_client()
-        ));
-    }
-
-    #[test]
-    fn test_low_pressure_blocked_by_decode_queue() {
-        let inner = default_inner();
-        let mut c = low_pressure_client();
-        c.decode_queue_depth = 1;
-        assert!(!is_low_pressure(inner.active_config.fps, &c));
-    }
-
-    #[test]
-    fn test_low_pressure_blocked_by_fps() {
-        let inner = default_inner(); // fps = 60, min = 58.8
-        let mut c = low_pressure_client();
-        c.present_fps = 58.0; // < 60 * 0.98 = 58.8
-        assert!(!is_low_pressure(inner.active_config.fps, &c));
-    }
-
-    #[test]
-    fn test_low_pressure_blocked_by_zero_decode() {
-        // decode_time_ms_p95 must be > 0 for low_pressure to be true
-        let inner = default_inner();
-        let mut c = low_pressure_client();
-        c.decode_time_ms_p95 = 0.0;
-        assert!(!is_low_pressure(inner.active_config.fps, &c));
     }
 
     #[test]
@@ -3142,168 +3016,6 @@ mod tests {
         assert_eq!(
             DaemonCore::detect_last_error_from_log_line("all good"),
             None
-        );
-    }
-
-    // ── adaptation state machine ─────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn test_adaptation_degrade_after_streak() {
-        let core = streaming_core_ready().await;
-        // Two consecutive high-pressure samples should push level 0 → 1
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(inner.adaptation_level, 1, "level should degrade to 1");
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_single_high_no_degrade() {
-        // Only one high-pressure sample (streak < HIGH_PRESSURE_STREAK_REQUIRED=2)
-        let core = streaming_core_ready().await;
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(inner.adaptation_level, 0, "one sample should not degrade");
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_cooldown_blocks_rapid_degrade() {
-        let core = streaming_core_ready().await;
-        // First degrade: level 0 → 1
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        // Immediately after degrade, cooldown should block further degrade
-        // (last_adaptation_at = Some(Instant::now()), delta < 4s)
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(
-            inner.adaptation_level, 1,
-            "cooldown should block second degrade"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_cooldown_cleared_allows_degrade() {
-        let core = streaming_core_ready().await;
-        // Simulate first degrade manually, then back-date last_adaptation_at
-        {
-            let mut inner = core.inner.lock().await;
-            inner.adaptation_level = 1;
-            // back-date cooldown beyond 4 seconds
-            inner.last_adaptation_at = Some(Instant::now() - Duration::from_secs(5));
-            inner.high_pressure_streak = 0;
-        }
-        // Two more high-pressure → level 1 → 2
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(
-            inner.adaptation_level, 2,
-            "back-dated cooldown should allow degrade 1→2"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_clamps_at_max() {
-        let core = streaming_core_ready().await;
-        // Drive to max (3) then try to go further
-        {
-            let mut inner = core.inner.lock().await;
-            inner.adaptation_level = MAX_ADAPTATION_LEVEL;
-            inner.last_adaptation_at = Some(Instant::now() - Duration::from_secs(5));
-        }
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(
-            inner.adaptation_level, MAX_ADAPTATION_LEVEL,
-            "must not exceed MAX (3)"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_recover_after_low_pressure_streak() {
-        // Start at level 1, send LOW_PRESSURE_STREAK_REQUIRED (8) low samples
-        let core = streaming_core_ready().await;
-        {
-            let mut inner = core.inner.lock().await;
-            inner.adaptation_level = 1;
-            inner.last_adaptation_at = Some(Instant::now() - Duration::from_secs(5));
-        }
-        for _ in 0..domain::policy::LOW_PRESSURE_STREAK_REQUIRED {
-            core.ingest_client_metrics(low_pressure_client())
-                .await
-                .expect("ingest");
-        }
-        let inner = core.inner.lock().await;
-        assert_eq!(
-            inner.adaptation_level, 0,
-            "8 low-pressure samples should recover level 1→0"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_clamps_at_zero() {
-        // Already at 0, send 8 low-pressure samples → stays 0
-        let core = streaming_core_ready().await;
-        {
-            let mut inner = core.inner.lock().await;
-            inner.adaptation_level = 0;
-            inner.last_adaptation_at = Some(Instant::now() - Duration::from_secs(5));
-        }
-        for _ in 0..domain::policy::LOW_PRESSURE_STREAK_REQUIRED {
-            core.ingest_client_metrics(low_pressure_client())
-                .await
-                .expect("ingest");
-        }
-        let inner = core.inner.lock().await;
-        assert_eq!(inner.adaptation_level, 0, "cannot recover below 0");
-    }
-
-    #[tokio::test]
-    async fn test_adaptation_hold_during_warmup() {
-        // stream_started_at < 8s → can_adapt = false → level stays 0
-        let core = DaemonCore::new(PathBuf::from("/tmp/test-wbeam-b2"), 15002, 15003);
-        {
-            let mut inner = core.inner.lock().await;
-            inner.state = STATE_STREAMING.to_string();
-            inner.current_pid = Some(99999);
-            inner.stream_started_at = Some(Instant::now() - Duration::from_secs(3));
-            // < 8s
-        }
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        core.ingest_client_metrics(high_pressure_client())
-            .await
-            .expect("ingest");
-        let inner = core.inner.lock().await;
-        assert_eq!(
-            inner.adaptation_level, 0,
-            "warmup guard must block early adaptation"
         );
     }
 
