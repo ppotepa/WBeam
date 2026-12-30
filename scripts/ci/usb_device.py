@@ -2,7 +2,7 @@
 """A pretend Android device on a virtual USB port, as root: usb_device.py [WIDTH HEIGHT]
 
 First it is a device with MTP and without USB debugging. After the accessory requests 51-53 it
-comes back as an accessory and plays the WayBeam app's end of the tunnel (CONTRACT.md 14): it
+comes back as an accessory and plays the WayBeam app's end of the tunnel (docs/DEVELOPMENT.md): it
 sends "hello" and passes connections to 127.0.0.1:<stream port + 1000> and <control port + 1000>
 through the cable. Needs the kernel modules dummy_hcd and usb_f_fs. Ctrl+C removes everything.
 Prints one line for every step. try-usb.sh runs it against the service.

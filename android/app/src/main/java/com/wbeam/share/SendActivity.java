@@ -58,22 +58,30 @@ public final class SendActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    /** Only what another app hands over to be read, never a path. */
+    /**
+     * Only what another app hands over to be read, never a path. Any app can send anything
+     * here, and a crash would take the live picture down with it.
+     */
     @SuppressWarnings("deprecation")
-    private static List<Uri> shared(Intent intent) {
-        List<Uri> files = new ArrayList<>();
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            files.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
-        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-            List<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (many != null) {
-                files.addAll(many);
+    static List<Uri> shared(Intent intent) {
+        List<Object> files = new ArrayList<>();
+        try {
+            if (Intent.ACTION_SEND.equals(intent.getAction())) {
+                files.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
+            } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+                List<?> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (many != null) {
+                    files.addAll(many);
+                }
             }
+        } catch (RuntimeException e) {
+            // Extras of a kind this app does not know cannot be read at all.
+            files.clear();
         }
         List<Uri> content = new ArrayList<>();
-        for (Uri uri : files) {
-            if (uri != null && "content".equals(uri.getScheme())) {
-                content.add(uri);
+        for (Object file : files) {
+            if (file instanceof Uri && "content".equals(((Uri) file).getScheme())) {
+                content.add((Uri) file);
             }
         }
         return content;

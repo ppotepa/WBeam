@@ -69,8 +69,8 @@ so the first time takes a while.
 
 1. **On the device,** open **Settings > About** and tap **Build number** seven times. Then open **Developer options**
    and turn on **USB debugging**.
-2. **Connect the cable** and tap **Allow** on the device. Without a cable, see
-   [Wi-Fi](docs/USER_GUIDE.md#over-wi-fi).
+2. **Connect the cable** and tap **Allow** on the device. There are other ways too: [Wi-Fi](docs/USER_GUIDE.md#over-wi-fi),
+   or a cable [without Developer options](docs/USER_GUIDE.md#with-a-cable-without-developer-options).
 3. **In the panel,** press **Turn on** if the background service is off, then **Extend desktop** or
    **Mirror a screen**. The panel puts its app on the device by itself.
 

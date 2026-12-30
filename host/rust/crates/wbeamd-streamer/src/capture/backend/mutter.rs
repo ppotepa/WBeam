@@ -32,6 +32,8 @@ pub(crate) enum Record {
     NewDisplay,
     /// The monitor at this connector.
     Monitor(String),
+    /// No picture: only for typing.
+    Nothing,
 }
 
 /// One input event. Positions are on the stream: pixels of a monitor, and the
@@ -55,6 +57,37 @@ pub(crate) enum Call {
 pub(crate) struct Remote(mpsc::UnboundedSender<Call>);
 
 impl Remote {
+    /// A session of its own that only types, for a picture that does not come
+    /// from GNOME. It starts with the first key, as GNOME shows a sign then.
+    pub(crate) fn keys_only() -> Self {
+        let (calls, mut receiver) = mpsc::unbounded_channel::<Call>();
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            let Ok(runtime) = runtime else {
+                return;
+            };
+            runtime.block_on(async {
+                let Some(first) = receiver.recv().await else {
+                    return;
+                };
+                let opened = async {
+                    let connection = Connection::session().await?;
+                    anyhow::Ok(Session::open(&connection, &Record::Nothing).await?.0)
+                };
+                let session = match opened.await {
+                    Ok(session) => session,
+                    Err(err) => return eprintln!("[wbeam-input] cannot type text: {err:#}"),
+                };
+                let mut last_error = String::new();
+                session.pass(first, &mut last_error).await;
+                while let Some(call) = receiver.recv().await {
+                    session.pass(call, &mut last_error).await;
+                }
+            });
+        });
+        Self(calls)
+    }
+
     pub(crate) fn send(&self, call: Call) {
         // Without the session there is nothing to control.
         let _ = self.0.send(call);
@@ -146,6 +179,11 @@ impl Session {
             "org.gnome.Mutter.RemoteDesktop.Session",
         )
         .await?;
+        if matches!(record, Record::Nothing) {
+            remote_desktop.call::<_, _, ()>("Start", &()).await?;
+            let stream = OwnedObjectPath::try_from("/")?;
+            return Ok((Self { remote_desktop, stream }, 0));
+        }
         let id: String = remote_desktop.get_property("SessionId").await?;
 
         let cast = Proxy::new(connection, SCREEN_CAST, "/org/gnome/Mutter/ScreenCast", SCREEN_CAST)
@@ -166,6 +204,7 @@ impl Session {
             Record::Monitor(connector) => {
                 screen_cast.call("RecordMonitor", &(connector.as_str(), options)).await?
             }
+            Record::Nothing => unreachable!("handled above"),
         };
         let events = Proxy::new(
             connection,
@@ -184,6 +223,17 @@ impl Session {
             .body()
             .deserialize()?;
         Ok((Self { remote_desktop, stream }, node_id))
+    }
+
+    /// Passes the input on, and says once why GNOME refuses it.
+    async fn pass(&self, call: Call, last_error: &mut String) {
+        if let Err(err) = self.notify(call).await {
+            let error = err.to_string();
+            if error != *last_error {
+                eprintln!("[wbeam-input] GNOME refused {call:?}: {error}");
+                *last_error = error;
+            }
+        }
     }
 
     async fn notify(&self, call: Call) -> ashpd::zbus::Result<()> {
@@ -245,13 +295,7 @@ async fn serve(
             call = calls.recv() => {
                 // Nobody is left to control, so GNOME ends the session with us.
                 let Some(call) = call else { break };
-                if let Err(err) = session.notify(call).await {
-                    let error = err.to_string();
-                    if error != last_error {
-                        eprintln!("[wbeam-input] GNOME refused {call:?}: {error}");
-                        last_error = error;
-                    }
-                }
+                session.pass(call, &mut last_error).await;
             }
             _ = closed.next() => {
                 ended.store(true, Ordering::Release);

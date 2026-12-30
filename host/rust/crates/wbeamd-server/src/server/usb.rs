@@ -1,4 +1,4 @@
-//! Devices on the cable without USB debugging (CONTRACT.md 14): what the panel
+//! Devices on the cable without USB debugging (docs/DEVELOPMENT.md): what the panel
 //! asks about them, and the session that each one gets instead of an app launch.
 
 use std::time::Duration;
