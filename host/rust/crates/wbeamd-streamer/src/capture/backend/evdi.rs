@@ -11,6 +11,7 @@
 /// or run:
 ///   scripts/set-capture-mode.sh evdi
 use std::ffi::c_void;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
@@ -373,17 +374,21 @@ fn try_evdi_lock(idx: i32) -> Option<std::fs::File> {
     }
 }
 
+/// Where the kernel lists the graphics devices.
+const DRM_CLASS: &str = "/sys/class/drm";
+
 /// Verify that `idx` is genuinely an EVDI device (not a GPU or phantom index).
-fn is_confirmed_evdi(idx: i32) -> bool {
-    let status = unsafe { ffi::evdi_check_device(idx) };
-    status == ffi::EvdiDeviceStatus::Available
+/// Without libevdi, which has no part in it.
+fn is_confirmed_evdi(classes: &Path, idx: i32) -> bool {
+    std::fs::read_link(classes.join(format!("card{idx}/device/driver")))
+        .is_ok_and(|driver| driver.file_name().is_some_and(|name| name == "evdi"))
 }
 
 /// Whether a connector of /dev/dri/card{idx} has this value in sysfs. Its name
 /// varies by kernel version (DVI-I-N, Virtual-N, ...).
 fn has_connector(idx: i32, attribute: &str, value: &str) -> bool {
     let prefix = format!("card{idx}-");
-    let Ok(connectors) = std::fs::read_dir("/sys/class/drm") else {
+    let Ok(connectors) = std::fs::read_dir(DRM_CLASS) else {
         return false;
     };
     connectors
@@ -454,7 +459,7 @@ fn claim_evdi(refused: &[i32]) -> Option<(i32, std::fs::File)> {
         // Only a look: another streamer may be starting at the same time.
         let unlocked: Vec<i32> = (0..16)
             .filter(|idx| !refused.contains(idx))
-            .filter(|idx| is_confirmed_evdi(*idx) && try_evdi_lock(*idx).is_some())
+            .filter(|idx| is_confirmed_evdi(Path::new(DRM_CLASS), *idx) && try_evdi_lock(*idx).is_some())
             .collect();
         let late = Instant::now() >= deadline;
         // Our own display of a moment ago is listed until the desktop looks again.
@@ -938,7 +943,13 @@ fn evdi_loop(
 
 // ─── Public entry point ──────────────────────────────────────────────────────
 
+/// To fail before anything else is set up.
+pub fn require_library() -> Result<()> {
+    ffi::load()
+}
+
 pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
+    require_library()?;
     let fps = cfg.fps.max(1);
     let requested_width = cfg.width as i32;
     let requested_height = cfg.height as i32;
@@ -1073,6 +1084,20 @@ mod tests {
         0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d,
     ];
+
+    #[test]
+    fn only_devices_of_the_driver_are_taken() {
+        let classes = std::env::temp_dir().join(format!("wbeam-drm-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&classes);
+        for (card, driver) in [("card0", "evdi"), ("card1", "i915")] {
+            std::fs::create_dir_all(classes.join(card).join("device")).unwrap();
+            let target = format!("../../../bus/platform/drivers/{driver}");
+            std::os::unix::fs::symlink(target, classes.join(card).join("device/driver")).unwrap();
+        }
+        let taken: Vec<i32> = (0..3).filter(|idx| is_confirmed_evdi(&classes, *idx)).collect();
+        assert_eq!(taken, [0]);
+        std::fs::remove_dir_all(&classes).unwrap();
+    }
 
     #[test]
     fn a_device_that_the_desktop_cannot_take_is_avoided() {

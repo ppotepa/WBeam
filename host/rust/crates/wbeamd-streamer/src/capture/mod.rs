@@ -15,7 +15,6 @@ pub(crate) use portal::{request_portal_stream, PortalStream};
 #[derive(Debug)]
 pub enum PreparedCapture {
     Wayland(PortalStream),
-    #[cfg(feature = "evdi")]
     Evdi,
     // Never used. pipeline/ still names these two, and its test takes the
     // second one for a source that needs no desktop.
@@ -29,7 +28,6 @@ impl PreparedCapture {
     pub fn build_source(&self, cfg: &ResolvedConfig) -> Result<gst::Element> {
         match self {
             PreparedCapture::Wayland(stream) => backend::wayland::build_source(stream, cfg),
-            #[cfg(feature = "evdi")]
             PreparedCapture::Evdi => backend::evdi::build_source(cfg),
             PreparedCapture::X11 => anyhow::bail!("X11 capture was removed"),
             PreparedCapture::BenchmarkGame => gst::ElementFactory::make("videotestsrc")
@@ -45,7 +43,6 @@ impl PreparedCapture {
             PreparedCapture::Wayland(stream) => {
                 println!("[wbeam] Got PipeWire node id: {}", stream.node_id);
             }
-            #[cfg(feature = "evdi")]
             PreparedCapture::Evdi => {
                 println!("[wbeam] Using EVDI direct kernel-level capture (bypasses compositor)");
             }
@@ -58,7 +55,6 @@ impl PreparedCapture {
     pub fn streaming_announcement(&self, address: std::net::SocketAddr) -> String {
         let (backend, label) = match self {
             PreparedCapture::Wayland(_) => ("wayland_portal", "Wayland screencast"),
-            #[cfg(feature = "evdi")]
             PreparedCapture::Evdi => ("evdi", "EVDI capture"),
             PreparedCapture::X11 | PreparedCapture::BenchmarkGame => ("none", "nothing"),
         };
@@ -84,16 +80,8 @@ pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
             Ok(PreparedCapture::Wayland(stream))
         }
         CaptureBackend::Evdi => {
-            #[cfg(feature = "evdi")]
-            {
-                Ok(PreparedCapture::Evdi)
-            }
-            #[cfg(not(feature = "evdi"))]
-            {
-                anyhow::bail!(
-                    "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi"
-                )
-            }
+            backend::evdi::require_library()?;
+            Ok(PreparedCapture::Evdi)
         }
         CaptureBackend::Auto => anyhow::bail!(
             "unresolved AUTO capture backend; select EVDI or Wayland Portal"

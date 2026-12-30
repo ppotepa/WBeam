@@ -20,5 +20,5 @@ libc = "0.2"
 wbtp-core = { path = "../../../../shared/protocol/rust/crates/wbtp-core" }
 
 [features]
-default = ["evdi"]
+# Empty: libevdi is loaded at run time. Kept until no build script names it.
 evdi = []
