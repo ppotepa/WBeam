@@ -87,7 +87,7 @@ new windows too, choose **Options > Make it the main screen** (GNOME and KDE), o
 picture returns by itself. When the device stays away for 15 seconds, WayBeam stops as if you had pressed **Stop**.
 
 <p align="center">
-  <img src="images/tablet-bar.png" alt="The bar over the picture with the frame rate and the Disconnect button" width="560">
+  <img src="images/tablet-bar.png" alt="The bar over the picture with the frame rate and the buttons Keyboard and Disconnect" width="560">
 </p>
 
 **Several devices.** Each has its own card. When two or more are ready, **Extend to … devices at once** appears above
