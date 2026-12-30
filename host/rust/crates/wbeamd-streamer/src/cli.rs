@@ -15,9 +15,6 @@ pub enum StreamMode {
 pub enum CaptureBackend {
     Auto,
     WaylandPortal,
-    /// Retained for legacy source compatibility, disabled in release builds.
-    #[value(hide = true)]
-    X11,
     Evdi,
 }
 
@@ -33,14 +30,9 @@ pub enum WaylandSourceType {
     about = "Host screencast (Wayland Portal/EVDI) -> WBTP framed sender"
 )]
 pub struct Args {
+    /// The video is served on this port of 127.0.0.1.
     #[arg(long, default_value_t = 5000)]
     pub port: u16,
-    /// Video listener address; defaults to WBEAM_STREAM_BIND_ADDR or 127.0.0.1.
-    #[arg(long)]
-    pub stream_bind_address: Option<std::net::IpAddr>,
-    /// Allow an unauthenticated stream on an explicitly trusted non-loopback interface.
-    #[arg(long, default_value_t = false)]
-    pub allow_unauthenticated_lan_stream: bool,
     #[arg(long)]
     pub size: Option<String>,
     /// Pixels per inch of the picture on the device's screen.
@@ -48,17 +40,13 @@ pub struct Args {
     pub dpi: Option<u32>,
     #[arg(long)]
     pub fps: Option<u32>,
-    #[arg(long, default_value_t = 0)]
-    pub debug_fps: u32,
     #[arg(long)]
     pub bitrate_kbps: Option<u32>,
     #[arg(long, default_value = "h265",
-            value_parser = ["h264", "h265", "rawpng"])]
+            value_parser = ["h264", "h265"])]
     pub encoder: String,
     #[arg(long, default_value = "hidden", value_parser = ["hidden", "embedded", "metadata"])]
     pub cursor_mode: String,
-    #[arg(long, default_value = "/tmp/wbeam-frames")]
-    pub debug_dir: String,
     #[arg(long, default_value_t = true)]
     pub framed: bool,
     #[arg(long, value_enum)]
@@ -67,9 +55,6 @@ pub struct Args {
     pub skip_videoscale: bool,
     #[arg(long, value_enum, default_value_t = CaptureBackend::Auto)]
     pub capture_backend: CaptureBackend,
-    /// Use built-in synthetic benchmark scene instead of desktop capture.
-    #[arg(long, default_value_t = false)]
-    pub benchmark_game: bool,
     /// All-Intra mode: every frame is a full keyframe (gop-size=1).
     /// Mathematically eliminates P-frame reference artifacts at the cost of
     /// ~3-4x higher bitrate vs. P-frame HEVC — well within 300 Mbps USB.
@@ -96,6 +81,8 @@ pub struct ResolvedConfig {
     pub stream_mode: StreamMode,
     pub skip_videoscale: bool,
     pub capture_backend: CaptureBackend,
+    /// Always false; pipeline/ still sets it.
+    #[allow(dead_code)]
     pub benchmark_game: bool,
     /// When true, gop-size is forced to 1 — every frame is an IDR.
     pub intra_only: bool,
@@ -159,23 +146,15 @@ fn defaults() -> ProfileDefaults {
 
 // A standalone streamer has no host daemon to choose a backend for it.
 // AUTO is safe only when a Wayland session can use Portal; DISPLAY may
-// describe XWayland and is never evidence that X11 capture is supported.
+// describe XWayland and says nothing about what can be captured.
 fn resolve_release_capture_backend(
     requested: CaptureBackend,
     session: Option<&str>,
     has_wayland_display: bool,
-    benchmark_game: bool,
 ) -> Result<CaptureBackend> {
-    if benchmark_game {
-        // Synthetic benchmark does not capture any real desktop frames.
-        return Ok(CaptureBackend::WaylandPortal);
-    }
     match requested {
         CaptureBackend::Evdi => Ok(CaptureBackend::Evdi),
         CaptureBackend::WaylandPortal => Ok(CaptureBackend::WaylandPortal),
-        CaptureBackend::X11 => anyhow::bail!(
-            "legacy X11 capture is disabled; select EVDI or Wayland Portal"
-        ),
         CaptureBackend::Auto => {
             if session.is_some_and(|kind| kind.eq_ignore_ascii_case("x11")) {
                 anyhow::bail!(
@@ -201,38 +180,44 @@ mod release_capture_backend_tests {
     #[test]
     fn auto_uses_portal_on_wayland_even_with_xwayland_display() {
         assert_eq!(
-            resolve_release_capture_backend(CaptureBackend::Auto, Some("wayland"), true, false)
-                .unwrap(),
+            resolve_release_capture_backend(CaptureBackend::Auto, Some("wayland"), true).unwrap(),
             CaptureBackend::WaylandPortal
         );
     }
 
     #[test]
-    fn x11_and_unknown_sessions_never_fall_back_to_legacy() {
-        assert!(resolve_release_capture_backend(CaptureBackend::Auto, Some("x11"), false, false).is_err());
-        assert!(resolve_release_capture_backend(CaptureBackend::Auto, Some("x11"), true, false).is_err());
-        assert!(resolve_release_capture_backend(CaptureBackend::Auto, None, false, false).is_err());
-        assert!(resolve_release_capture_backend(CaptureBackend::X11, Some("x11"), false, false).is_err());
+    fn x11_and_unknown_sessions_have_no_automatic_capture() {
+        assert!(resolve_release_capture_backend(CaptureBackend::Auto, Some("x11"), false).is_err());
+        assert!(resolve_release_capture_backend(CaptureBackend::Auto, Some("x11"), true).is_err());
+        assert!(resolve_release_capture_backend(CaptureBackend::Auto, None, false).is_err());
     }
 
     #[test]
     fn explicit_evdi_is_allowed_independent_of_session_type() {
         assert_eq!(
-            resolve_release_capture_backend(CaptureBackend::Evdi, Some("x11"), false, false).unwrap(),
+            resolve_release_capture_backend(CaptureBackend::Evdi, Some("x11"), false).unwrap(),
             CaptureBackend::Evdi
         );
         assert_eq!(
-            resolve_release_capture_backend(CaptureBackend::Auto, None, true, false).unwrap(),
+            resolve_release_capture_backend(CaptureBackend::Auto, None, true).unwrap(),
             CaptureBackend::WaylandPortal
         );
     }
 
     #[test]
-    fn synthetic_benchmark_still_runs_without_a_desktop_session() {
-        assert_eq!(
-            resolve_release_capture_backend(CaptureBackend::Auto, None, false, true).unwrap(),
-            CaptureBackend::WaylandPortal
-        );
+    fn nobody_can_be_let_in_from_another_computer_or_given_debug_frames() {
+        for removed in [
+            &["--stream-bind-address", "0.0.0.0"][..],
+            &["--allow-unauthenticated-lan-stream"],
+            &["--debug-fps", "1"],
+            &["--debug-dir", "/tmp/frames"],
+            &["--benchmark-game"],
+            &["--capture-backend", "x11"],
+            &["--encoder", "rawpng"],
+        ] {
+            let args = ["wbeamd-streamer"].iter().chain(removed);
+            assert!(Args::try_parse_from(args).is_err(), "{removed:?}");
+        }
     }
 }
 
@@ -277,9 +262,8 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
             args.capture_backend,
             std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
             std::env::var_os("WAYLAND_DISPLAY").is_some(),
-            args.benchmark_game,
         )?,
-        benchmark_game: args.benchmark_game,
+        benchmark_game: false,
         intra_only: args.intra_only,
         queue_max_buffers: defaults.queue_max_buffers,
         queue_max_time_ms: defaults.queue_max_time_ms,
