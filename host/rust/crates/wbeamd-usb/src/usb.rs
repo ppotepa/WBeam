@@ -22,6 +22,9 @@ const APPLE: u16 = 0x05ac;
 const RELEASES: &str = "https://github.com/ppotepa/WBeam/releases";
 /// Android reads and writes the cable in pieces of this size.
 const TRANSFER: usize = 16 * 1024;
+/// Room for the largest frame. One frame is then one transfer: the app gives up
+/// on a frame that stops half way, as one could when the service is killed.
+const FRAME_TRANSFER: usize = 68 * 1024;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +173,7 @@ pub async fn open_accessory(info: &DeviceInfo) -> Result<(EndpointRead<Bulk>, Wr
     let reader = interface.endpoint::<Bulk, In>(input)?.reader(TRANSFER).with_num_transfers(4);
     let endpoint = interface.endpoint::<Bulk, Out>(output)?;
     let packet = endpoint.max_packet_size();
-    let writer = Writer { endpoint: endpoint.writer(TRANSFER).with_num_transfers(4), packet, unflushed: 0 };
+    let writer = Writer { endpoint: endpoint.writer(FRAME_TRANSFER).with_num_transfers(4), packet, unflushed: 0 };
     Ok((reader, writer))
 }
 

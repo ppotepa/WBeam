@@ -403,11 +403,10 @@ impl Usb {
         let (say, say_queue) = mpsc::channel(8);
         let (heard_queue, mut heard) = mpsc::channel(8);
         let (ports, port_queue) = watch::channel(Vec::new());
-        let number = {
-            let mut devices = self.devices();
-            devices.tunnels += 1;
-            devices.tunnels
-        };
+        // Held until the tunnel is stored, so that a quick hello finds it.
+        let mut devices = self.devices();
+        devices.tunnels += 1;
+        let number = devices.tunnels;
         let own = self.clone();
         let device = id.clone();
         let task = tokio::spawn(async move {
@@ -424,7 +423,7 @@ impl Usb {
             own.tunnel_ended(&device, number);
         });
         let tunnel = Tunnel { number, say, ports, task: Some(task.abort_handle()) };
-        if let Some(device) = self.devices().all.get_mut(&id) {
+        if let Some(device) = devices.all.get_mut(&id) {
             device.tunnel = Some(tunnel);
         }
     }
