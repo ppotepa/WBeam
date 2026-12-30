@@ -90,20 +90,19 @@ export type VirtualDepsInstallStatus = {
   logs: string[];
 };
 
-export type ConnectEncoderMode = "h264" | "h265" | "rawpng";
+export type ConnectEncoderMode = "h264" | "h265";
 
-export type CaptureBackend = "auto" | "wayland_portal" | "evdi";
+export type CaptureBackend = "auto" | "gnome" | "wayland_portal" | "evdi";
 
-export type QualityMode = "adaptive" | "manual" | "profile";
+export type QualityMode = "adaptive" | "manual";
 
 // What the device is used for. "extend" adds a display, "mirror" shows one
 // that already exists.
 export type SessionUse = "extend" | "mirror";
 
 export type ConnectSessionConfig = {
-  encoder?: "h264" | "h265" | "rawpng";
+  encoder?: ConnectEncoderMode;
   size?: string;
-  profileName?: string;
   runtimeProfile?: "adaptive" | "default";
   captureBackend?: CaptureBackend;
   manualFps?: number;
@@ -112,16 +111,8 @@ export type ConnectSessionConfig = {
   mainScreen?: boolean;
 };
 
-export type TrainedProfile = {
-  key: string;
-  name: string;
-  backend: string;
-  codec: string;
-  objective: string;
-  workload: string;
-  encoder: "h264" | "h265" | "rawpng";
-  bitrateKbps: number;
-  fps: number;
-  intraOnly: boolean;
-  createdUnixMs: number;
-};
+// What adb finds on the local network.
+export type WirelessService = { name: string; kind: "connect" | "pairing" | "legacy"; address: string };
+
+// A pairing code to show: the device's answer carries the same name.
+export type PairingQr = { name: string; password: string; size: number; path: string };

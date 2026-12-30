@@ -8,10 +8,6 @@
     {
       "id": "h265",
       "label": "H.265 / HEVC"
-    },
-    {
-      "id": "rawpng",
-      "label": "RAW PNG (experimental)"
     }
   ]
 }

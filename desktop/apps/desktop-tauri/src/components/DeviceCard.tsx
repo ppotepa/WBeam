@@ -8,7 +8,7 @@ import Square from "lucide-solid/icons/square";
 import type { DeviceBasic, SessionUse } from "../types";
 import { isWirelessSerial, type DeviceView } from "../managers/deviceView";
 import { landscapeSize } from "../managers/sessionOptions";
-import { safeUiText } from "../managers/uiText";
+import { t } from "../i18n";
 import { BatteryIcon, DeviceTypeIcon } from "./DeviceIndicators";
 import { DisplayPictogram } from "./DisplayPictogram";
 
@@ -53,7 +53,7 @@ export function DeviceCard(props: {
           <h2 id={titleId} title={props.device.serial}>{props.device.model}</h2>
           <p>
             {facts()}
-            <span class="battery" title={props.device.batteryCharging ? "Charging" : "Battery"}>
+            <span class="battery" title={t(props.device.batteryCharging ? "card.charging" : "card.battery")}>
               <BatteryIcon level={props.device.batteryLevel} charging={props.device.batteryCharging} />
               {props.device.batteryPercent}
             </span>
@@ -61,11 +61,11 @@ export function DeviceCard(props: {
         </div>
         <button
           class="btn quiet" onClick={() => props.onOptions()}
-          aria-label={`Options for ${props.device.model}${props.customOptions ? " (changed)" : ""}`}
+          aria-label={t(props.customOptions ? "card.optionsChangedFor" : "card.optionsFor", { name: props.device.model })}
         >
           <SlidersHorizontal size={16} />
-          Options
-          <Show when={props.customOptions}><span class="changed-mark" title="Changed from the defaults" /></Show>
+          {t("card.options")}
+          <Show when={props.customOptions}><span class="changed-mark" title={t("card.changed")} /></Show>
         </button>
       </div>
 
@@ -73,18 +73,18 @@ export function DeviceCard(props: {
         <StateIcon tone={props.view.tone} />
         <div>
           <strong role="status">{props.view.title}</strong>
-          <Show when={props.view.detail}><p>{safeUiText(props.view.detail)}</p></Show>
+          <Show when={props.view.detail}><p>{props.view.detail}</p></Show>
         </div>
       </div>
 
       <Show when={props.error && stage() !== "working"}>
-        <p class="notice bad" role="alert">{safeUiText(props.error)}</p>
+        <p class="notice bad" role="alert">{props.error}</p>
       </Show>
 
       <Show when={stage() === "needs-app" || stage() === "needs-update"}>
         <button class="btn primary wide" onClick={() => props.onInstall()}>
           <Download size={17} />
-          {stage() === "needs-app" ? "Install app" : "Update app"}
+          {t(stage() === "needs-app" ? "card.installApp" : "card.updateApp")}
         </button>
       </Show>
 
@@ -92,28 +92,28 @@ export function DeviceCard(props: {
         <div class="uses">
           <button
             class="use primary" disabled={!props.canExtend} onClick={() => props.onStart("extend")}
-            aria-label={`Extend desktop to ${props.device.model}`}
+            aria-label={t("card.extendTo", { name: props.device.model })}
           >
             <DisplayPictogram use="extend" />
-            <strong>Extend desktop</strong>
-            <span>{props.canExtend ? "Adds a new display" : "Needs the display driver"}</span>
+            <strong>{t("card.extend")}</strong>
+            <span>{t(props.canExtend ? "card.extendAdds" : "card.extendNeedsDriver")}</span>
           </button>
           <button
             class="use" disabled={!props.canMirror} onClick={() => props.onStart("mirror")}
-            aria-label={`Mirror a screen on ${props.device.model}`}
+            aria-label={t("card.mirrorOn", { name: props.device.model })}
           >
             <DisplayPictogram use="mirror" />
-            <strong>Mirror a screen</strong>
-            <span>{props.canMirror ? "You pick which one" : "Needs desktop screen sharing"}</span>
+            <strong>{t("card.mirror")}</strong>
+            <span>{t(props.canMirror ? "card.mirrorPick" : "card.mirrorNeeds")}</span>
           </button>
         </div>
         <Show when={props.startHint}><p class="hint">{props.startHint}</p></Show>
       </Show>
 
       <Show when={canStop()}>
-        <button class="btn wide" onClick={() => props.onStop()} aria-label={`Stop ${props.device.model}`}>
+        <button class="btn wide" onClick={() => props.onStop()} aria-label={t("card.stopNamed", { name: props.device.model })}>
           <Square size={15} />
-          {stage() === "starting" ? "Cancel" : "Stop"}
+          {t(stage() === "starting" ? "card.cancel" : "card.stop")}
         </button>
       </Show>
     </li>

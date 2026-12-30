@@ -5,7 +5,7 @@ import { loadModule } from "./load-module.mjs";
 
 const {
   DEFAULT_SESSION_OPTIONS: defaults, buildSessionConfig, isDefaultOptions, landscapeSize, loadSessionOptions,
-  resolveUseBackend, saveSessionOptions, sizeForPreset, touchProblem,
+  resolveUseBackend, saveSessionOptions, sizeForPreset, startHint, touchProblem,
 } = await loadModule("../src/managers/sessionOptions.ts");
 
 function memory(initial) {
@@ -54,31 +54,40 @@ test("mirroring always sends the size of the device", () => {
 test("a chosen size and fixed quality reach the request", () => {
   const options = { ...defaults, quality: "manual", fps: 90, mbps: 35, codec: "h265", sizeId: "1920x1080" };
   assert.deepEqual(buildSessionConfig("extend", options, device(), "evdi"), {
-    captureBackend: "evdi", encoder: "h265", size: "1920x1080", manualFps: 90, manualBitrateKbps: 35000, touch: true,
+    captureBackend: "evdi", runtimeProfile: "default", encoder: "h265", size: "1920x1080", manualFps: 90,
+    manualBitrateKbps: 35000, touch: true,
   });
   assert.equal(buildSessionConfig("extend", { ...defaults, sizeId: "1280x800" }, device(), "evdi").size, "1280x800");
 });
 
-test("a saved profile must still exist for the same capture method", () => {
-  const options = { ...defaults, quality: "profile", profileKey: "p1" };
-  const profile = { key: "p1", backend: "evdi", encoder: "h264" };
-  assert.equal(buildSessionConfig("extend", options, device(), "evdi", [profile]).profileName, "p1");
-  assert.throws(() => buildSessionConfig("extend", options, device(), "wayland_portal", [profile]), /no longer available/);
-  assert.throws(() => buildSessionConfig("extend", options, device(), "evdi", []), /no longer available/);
+test("fixed quality without a chosen rate takes one that suits the picture and the connection", () => {
+  const kbps = (over, serial = "TESTPAD1") =>
+    buildSessionConfig("extend", { ...defaults, quality: "manual", ...over }, device({ serial }), "evdi").manualBitrateKbps;
+  // 2560x1600, 60 pictures: 49 Mbit/s for H.264, 32 for H.265.
+  assert.equal(kbps({}), 49_000);
+  assert.equal(kbps({ codec: "h265" }), 32_000);
+  assert.equal(kbps({}, "192.168.1.20:41234"), 30_000);
+  assert.equal(kbps({ sizeId: "1280x800", fps: 30 }), 12_000);
+  assert.equal(kbps({ sizeId: "1280x800", fps: 30 }, "192.168.1.20:41234"), 8_000);
+  assert.equal(kbps({ fps: 120 }), 60_000);
+  // A rate that an earlier version saved along with automatic quality is not a choice.
+  assert.equal(loadSessionOptions("tablet", memory('{"tablet":{"mbps":20}}')).mbps, 0);
+  assert.equal(loadSessionOptions("tablet", memory('{"tablet":{"quality":"manual","mbps":20}}')).mbps, 20);
 });
 
 test("mirroring never uses the driver that only adds displays", () => {
   assert.equal(resolveUseBackend("mirror", way("evdi"), probe()), "wayland_portal");
   assert.equal(resolveUseBackend("mirror", way("auto"), probe("evdi", ["evdi"])), null);
   assert.equal(resolveUseBackend("extend", way("evdi"), probe()), "evdi");
-  assert.equal(resolveUseBackend("extend", way("auto"), probe("x11_gst", ["x11_gst"])), null);
+  assert.equal(resolveUseBackend("extend", way("auto"), probe("other", ["other"])), null);
 });
 
 test("a desktop that can't add a display extends with the driver", () => {
   const gnome43 = { portalCanExtend: false };
   const both = probe("wayland_portal", ["wayland_portal", "evdi"], gnome43);
   assert.equal(resolveUseBackend("extend", way("auto"), both), "evdi");
-  assert.equal(resolveUseBackend("extend", way("wayland_portal"), both), null);
+  // A saved way that can't add a display here counts as Automatic.
+  assert.equal(resolveUseBackend("extend", way("wayland_portal"), both), "evdi");
   assert.equal(resolveUseBackend("mirror", way("auto"), both), "wayland_portal");
   const portalOnly = probe("wayland_portal", ["wayland_portal"], gnome43);
   assert.equal(resolveUseBackend("extend", way("auto"), portalOnly), null);
@@ -105,14 +114,36 @@ test("touch and the main screen take the driver when the choice is automatic", (
   assert.equal(resolveUseBackend("extend", defaults, noDriver), "wayland_portal");
 });
 
+test("GNOME's own display adds the screen, with touch and as main screen, without the driver", () => {
+  const gnome = probe("wayland_portal", ["gnome", "wayland_portal", "evdi"], { portalCanExtend: true, touch: "setup" });
+  assert.equal(resolveUseBackend("extend", defaults, gnome), "gnome");
+  assert.equal(resolveUseBackend("extend", way("evdi"), gnome), "evdi");
+  assert.equal(resolveUseBackend("mirror", defaults, gnome), "wayland_portal");
+  const config = buildSessionConfig("extend", { ...defaults, mainScreen: true }, device(), "gnome");
+  assert.equal(config.touch, true);
+  assert.equal(config.mainScreen, true);
+  const testpad = device({ serial: "TESTPAD1", apiLevel: 34 });
+  assert.equal(touchProblem(testpad, gnome, "gnome"), "");
+  assert.match(touchProblem(testpad, gnome, "wayland_portal"), /permission/);
+  assert.match(startHint(testpad, defaults, "gnome", gnome), /^Touching the device controls this computer\.$/);
+});
+
 test("the reason why touch can't work is named", () => {
   const ready = probe(undefined, undefined, { touch: "ready" });
-  const problem = (over, host = ready) => touchProblem({ ...device(), serial: "TESTPAD1", apiLevel: 34, ...over }, host);
+  const problem = (over, host = ready) => touchProblem({ ...device(), serial: "TESTPAD1", apiLevel: 34, ...over }, host, "evdi");
   assert.equal(problem({}), "");
   assert.match(problem({ apiLevel: 23 }), /Android 7/);
   assert.match(problem({ serial: "192.168.1.20:5555" }), /not encrypted/);
   assert.match(problem({}, probe(undefined, undefined, { touch: "setup" })), /permission/);
   assert.match(problem({}, probe(undefined, undefined, { touch: "unsupported" })), /GNOME/);
+});
+
+test("the hint under the buttons says what a start will do", () => {
+  const ready = probe(undefined, undefined, { touch: "ready" });
+  const hint = (backend, over = {}) => startHint(device({ serial: "TESTPAD1" }), { ...defaults, ...over }, backend, ready);
+  assert.match(hint("evdi"), /Touching the device controls/);
+  assert.match(hint("wayland_portal"), /asks for permission.*When you mirror/);
+  assert.equal(hint("evdi", { touch: false }), "");
 });
 
 test("sizes are landscape, even and within limits", () => {
@@ -136,8 +167,11 @@ test("options are remembered per device", () => {
 test("damaged or outdated saved options fall back field by field", () => {
   assert.deepEqual(loadSessionOptions("tablet", memory("{broken")), { ...defaults });
   assert.deepEqual(loadSessionOptions("tablet", memory("[1]")), { ...defaults });
-  const raw = JSON.stringify({ tablet: { backend: "x11_gst", codec: "vp9", fps: 9999, mbps: "7", sizeId: "gone", quality: "manual" } });
+  const raw = JSON.stringify({ tablet: { backend: "other", codec: "vp9", fps: 9999, mbps: "7", sizeId: "gone", quality: "manual" } });
   assert.deepEqual(loadSessionOptions("tablet", memory(raw)), { ...defaults, fps: 120, quality: "manual" });
+  // Choices that are gone fall back to Automatic.
+  const removed = JSON.stringify({ tablet: { quality: "profile", profileKey: "p1", codec: "rawpng" } });
+  assert.deepEqual(loadSessionOptions("tablet", memory(removed)), { ...defaults });
   const blocked = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
   assert.deepEqual(loadSessionOptions("tablet", blocked), { ...defaults });
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
