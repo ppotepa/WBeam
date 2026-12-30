@@ -31,7 +31,6 @@ pub(crate) struct DeviceBasic {
     battery_charging: bool,
     apk_installed: bool,
     apk_version: String,
-    apk_matches_host: bool,
     apk_matches_daemon: bool,
     stream_port: u16,
     stream_state: String,
@@ -102,7 +101,6 @@ fn cable_card(device: CableDevice, stream_port: u16, stream_state: String) -> De
         battery_charging: false,
         apk_installed: true,
         apk_version: String::new(),
-        apk_matches_host: true,
         apk_matches_daemon: true,
         stream_port,
         stream_state,
@@ -988,7 +986,6 @@ fn launch_command(serial: &str, stream_port: u16, wake: bool) -> String {
 /// Lets the app on the device reach this computer's ports through adb. Says
 /// whether both of the ports that it needs are there.
 fn set_up_tunnel(serial: &str, stream_port: u16) -> bool {
-    const LEGACY_DEVICE_STREAM_PORT: u16 = 5002;
     let control_port = crate::wbeam_control_port();
     let rev_stream_primary = adb_cmd(&[
         "-s",
@@ -1029,21 +1026,6 @@ fn set_up_tunnel(serial: &str, stream_port: u16) -> bool {
             serial,
             "reverse",
             &format!("tcp:{stream_port}"),
-            &format!("tcp:{stream_port}"),
-        ]),
-        );
-    }
-    if stream_port != LEGACY_DEVICE_STREAM_PORT {
-        log_reverse_result(
-            serial,
-            stream_port,
-            format!("adb reverse stream legacy compat ok {LEGACY_DEVICE_STREAM_PORT}->{stream_port}"),
-            format!("adb reverse stream legacy compat failed {LEGACY_DEVICE_STREAM_PORT}->{stream_port}"),
-            adb_cmd(&[
-            "-s",
-            serial,
-            "reverse",
-            &format!("tcp:{LEGACY_DEVICE_STREAM_PORT}"),
             &format!("tcp:{stream_port}"),
         ]),
         );
@@ -1104,20 +1086,8 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> 
     wait_for_device_ready(serial, stream_port)?;
 
     if !set_up_tunnel(serial, stream_port) {
-        let api_level = adb_api_level(serial).unwrap_or(0);
-        if api_level > 0 && api_level <= 18 {
-            crate::connect_log(
-                serial,
-                stream_port,
-                &format!(
-                    "adb reverse failed but continuing for legacy api_level={} (tether/LAN path)",
-                    api_level
-                ),
-            );
-        } else {
-            crate::connect_log(serial, stream_port, "ADB reverse failed");
-            return Err("@no-tunnel".to_string());
-        }
+        crate::connect_log(serial, stream_port, "ADB reverse failed");
+        return Err("@no-tunnel".to_string());
     }
 
     // After `start-server`, which leaves a server that already listens alone.
@@ -1339,7 +1309,6 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
     let mut devices = Vec::new();
     for (idx, serial) in serials.into_iter().enumerate() {
         let snap = snapshots[&serial].clone();
-        let apk_matches_host = !host_apk_version.is_empty() && snap.apk_version == host_apk_version;
         let apk_matches_daemon =
             !daemon_apk_version.is_empty() && snap.apk_version == daemon_apk_version;
         let (stream_port, stream_state, did_change) = resolve_device_stream(
@@ -1369,7 +1338,6 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
             battery_charging: snap.battery_charging,
             apk_installed: snap.apk_installed,
             apk_version: snap.apk_version,
-            apk_matches_host,
             apk_matches_daemon,
             stream_port,
             stream_state,

@@ -49,13 +49,11 @@ use tauri::Manager;
 #[serde(rename_all = "camelCase")]
 struct HostProbeBrief {
     reachable: bool,
-    os: String,
     session: String,
     desktop: String,
     capture_mode: String,
     supported: bool,
     available_backends: Vec<String>,
-    evdi_available: bool,
     // Unknown for an older service or while the portal has not answered.
     portal_can_extend: Option<bool>,
     /// "ready", "setup" or "unsupported", see `touch::state`.
@@ -826,13 +824,11 @@ async fn host_probe_brief() -> HostProbeBrief {
             ui_service_log("host_probe_brief", "error", &format!("worker failed: {err}"));
             HostProbeBrief {
                 reachable: false,
-                os: "unknown".into(),
                 session: "unknown".into(),
                 desktop: "unknown".into(),
                 capture_mode: "unknown".into(),
                 supported: false,
                 available_backends: Vec::new(),
-                evdi_available: false,
                 portal_can_extend: None,
                 touch: "unsupported",
                 monitors: Vec::new(),
@@ -852,13 +848,11 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         ui_service_log_news("host_probe_brief", "error", "curl failed");
         return HostProbeBrief {
             reachable: false,
-            os: "unknown".to_string(),
             session: "unknown".to_string(),
             desktop: "unknown".to_string(),
             capture_mode: "unknown".to_string(),
             supported: false,
             available_backends: Vec::new(),
-            evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
             monitors: Vec::new(),
@@ -869,13 +863,11 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         ui_service_log_news("host_probe_brief", "error", "curl non-success");
         return HostProbeBrief {
             reachable: false,
-            os: "unknown".to_string(),
             session: "unknown".to_string(),
             desktop: "unknown".to_string(),
             capture_mode: "unknown".to_string(),
             supported: false,
             available_backends: Vec::new(),
-            evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
             monitors: Vec::new(),
@@ -901,11 +893,6 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
     let probe = HostProbeBrief {
         reachable: true,
         touch: touch::state(&desktop),
-        os: json
-            .get("os")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
         session: json
             .get("session")
             .and_then(|v| v.as_str())
@@ -922,7 +909,6 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         available_backends,
-        evdi_available: json.get("evdi_available").and_then(|v| v.as_bool()).unwrap_or(false),
         portal_can_extend: json.get("portal_can_extend").and_then(|v| v.as_bool()),
         monitors: json
             .get("monitors")
@@ -998,13 +984,11 @@ mod capture_backend_policy_tests {
         HostProbeBrief {
             monitors: Vec::new(),
             reachable: true,
-            os: "linux".into(),
             session: "wayland".into(),
             desktop: "kde".into(),
             capture_mode: default.into(),
             supported: true,
             available_backends: available.iter().map(|v| (*v).into()).collect(),
-            evdi_available: available.contains(&"evdi"),
             portal_can_extend: None,
             touch: "ready",
         }

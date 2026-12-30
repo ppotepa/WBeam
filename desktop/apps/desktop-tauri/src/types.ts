@@ -15,7 +15,6 @@ export type DeviceBasic = {
   batteryCharging: boolean;
   apkInstalled: boolean;
   apkVersion: string;
-  apkMatchesHost: boolean;
   apkMatchesDaemon: boolean;
   streamPort: number;
   streamState: string;
@@ -61,13 +60,11 @@ export type ServiceStatus = {
 
 export type HostProbeBrief = {
   reachable: boolean;
-  os: string;
   session: string;
   desktop: string;
   captureMode: string;
   supported: boolean;
   availableBackends: string[];
-  evdiAvailable: boolean;
   // Whether desktop screen sharing can add a display. Missing or null: unknown.
   portalCanExtend?: boolean | null;
   // "setup": needs a permission first. Missing: not known.
@@ -82,8 +79,6 @@ export type VirtualDoctor = {
   ok: boolean;
   message: string;
   actionable: boolean;
-  hostBackend: string;
-  resolver: string;
   missingDeps: string[];
   installHint: string;
 };

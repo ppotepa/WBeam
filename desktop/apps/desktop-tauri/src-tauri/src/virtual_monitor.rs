@@ -12,8 +12,6 @@ pub(crate) struct VirtualDoctor {
     pub(crate) ok: bool,
     pub(crate) message: String,
     pub(crate) actionable: bool,
-    pub(crate) host_backend: String,
-    pub(crate) resolver: String,
     pub(crate) missing_deps: Vec<String>,
     pub(crate) install_hint: String,
 }
@@ -217,8 +215,6 @@ pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
         };
         Ok(VirtualDoctor {
             ok, message, actionable: !ok && !missing_deps.is_empty(),
-            host_backend: "evdi".to_string(),
-            resolver: "evdi_kernel".to_string(),
             missing_deps, install_hint,
         })
     })
