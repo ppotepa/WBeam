@@ -1,6 +1,5 @@
 package com.wbeam.ui;
 
-import com.wbeam.startup.TransportProbeCoordinator;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
 
@@ -40,8 +39,6 @@ public final class MainDaemonRuntimeInputFactory {
     public static MainDaemonRuntimeCoordinator.StatusContext createStatusContext(
             MainDaemonState daemon,
             MainUiState uiState,
-            MainDaemonRuntimeCoordinator.BoolProvider requiresTransportProbeNowProvider,
-            MainDaemonRuntimeCoordinator.ProbeStarter probeStarter,
             MainDaemonRuntimeCoordinator.UiTask stopLiveViewTask,
             MainDaemonRuntimeCoordinator.UiTask refreshUiTask,
             MainDaemonRuntimeCoordinator.StatsSink statsSink,
@@ -51,8 +48,6 @@ public final class MainDaemonRuntimeInputFactory {
                 new MainDaemonRuntimeCoordinator.StatusContext();
         context.setDaemon(daemon);
         context.setUiState(uiState);
-        context.setRequiresTransportProbeNowProvider(requiresTransportProbeNowProvider);
-        context.setProbeStarter(probeStarter);
         context.setStopLiveViewTask(stopLiveViewTask);
         context.setRefreshUiTask(refreshUiTask);
         context.setStatsSink(statsSink);
@@ -64,7 +59,6 @@ public final class MainDaemonRuntimeInputFactory {
     public static MainDaemonRuntimeCoordinator.OfflineContext createOfflineContext(
             MainDaemonState daemon,
             MainUiState uiState,
-            TransportProbeCoordinator transportProbe,
             String stateError,
             MainDaemonRuntimeCoordinator.UiTask stopLiveViewTask,
             MainDaemonRuntimeCoordinator.UiTask updatePerfHudUnavailableTask,
@@ -75,7 +69,6 @@ public final class MainDaemonRuntimeInputFactory {
                 new MainDaemonRuntimeCoordinator.OfflineContext();
         context.setDaemon(daemon);
         context.setUiState(uiState);
-        context.setTransportProbe(transportProbe);
         context.setStateError(stateError);
         context.setStopLiveViewTask(stopLiveViewTask);
         context.setUpdatePerfHudUnavailableTask(updatePerfHudUnavailableTask);

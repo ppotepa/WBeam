@@ -1,20 +1,11 @@
 package com.wbeam.ui;
 
-import com.wbeam.startup.TransportProbeCoordinator;
 import com.wbeam.ui.state.MainDaemonState;
 import com.wbeam.ui.state.MainUiState;
 
 import org.json.JSONObject;
 
 public final class MainDaemonRuntimeCoordinator {
-    public interface BoolProvider {
-        boolean get();
-    }
-
-    public interface ProbeStarter {
-        void start(boolean requiresProbe);
-    }
-
     public interface UiStatusSink {
         void onStatus(String state, String info, long bps);
     }
@@ -118,8 +109,6 @@ public final class MainDaemonRuntimeCoordinator {
     public static final class StatusContext {
         private MainDaemonState daemon;
         private MainUiState uiState;
-        private BoolProvider requiresTransportProbeNowProvider;
-        private ProbeStarter probeStarter;
         private UiTask stopLiveViewTask;
         private UiTask refreshUiTask;
         private StatsSink statsSink;
@@ -139,22 +128,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setUiState(MainUiState uiState) {
             this.uiState = uiState;
-        }
-
-        public BoolProvider getRequiresTransportProbeNowProvider() {
-            return requiresTransportProbeNowProvider;
-        }
-
-        public void setRequiresTransportProbeNowProvider(BoolProvider requiresTransportProbeNowProvider) {
-            this.requiresTransportProbeNowProvider = requiresTransportProbeNowProvider;
-        }
-
-        public ProbeStarter getProbeStarter() {
-            return probeStarter;
-        }
-
-        public void setProbeStarter(ProbeStarter probeStarter) {
-            this.probeStarter = probeStarter;
         }
 
         public UiTask getStopLiveViewTask() {
@@ -193,7 +166,6 @@ public final class MainDaemonRuntimeCoordinator {
     public static final class OfflineContext {
         private MainDaemonState daemon;
         private MainUiState uiState;
-        private TransportProbeCoordinator transportProbe;
         private String stateError;
         private UiTask stopLiveViewTask;
         private UiTask updatePerfHudUnavailableTask;
@@ -214,14 +186,6 @@ public final class MainDaemonRuntimeCoordinator {
 
         public void setUiState(MainUiState uiState) {
             this.uiState = uiState;
-        }
-
-        public TransportProbeCoordinator getTransportProbe() {
-            return transportProbe;
-        }
-
-        public void setTransportProbe(TransportProbeCoordinator transportProbe) {
-            this.transportProbe = transportProbe;
         }
 
         public String getStateError() {
@@ -298,14 +262,10 @@ public final class MainDaemonRuntimeCoordinator {
         daemonInput.setService(input.getService());
         daemonInput.setMetrics(input.getMetrics());
         daemonInput.setHandshakeResolved(context.getUiState().handshakeResolved);
-        daemonInput.setRequiresTransportProbeNow(context.getRequiresTransportProbeNowProvider().get());
 
         MainActivityDaemonStatusCoordinator.Output output =
                 MainActivityDaemonStatusCoordinator.process(
                         daemonInput,
-                        () -> context.getProbeStarter().start(
-                                context.getRequiresTransportProbeNowProvider().get()
-                        ),
                         context.getStopLiveViewTask()::run
                 );
         uiState.handshakeResolved = output.isHandshakeResolved();
@@ -342,7 +302,6 @@ public final class MainDaemonRuntimeCoordinator {
                             context.getDaemon().markDisconnected();
                             context.getStopLiveViewTask().run();
                             context.getUiState().handshakeResolved = false;
-                            context.getTransportProbe().markWaitingForControlLink();
                         },
                         () -> {
                             context.getUpdatePerfHudUnavailableTask().run();

@@ -24,8 +24,6 @@ def wbeamBuildRevisionRaw = (project.findProperty("WBEAM_BUILD_REV") ?: System.g
 def wbeamBuildRevision = wbeamBuildRevisionRaw.isEmpty()
     ? "${wbeamVersionBase}.${resolveGitShortRev()}"
     : wbeamBuildRevisionRaw
-def wbeamMinSdkRaw = (project.findProperty("WBEAM_MIN_SDK") ?: System.getenv("WBEAM_MIN_SDK") ?: "17").toString()
-def wbeamMinSdk = Integer.parseInt(wbeamMinSdkRaw)
 def wbeamHostRaw = (project.findProperty("WBEAM_HOST") ?: System.getenv("WBEAM_HOST") ?: "127.0.0.1").toString().trim()
 def wbeamHost = wbeamHostRaw.isEmpty() ? "127.0.0.1" : wbeamHostRaw.replace("\"", "")
 def wbeamApiHostRaw = (project.findProperty("WBEAM_API_HOST") ?: System.getenv("WBEAM_API_HOST") ?: wbeamHost).toString().trim()
@@ -85,7 +83,8 @@ android {
 
     defaultConfig {
         applicationId "com.wbeam${wbeamAppIdSuffix}"
-        minSdk = wbeamMinSdk
+        // One build for every device. The WBEAM_MIN_SDK that the scripts still pass changes nothing.
+        minSdk = 21
         targetSdk = 35
         versionCode = wbeamVersionCode
         versionName = wbeamBuildRevision

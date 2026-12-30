@@ -37,9 +37,6 @@ import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
 import com.wbeam.startup.HostErrorTracker;
 import com.wbeam.startup.LocalVideoState;
-import com.wbeam.startup.TransportProbeCallbacksFactory;
-import com.wbeam.startup.TransportProbeCoordinator;
-import com.wbeam.startup.TransportProbeRuntimeCoordinator;
 import com.wbeam.stream.MainStreamCoordinator;
 import com.wbeam.stream.SessionUiBridge;
 import com.wbeam.stream.SessionUiBridgeFactory;
@@ -141,7 +138,6 @@ public class MainActivity extends AppCompatActivity {
     private StatusPoller statusPoller;
     private StreamSessionController sessionController;
     private ClientMetricsReporter metricsReporter;
-    private final TransportProbeCoordinator transportProbe = new TransportProbeCoordinator();
     private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
@@ -359,8 +355,6 @@ public class MainActivity extends AppCompatActivity {
             daemonStatusContext = MainDaemonRuntimeInputFactory.createStatusContext(
                     daemon,
                     uiState,
-                    this::requiresTransportProbeNow,
-                    this::maybeStartTransportProbeNow,
                     this::stopLiveView,
                     this::refreshUiAfterDaemonStateChange,
                     this::updateStatsLine,
@@ -396,7 +390,6 @@ public class MainActivity extends AppCompatActivity {
                 MainDaemonRuntimeInputFactory.createOfflineContext(
                         daemon,
                         uiState,
-                        transportProbe,
                         STATE_ERROR,
                         this::stopLiveView,
                         this::updatePerfHudUnavailable,
@@ -564,7 +557,7 @@ public class MainActivity extends AppCompatActivity {
         // The whole gesture goes to the connection where it began. Otherwise a picture that
         // stops for a moment could hide from the computer that the finger was lifted.
         if (gestureTarget != null) {
-            if (started && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            if (started) {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
@@ -912,26 +905,6 @@ public class MainActivity extends AppCompatActivity {
         );
     }
 
-    private boolean requiresTransportProbeNow() {
-        return TransportProbeRuntimeCoordinator.requiresProbe(
-                transportProbe,
-                daemon.reachable,
-                uiState.handshakeResolved,
-                BuildConfig.WBEAM_API_IMPL,
-                BuildConfig.WBEAM_API_HOST
-        );
-    }
-
-    private void maybeStartTransportProbeNow(boolean requiresProbe) {
-        TransportProbeRuntimeCoordinator.maybeStartProbe(
-                transportProbe,
-                requiresProbe,
-                probeExecutor,
-                uiHandler,
-                TransportProbeCallbacksFactory.create(this::refreshConnectionScreen)
-        );
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     // Utilities
     // ══════════════════════════════════════════════════════════════════════════
@@ -942,12 +915,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private boolean isLegacyAndroidDevice() {
-        return Build.VERSION.SDK_INT <= Build.VERSION_CODES.JELLY_BEAN_MR2;
-    }
-
     private StreamConfigResolver.Resolved effectiveStreamConfig() {
-        return StreamConfigResolver.resolve(isLegacyAndroidDevice());
+        return StreamConfigResolver.resolve();
     }
 
 }

@@ -9,7 +9,6 @@ import org.json.JSONObject;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
@@ -68,27 +67,12 @@ public final class HostApiClient {
     private static final ConnectionPool HTTP_CONNECTION_POOL =
             new ConnectionPool(2, 30, TimeUnit.SECONDS);
 
-    // Dedicated pool for the throughput probe so long-running speedtest calls
-    // cannot consume the control-plane connection budget.  The probe uses a
-    // single dedicated connection with a short keepalive to avoid competing
-    // with latency-sensitive status/start/stop calls.
-    private static final ConnectionPool HTTP_PROBE_POOL =
-            new ConnectionPool(1, 5, TimeUnit.SECONDS);
-
     public static final OkHttpClient API_HTTP = new OkHttpClient.Builder()
             .connectTimeout(1500, TimeUnit.MILLISECONDS)
             .readTimeout(1500, TimeUnit.MILLISECONDS)
             .writeTimeout(1500, TimeUnit.MILLISECONDS)
             .connectionPool(HTTP_CONNECTION_POOL)
             .retryOnConnectionFailure(true)
-            .build();
-
-    public static final OkHttpClient SPEEDTEST_HTTP = new OkHttpClient.Builder()
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(2500, TimeUnit.MILLISECONDS)
-            .connectionPool(HTTP_PROBE_POOL)
-            .retryOnConnectionFailure(false)
             .build();
 
     // Singleton — no instances needed.
@@ -240,49 +224,6 @@ public final class HostApiClient {
             }
             return text.isEmpty() ? new JSONObject() : new JSONObject(text);
         }
-    }
-
-    /**
-     * Perform a lightweight transport probe by downloading a fixed payload from
-     * `/v1/speedtest`. Returns elapsed milliseconds when successful.
-     */
-    public static long runTransportProbeMs(int mb) throws IOException {
-        int sizeMb = Math.max(1, Math.min(8, mb));
-        String url = API_BASE + appendSessionQuery("/v1/speedtest?mb=" + sizeMb);
-
-        Request request = new Request.Builder()
-                .url(url)
-                .header("Accept", "application/octet-stream")
-                .get()
-                .build();
-
-        long startedAt = SystemClock.elapsedRealtime();
-        try (Response response = SPEEDTEST_HTTP.newCall(request).execute()) {
-            int code = response.code();
-            if (code < 200 || code >= 300) {
-                throw new IOException("transport probe HTTP " + code);
-            }
-
-            ResponseBody body = response.body();
-            if (body == null) {
-                throw new IOException("transport probe empty body");
-            }
-
-            long bytes = 0L;
-            byte[] buffer = new byte[16 * 1024];
-            try (InputStream in = body.byteStream()) {
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    bytes += read;
-                }
-            }
-
-            long expectedMin = sizeMb * 1024L * 1024L;
-            if (bytes < expectedMin) {
-                throw new IOException("transport probe short read " + bytes + "B");
-            }
-        }
-        return Math.max(1L, SystemClock.elapsedRealtime() - startedAt);
     }
 
     /**

@@ -26,10 +26,7 @@ public final class StreamConfigResolver {
         }
     }
 
-    public static Resolved resolve(boolean legacyAndroidDevice) {
-        if (legacyAndroidDevice) {
-            return new Resolved(640, 360, 24, 2);
-        }
+    public static Resolved resolve() {
         return new Resolved(WIDTH, HEIGHT, FPS, BITRATE_MBPS);
     }
 }

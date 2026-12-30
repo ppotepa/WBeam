@@ -3,10 +3,6 @@ package com.wbeam.ui;
 import org.json.JSONObject;
 
 public final class MainActivityDaemonStatusCoordinator {
-    public interface TransportProbeStarter {
-        void start();
-    }
-
     @SuppressWarnings("java:S1104")
     public static final class Input {
         private boolean reachable;
@@ -15,7 +11,6 @@ public final class MainActivityDaemonStatusCoordinator {
         private String service;
         private JSONObject metrics;
         private boolean handshakeResolved;
-        private boolean requiresTransportProbeNow;
 
         public boolean isReachable() {
             return reachable;
@@ -64,14 +59,6 @@ public final class MainActivityDaemonStatusCoordinator {
         public void setHandshakeResolved(boolean handshakeResolved) {
             this.handshakeResolved = handshakeResolved;
         }
-
-        public boolean isRequiresTransportProbeNow() {
-            return requiresTransportProbeNow;
-        }
-
-        public void setRequiresTransportProbeNow(boolean requiresTransportProbeNow) {
-            this.requiresTransportProbeNow = requiresTransportProbeNow;
-        }
     }
 
     @SuppressWarnings("java:S1104")
@@ -101,7 +88,6 @@ public final class MainActivityDaemonStatusCoordinator {
 
     public static Output process(
             Input input,
-            TransportProbeStarter transportProbeStarter,
             Runnable stopLiveView
     ) {
         Output output = new Output();
@@ -109,10 +95,6 @@ public final class MainActivityDaemonStatusCoordinator {
                 input.isHandshakeResolved(),
                 input.getService()
         ));
-        StatusPollerUiUpdateCoordinator.maybeStartTransportProbe(
-                input.isRequiresTransportProbeNow(),
-                transportProbeStarter::start
-        );
         if (StatusPollerUiUpdateCoordinator.shouldStopLiveViewForDaemonState(input.getState())) {
             stopLiveView.run();
         }

@@ -199,35 +199,25 @@ final class FramedVideoDecodeLoop {
             throw new UnsupportedCodecException(isHevc ? "H.265" : "H.264");
         }
 
-        final boolean legacyAvcBootstrap = !isHevc
-                && Build.VERSION.SDK_INT <= Build.VERSION_CODES.JELLY_BEAN_MR1;
-        byte[] legacySps = null;
-        byte[] legacyPps = null;
-
         MediaCodec codec = null;
-        if (!legacyAvcBootstrap) {
-            try {
-                codec = MediaCodec.createDecoderByType(videoMime);
-                codecRef[0] = codec; // released by the caller, also when the setup below fails
-                MediaFormat fmt = MediaFormat.createVideoFormat(videoMime, decodeWidth, decodeHeight);
-                codec.configure(fmt, surface, null, 0);
-                codec.start();
-                decoder.codec = codec;
-            } catch (Exception e) {
-                if (!DecoderSupport.sizeSupported(codec, videoMime, decodeWidth, decodeHeight)) {
-                    throw new UnsupportedCodecException(decodeWidth + " × " + decodeHeight);
-                }
-                throw new DecoderException("decoder init failed for " + videoMime, e);
+        try {
+            codec = MediaCodec.createDecoderByType(videoMime);
+            codecRef[0] = codec; // released by the caller, also when the setup below fails
+            MediaFormat fmt = MediaFormat.createVideoFormat(videoMime, decodeWidth, decodeHeight);
+            codec.configure(fmt, surface, null, 0);
+            codec.start();
+            decoder.codec = codec;
+        } catch (Exception e) {
+            if (!DecoderSupport.sizeSupported(codec, videoMime, decodeWidth, decodeHeight)) {
+                throw new UnsupportedCodecException(decodeWidth + " × " + decodeHeight);
             }
-            // Wait for the first IDR so we can extract and queue SPS/PPS as
-            // explicit CODEC_CONFIG buffers before handing the decoder any
-            // payload data.  Without this the decoder may show only the first
-            // keyframe (wallpaper) and refuse to render subsequent P-frames.
-            waitForKeyframe = true;
-        } else {
-            waitForKeyframe = true;
-            Log.i(tag, "legacy AVC bootstrap enabled (API " + Build.VERSION.SDK_INT + ")");
+            throw new DecoderException("decoder init failed for " + videoMime, e);
         }
+        // Wait for the first IDR so we can extract and queue SPS/PPS as
+        // explicit CODEC_CONFIG buffers before handing the decoder any
+        // payload data.  Without this the decoder may show only the first
+        // keyframe (wallpaper) and refuse to render subsequent P-frames.
+        waitForKeyframe = true;
 
         while (runtimeState.isRunning()) {
             long checkMs = SystemClock.elapsedRealtime();
@@ -257,9 +247,7 @@ final class FramedVideoDecodeLoop {
                 streamSocket.setSoTimeout(HEADER_READ_TIMEOUT_MS);
                 WbtpFrameIo.awaitByte(input);
             } catch (SocketTimeoutException timeout) {
-                if (codec != null) {
-                    decoder.drainIfDue(SystemClock.elapsedRealtime());
-                }
+                decoder.drainIfDue(SystemClock.elapsedRealtime());
                 continue;
             }
             streamSocket.setSoTimeout(PAYLOAD_READ_TIMEOUT_MS);
@@ -295,17 +283,13 @@ final class FramedVideoDecodeLoop {
                 expectedSeq = seqU32;
             }
 
-            if (codec != null) {
-                decoder.drainIfDue(SystemClock.elapsedRealtime());
-            }
+            decoder.drainIfDue(SystemClock.elapsedRealtime());
 
             boolean needsRecoveryScan = !frameIsKey && waitForKeyframe;
-            boolean useBufferedPayload = frameIsKey
-                    || needsRecoveryScan
-                    || (legacyAvcBootstrap && codec == null);
+            boolean useBufferedPayload = frameIsKey || needsRecoveryScan;
             boolean isRecovery = frameIsKey;
 
-            if (!useBufferedPayload && codec != null) {
+            if (!useBufferedPayload) {
                 bytes += frameHeaderSize + payloadLen;
                 int inputIndex = inputWait.await();
                 if (inputIndex == DecoderInputWait.STOPPED) {
@@ -338,49 +322,7 @@ final class FramedVideoDecodeLoop {
                 WbtpFrameIo.readFully(input, payloadBuf, payloadLen);
                 bytes += frameHeaderSize + payloadLen;
 
-                if (legacyAvcBootstrap && codec == null) {
-                    StreamNalUtils.AvcCsd avcCsd = StreamNalUtils.extractAvcCsd(payloadBuf, payloadLen);
-                    if (avcCsd.sps != null) {
-                        legacySps = avcCsd.sps;
-                    }
-                    if (avcCsd.pps != null) {
-                        legacyPps = avcCsd.pps;
-                    }
-                    if (legacySps != null && legacyPps != null) {
-                        try {
-                            codec = MediaCodecBridge.createAvcDecoderWithCsd(
-                                    legacySps,
-                                    legacyPps,
-                                    decodeWidth,
-                                    decodeHeight,
-                                    framePayloadInitialCap,
-                                    surface
-                            );
-                            codecRef[0] = codec;
-                            decoder.codec = codec;
-                            boolean spsOk = queueConfig(inputWait, codec, legacySps);
-                            boolean ppsOk = queueConfig(inputWait, codec, legacyPps);
-                            if (!spsOk || !ppsOk) {
-                                Log.w(tag, "legacy AVC: codec-config enqueue failed"
-                                        + SEP_SPS + spsOk + SEP_PPS + ppsOk
-                                        + "; will wait for next keyframe");
-                            }
-                            waitForKeyframe = true;
-                            Log.i(tag, "legacy AVC decoder configured from in-stream SPS/PPS");
-                        } catch (DecoderException e) {
-                            throw e;
-                        } catch (Exception e) {
-                            throw new DecoderException("legacy AVC bootstrap failed", e);
-                        }
-                    } else {
-                        watchdog.onFrameUnusable(SystemClock.elapsedRealtime());
-                        droppedSec++;
-                        expectedSeq = seqU32 + 1;
-                    }
-                } else if (codec == null) {
-                    droppedSec++;
-                    expectedSeq = seqU32 + 1;
-                } else {
+                {
                     isRecovery = frameIsKey || (needsRecoveryScan && StreamNalUtils.containsRecoveryNal(
                             payloadBuf, payloadLen, isHevc, frameResyncScanLimit
                     ));
@@ -389,7 +331,7 @@ final class FramedVideoDecodeLoop {
                         recoveryUnlockSec++;
                         Log.w(tag, "recovery-unlock: seq=" + seqU32 + " key=" + frameIsKey
                                 + SEP_PAYLOAD + payloadLen + SEP_QDECODE + decoder.pending);
-                        if (!isHevc && !legacyAvcBootstrap) {
+                        if (!isHevc) {
                             StreamNalUtils.AvcCsd csd = StreamNalUtils.extractAvcCsd(payloadBuf, payloadLen);
                             boolean spsOk = csd.sps == null || queueConfig(inputWait, codec, csd.sps);
                             boolean ppsOk = csd.pps == null || queueConfig(inputWait, codec, csd.pps);

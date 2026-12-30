@@ -10,12 +10,6 @@ public final class StatusPollerUiUpdateCoordinator {
         return handshakeResolved || !"-".equals(service);
     }
 
-    public static void maybeStartTransportProbe(boolean requiresProbe, Runnable starter) {
-        if (requiresProbe) {
-            starter.run();
-        }
-    }
-
     public static String buildStatsLine(JSONObject metrics, String lastError) {
         if (metrics == null) {
             return null;

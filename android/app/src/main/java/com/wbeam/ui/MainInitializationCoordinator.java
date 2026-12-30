@@ -11,7 +11,6 @@ import com.wbeam.api.HostApiClient;
 import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.startup.StartupBuildVersionPresenter;
-import com.wbeam.stream.DecoderCapabilityInspector;
 import com.wbeam.ui.state.MainUiState;
 
 @SuppressWarnings("java:S107")
@@ -50,14 +49,13 @@ public final class MainInitializationCoordinator {
     private MainInitializationCoordinator() {
     }
 
-    public static boolean initializeUiBindings(UiBindingsConfig config) {
+    public static void initializeUiBindings(UiBindingsConfig config) {
         config.bindViewsTask.run();
 
         TextView startupBuildVersionText = config.activity.findViewById(R.id.startupBuildVersion);
         StartupBuildVersionPresenter.apply(startupBuildVersionText, BuildConfig.WBEAM_BUILD_REV);
         config.setupSurfaceCallbacksTask.run();
         SessionIdentity session = HostApiClient.getSessionIdentity();
-        boolean hwAvcDecodeAvailable = DecoderCapabilityInspector.hasHardwareAvcDecoder(config.logTag);
         Log.i(
                 config.logTag,
                 "startup transport api_impl=" + BuildConfig.WBEAM_API_IMPL
@@ -65,7 +63,6 @@ public final class MainInitializationCoordinator {
                         + " stream_host=" + BuildConfig.WBEAM_STREAM_HOST
                         + " session=" + session.getSerial() + ":" + session.getStreamPort()
         );
-        return hwAvcDecodeAvailable;
     }
 
     public static final class StartupStateConfig {
