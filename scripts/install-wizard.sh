@@ -221,6 +221,9 @@ print_plan() {
         fedora|debian|ubuntu) echo "  - packages from ${DISTRO_ID}, with sudo" ;;
         *) echo "  - packages: not known for '$DISTRO_ID', the installer will stop" ;;
       esac
+      if [[ "$DISTRO_ID" == fedora ]]; then
+        echo "  - the Android SDK from Google into ~/Android/Sdk, accepting its licences"
+      fi
       echo "  - a udev rule for a cable without USB debugging, with sudo"
       if [[ "$BACKEND" == evdi ]]; then
         echo "  - the EVDI display driver, a kernel module; it can need a restart and a Secure Boot key"
