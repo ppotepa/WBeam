@@ -6,7 +6,8 @@
 //! was squeezed into a few kilobytes. Here every frame refills the budget for the
 //! time that really passed.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gstreamer as gst;
@@ -50,28 +51,27 @@ impl IdleCredit {
     }
 }
 
-/// Refill the budget of an x264enc that is limited to `bitrate_kbps` with a
+/// Refill the budget of an x264enc that is limited to `limit_kbps` with a
 /// buffer of `burst_ms`.
-pub(super) fn attach(enc: &gst::Element, bitrate_kbps: u32, burst_ms: u32, fps: u32) {
+pub(super) fn attach(enc: &gst::Element, limit_kbps: Arc<AtomicU32>, burst_ms: u32, fps: u32) {
     let Some(pad) = enc.static_pad("sink") else {
         return;
     };
-    let max_factor = (MAX_BITRATE_KBPS / bitrate_kbps.max(1)).max(1);
-    let state = Mutex::new((IdleCredit::new(fps, burst_ms), 1u32));
+    let limit = limit_kbps.load(Ordering::Relaxed);
+    let state = Mutex::new((IdleCredit::new(fps, burst_ms), (1u32, limit)));
     let encoder = enc.downgrade();
     let started = Instant::now();
     pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         let Some(enc) = encoder.upgrade() else {
             return gst::PadProbeReturn::Ok;
         };
-        // PipeWire repeats a frame with its old timestamp, so a live source needs
-        // the clock. A source that runs ahead of the clock counts by timestamps.
-        let pts = info.buffer().and_then(|buffer| buffer.pts());
-        let now_ns = (started.elapsed().as_nanos() as u64).max(pts.map_or(0, |pts| pts.nseconds()));
+        let now_ns = super::arrival_ns(started, info);
         let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let factor = state.0.frames_until(now_ns as i64).min(max_factor);
-        if factor != state.1 {
-            state.1 = factor;
+        let bitrate_kbps = limit_kbps.load(Ordering::Relaxed);
+        let max_factor = (MAX_BITRATE_KBPS / bitrate_kbps.max(1)).max(1);
+        let factor = state.0.frames_until(now_ns).min(max_factor);
+        if (factor, bitrate_kbps) != state.1 {
+            state.1 = (factor, bitrate_kbps);
             // The refill per frame follows the bitrate. The buffer is given in
             // milliseconds of it, so it shrinks by the same factor to stay equal.
             set(&enc, "bitrate", bitrate_kbps * factor);

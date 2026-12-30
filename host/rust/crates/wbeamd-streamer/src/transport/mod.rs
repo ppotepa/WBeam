@@ -1,11 +1,23 @@
+pub(crate) mod aux_queue;
+mod handshake;
+mod latency;
+mod link;
 mod sender;
-pub(crate) mod bind;
+
+use std::net::{Ipv4Addr, TcpListener};
 
 use crate::cli::StreamMode;
 
+/// The video is for this computer only: `adb` carries it to the device.
+pub(crate) fn listen(port: u16) -> std::io::Result<TcpListener> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    // The sender must notice that the stream stops while nobody connects.
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
 /// HELLO byte[5] codec flag — signals HEVC/H.265 stream to the Android client.
 pub(crate) const HELLO_CODEC_HEVC: u8 = 0x01;
-pub(crate) const HELLO_CODEC_PNG: u8 = 0x02;
 /// The host accepts touch on this connection. Older apps ignore the bit.
 pub(crate) const HELLO_TOUCH: u8 = 0x04;
 const HELLO_MODE_ULTRA: u8 = 0x10;
@@ -20,4 +32,18 @@ pub(crate) fn hello_mode_bits(mode: StreamMode) -> u8 {
     }
 }
 
+pub(crate) use link::Link;
 pub(crate) use sender::spawn_sender;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_computer_reaches_the_stream_and_a_busy_port_is_an_error() {
+        let listener = listen(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(address.ip().is_loopback());
+        assert!(listen(address.port()).is_err());
+    }
+}

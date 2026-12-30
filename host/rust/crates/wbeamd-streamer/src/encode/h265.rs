@@ -1,18 +1,19 @@
 use gstreamer as gst;
 
 use super::props::set;
+use super::Kind;
 
-const X265_MAX_BITRATE_KBPS: u32 = 100_000;
+pub(super) const X265_MAX_BITRATE_KBPS: u32 = 100_000;
 
 pub(super) fn configure(
     enc: &gst::Element,
-    backend: &str,
+    kind: Kind,
     bitrate_kbps: u32,
     nv_preset: &str,
     intra_only: bool,
     gop: u32,
 ) {
-    if backend == "nvenc265" {
+    if kind == Kind::Nvenc {
         set(enc, "bitrate", bitrate_kbps);
         set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
         set(enc, "rc-mode", "vbr");

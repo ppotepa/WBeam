@@ -8,7 +8,7 @@ mod pipeline;
 mod transport;
 
 use std::cell::RefCell;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{
@@ -24,7 +24,7 @@ use gstreamer as gst;
 
 use capture::{prepare_capture, GnomeView, PipeWireStream, PreparedCapture, Source};
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
-use encode::{backend_is_hevc, pick_encoder};
+use encode::pick_encoder;
 use input::{Picture, TouchInput};
 use pipeline::{make_pipeline, on_first_encoded_frame};
 use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
@@ -45,16 +45,6 @@ fn describe_exit(err: &anyhow::Error) -> String {
     let causes = format!("{err:#}");
     let causes = causes.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("Error: {causes}")
-}
-
-/// Only programs on this computer can reach the stream; the device comes in
-/// through `adb reverse`.
-fn listen(port: u16) -> Result<TcpListener> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let listener = TcpListener::bind(address)
-        .with_context(|| format!("bind video listener at {address}"))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
 }
 
 /// Keeps a display that GNOME added for us where the user put it, and makes it
@@ -163,8 +153,9 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
-    // Fail before capture consent and setup if the port is taken.
-    let listener = listen(args.port)?;
+    // Fail before capture consent/setup if the socket is unavailable.
+    let listener = transport::listen(args.port)
+        .with_context(|| format!("bind video listener at 127.0.0.1:{}", args.port))?;
     let listen_address = listener.local_addr()?;
     gst::init()?;
 
@@ -183,18 +174,18 @@ async fn run() -> Result<()> {
         cfg.skip_videoscale
     );
     // Before capture, which may ask the user to pick a screen.
-    let selected_encoder = pick_encoder(&cfg.encoder)?;
+    let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
     let mut capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
     follow_new_display(listen_address.port(), &cfg, &mut capture);
 
-    // pipeline/ still takes a place and a rate for debug pictures: none.
-    let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, "", 0, args.framed)?;
+    let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+    control.listen_stdin();
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let codec_bits = if backend_is_hevc(selected_encoder) { HELLO_CODEC_HEVC } else { 0x00 };
+    let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
     let touch = start_touch(listen_address, &cfg, &capture).await;
     let touch_bit = if touch.is_some() { HELLO_TOUCH } else { 0 };
     let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
@@ -214,6 +205,7 @@ async fn run() -> Result<()> {
         fps_counter,
         codec_flags,
         touch,
+        control.link(),
     );
 
     let main_loop = glib::MainLoop::new(None, false);

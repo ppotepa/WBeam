@@ -1,7 +1,14 @@
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
+
 use gstreamer as gst;
 
+use super::budget;
 use super::idle_credit;
 use super::props::set;
+use super::{threads, Kind};
 
 /// How much of the bitrate one sudden change may use up at once. A full page of
 /// new text needs about 1.5 s worth at 10 Mbit/s to be sharp in its first frame.
@@ -19,14 +26,15 @@ fn x264_quality(bitrate_kbps: u32) -> u32 {
 
 pub(super) fn configure(
     enc: &gst::Element,
-    backend: &str,
-    bitrate_kbps: u32,
+    kind: Kind,
+    limit_kbps: &Arc<AtomicU32>,
     nv_preset: &str,
     intra_only: bool,
     gop: u32,
     fps: u32,
 ) {
-    if backend == "nvenc264" {
+    let bitrate_kbps = limit_kbps.load(Ordering::Relaxed);
+    if kind == Kind::Nvenc {
         set(enc, "bitrate", bitrate_kbps);
         set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
         set(enc, "rc-mode", "vbr");
@@ -39,17 +47,23 @@ pub(super) fn configure(
         return;
     }
 
-    if backend == "openh264" {
+    if kind == Kind::OpenH264 {
         set(enc, "bitrate", bitrate_kbps * 1000);
         set(enc, "max-bitrate", bitrate_kbps * 1500);
         set(enc, "rate-control", "bitrate");
         set(enc, "usage-type", "screen");
         set(enc, "complexity", "low");
-        set(enc, "enable-frame-skip", true);
+        // Skipping leaves out most frames of a scroll, so it would jump.
+        set(enc, "enable-frame-skip", false);
+        set(enc, "multi-thread", threads());
+        set(enc, "slice-mode", "n-slices");
+        set(enc, "num-slices", threads());
         set(enc, "gop-size", gop);
         set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
+        budget::attach(enc, Arc::clone(limit_kbps));
         println!(
-            "[wbeam] openh264 config: rate-control=bitrate usage-type=screen complexity=low"
+            "[wbeam] openh264 config: rate-control=bitrate usage-type=screen complexity=low threads={}",
+            threads()
         );
         return;
     }
@@ -62,9 +76,10 @@ pub(super) fn configure(
     set(enc, "pass", "qual");
     set(enc, "quantizer", x264_quality(bitrate_kbps));
     set(enc, "vbv-buf-capacity", X264_BURST_MS);
-    idle_credit::attach(enc, bitrate_kbps, X264_BURST_MS, fps);
+    idle_credit::attach(enc, Arc::clone(limit_kbps), X264_BURST_MS, fps);
     set(enc, "speed-preset", "ultrafast");
     set(enc, "tune", "zerolatency");
+    set(enc, "threads", threads());
     set(enc, "byte-stream", true);
     println!(
         "[wbeam] x264 config: speed-preset=ultrafast tune=zerolatency bframes=0 cabac=0 ref=1"
@@ -105,14 +120,18 @@ mod tests {
         frame
     }
 
-    /// Sizes of the encoded frames for pictures shown at the given times.
-    fn encode(
+    /// The encoded frames of pictures shown at the given times, one `Vec` for
+    /// each that the encoder did not leave out.
+    fn frames(
+        kind: Kind,
         bitrate_kbps: u32,
         pictures: impl IntoIterator<Item = (u64, Vec<u8>)>,
-    ) -> Vec<usize> {
+    ) -> Vec<Vec<u8>> {
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
-        let (src, enc, sink) = (make("appsrc"), make("x264enc"), make("appsink"));
-        configure(&enc, "x264", bitrate_kbps, "p2", false, 1_000, 60);
+        let factory = if kind == Kind::X264 { "x264enc" } else { "openh264enc" };
+        let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
+        let limit = Arc::new(AtomicU32::new(bitrate_kbps));
+        configure(&enc, kind, &limit, "p2", false, 600, 60);
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&src, &enc, &sink]).unwrap();
         gst::Element::link_many([&src, &enc, &sink]).unwrap();
@@ -136,25 +155,113 @@ mod tests {
             src.push_buffer(buffer).unwrap();
         }
         src.end_of_stream().unwrap();
-        let sizes = std::iter::from_fn(|| sink.pull_sample().ok())
-            .map(|sample| sample.buffer().unwrap().size())
+        let frames = std::iter::from_fn(|| sink.pull_sample().ok())
+            .map(|sample| sample.buffer().unwrap().map_readable().unwrap().to_vec())
             .collect();
         pipeline.set_state(gst::State::Null).unwrap();
-        sizes
+        frames
     }
 
-    fn has_x264() -> bool {
+    /// Sizes of the frames of x264.
+    fn encode(
+        bitrate_kbps: u32,
+        pictures: impl IntoIterator<Item = (u64, Vec<u8>)>,
+    ) -> Vec<usize> {
+        frames(Kind::X264, bitrate_kbps, pictures).iter().map(Vec::len).collect()
+    }
+
+    /// The brightness of the last picture, as a device decodes the stream.
+    fn last_picture(stream: &[Vec<u8>]) -> Vec<u8> {
+        let pipeline = gst::parse::launch(
+            "appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au \
+             ! h264parse ! openh264dec ! appsink name=sink sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let src = pipeline.by_name("src").unwrap().downcast::<gst_app::AppSrc>().unwrap();
+        let sink = pipeline.by_name("sink").unwrap().downcast::<gst_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        for frame in stream {
+            src.push_buffer(gst::Buffer::from_slice(frame.clone())).unwrap();
+        }
+        src.end_of_stream().unwrap();
+        let last = std::iter::from_fn(|| sink.pull_sample().ok()).last().unwrap();
+        pipeline.set_state(gst::State::Null).unwrap();
+        let info = gstreamer_video::VideoInfo::from_caps(last.caps().unwrap()).unwrap();
+        let buffer = last.buffer().unwrap().map_readable().unwrap();
+        let stride = info.stride()[0] as usize;
+        buffer.chunks(stride).take(HEIGHT).flat_map(|line| line[..WIDTH].to_vec()).collect()
+    }
+
+    /// Mean difference of the brightness, 0 to 255.
+    fn error(picture: &[u8], frame: &[u8]) -> f64 {
+        let sum: u64 = picture.iter().zip(frame).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        sum as f64 / picture.len() as f64
+    }
+
+    /// The page `lines` further down, as when text scrolls.
+    fn scrolled(seed: u32, lines: usize) -> Vec<u8> {
+        let mut frame = page(seed);
+        frame[..WIDTH * HEIGHT].rotate_left(WIDTH * (lines % HEIGHT));
+        frame
+    }
+
+    fn installed(factory: &str) -> bool {
         gst::init().unwrap();
-        let found = gst::ElementFactory::find("x264enc").is_some();
+        let found = gst::ElementFactory::find(factory).is_some();
         if !found {
-            eprintln!("skipped: x264enc is not installed");
+            eprintln!("skipped: {factory} is not installed");
         }
         found
     }
 
     #[test]
+    fn a_scroll_on_openh264_loses_no_frame_and_keeps_the_limit() {
+        if !installed("openh264enc") {
+            return;
+        }
+        let moving = (0..180u64).map(|n| (n * 1_000 / 60, scrolled(1, n as usize * 8)));
+        let frames = frames(Kind::OpenH264, 4_000, moving);
+        let total: usize = frames.iter().map(Vec::len).sum();
+        let limit = 4_000_000 / 8 * 3;
+        println!("{} frames, {total} bytes in 3 s, limit {limit}", frames.len());
+        assert_eq!(frames.len(), 180);
+        // The first picture is a full one.
+        assert!(total < limit, "{total} bytes for a limit of {limit}");
+    }
+
+    #[test]
+    fn openh264_leaves_out_no_more_than_every_second_frame_when_over_the_limit() {
+        if !installed("openh264enc") {
+            return;
+        }
+        let still = (0..5).map(|n| (n * 1_000, page(1)));
+        let moving = (0..180).map(|n| (5_000 + n * 1_000 / 60, page(n as u32 + 2)));
+        let frames = frames(Kind::OpenH264, 2_000, still.chain(moving));
+        // Noise in every frame is far over any limit, so this is the worst case.
+        println!("{} of 185 frames", frames.len());
+        assert!((92..=100).contains(&frames.len()), "{} of 185 frames", frames.len());
+    }
+
+    #[test]
+    fn new_text_on_openh264_gets_sharp_once_the_picture_stands() {
+        if !installed("openh264enc") {
+            return;
+        }
+        // A still page is repeated: every 50 ms at first, as EVDI does, then 100 ms.
+        let times = (0..10u64).map(|n| n * 50).chain((1..11).map(|n| 450 + n * 100));
+        let shown = times.map(|ms| (ms, page(1)));
+        let stream = frames(Kind::OpenH264, 4_000, shown);
+        let first = error(&page(1), &last_picture(&stream[..1]));
+        let last = error(&page(1), &last_picture(&stream));
+        println!("error {first:.1} in the first frame, {last:.1} after {} frames", stream.len());
+        assert!(last < 4.0, "still blurred: {last:.1}");
+    }
+
+    #[test]
     fn every_new_page_on_a_still_desktop_is_sharp_in_its_first_frame() {
-        if !has_x264() {
+        if !installed("x264enc") {
             return;
         }
         // A page is opened every three seconds and repeated once a second.
@@ -171,7 +278,7 @@ mod tests {
 
     #[test]
     fn the_bitrate_stays_the_limit() {
-        if !has_x264() {
+        if !installed("x264enc") {
             return;
         }
         // After a pause that fills the budget, every frame is entirely new.
