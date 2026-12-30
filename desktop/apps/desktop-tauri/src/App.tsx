@@ -19,6 +19,7 @@ import {
 } from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
+import { createFileTransfers } from "./managers/fileTransfer";
 import { HostApiManager } from "./managers/hostApiManager";
 import { createPollingLoop } from "./managers/pollingLoop";
 import { createSessionLauncher } from "./managers/sessionLauncher";
@@ -50,6 +51,7 @@ export default function App() {
   const [startAllNote, setStartAllNote] = createSignal("");
   const [background, setBackground] = createSignal(loadFlag("background"));
   const watch = createStreamWatch();
+  const files = createFileTransfers(api);
   const [known, setKnown] = createSignal(loadKnownDevices());
   const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
   const [newRelease, setNewRelease] = createSignal("");
@@ -261,6 +263,13 @@ export default function App() {
       evdi.dispose();
     });
 
+    const cardAt = (at: { x: number; y: number }) =>
+      document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>("[data-serial]")?.dataset.serial;
+    // Under an open dialog a drop has no place to go.
+    const stopDrops = api.onFileDrop((drag) => void files.drag(drag, cardAt, document.querySelector("dialog[open]") ? [] : serials()))
+      .catch((err: unknown) => console.warn(err));
+    onCleanup(() => void stopDrops.then((stop) => stop?.()));
+
     void api.setBackground(background()).catch((err) => console.warn(err));
     void (async () => {
       try {
@@ -394,6 +403,11 @@ export default function App() {
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}
                           onOptions={() => setOptionsFor(serial)}
+                          transfer={files.transfers()[serial]}
+                          dropping={files.dropOn() === serial}
+                          onSendFile={() => void files.pick(serial)}
+                          onCancelSend={() => files.cancel(serial)}
+                          onDismissSend={() => files.dismiss(serial)}
                         />
                       );
                     }}

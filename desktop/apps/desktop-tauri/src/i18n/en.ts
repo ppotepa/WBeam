@@ -73,6 +73,13 @@ export const en = {
   "card.cancel": "Cancel",
   "card.stopNamed": "Stop {name}",
 
+  "files.send": "Send a file",
+  "files.orDrop": "Or drop files on this card",
+  "files.drop": "Drop to send to {name}",
+  "files.sending": "Sending {name}",
+  "files.arrived": "On the device, in Download: {names}",
+  "files.dismiss": "Clear",
+
   "state.installing": "Installing the app",
   "state.installingDetail": "Keep the device unlocked. It may ask you to allow the installation.",
   "state.starting": "Starting",
@@ -299,6 +306,11 @@ export const en = {
   "wifi.close": "Close",
   "wifi.connect": "Connect",
 
+  "native.files-folder": "Folders can't be sent. Send the files in {detail} instead.",
+  "native.files-read": "{detail} could not be read. Check that you may open it.",
+  "native.files-space": "The device is full. Free some space on it and send the file again.",
+  "native.files-refused": "The device did not accept the file. Unlock it and try again.",
+  "native.files-failed": "The file did not get through. Check the connection and try again. ({detail})",
   "native.busy": "This device already has an action in progress.",
   "native.session-unsupported": "This desktop session can't be used. Sign in with a Wayland session and try again.",
   "native.driver-missing": "The display driver (EVDI) is not available on this computer. Open Settings to set it up.",

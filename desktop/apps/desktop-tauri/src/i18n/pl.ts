@@ -78,6 +78,13 @@ export const pl: Catalogue = {
   "card.cancel": "Anuluj",
   "card.stopNamed": "Zatrzymaj {name}",
 
+  "files.send": "Wyślij plik",
+  "files.orDrop": "Albo upuść pliki na tę kartę",
+  "files.drop": "Upuść, aby wysłać na {name}",
+  "files.sending": "Wysyłanie: {name}",
+  "files.arrived": "Na urządzeniu, w folderze Pobrane: {names}",
+  "files.dismiss": "Wyczyść",
+
   "state.installing": "Instaluję aplikację",
   "state.installingDetail": "Nie blokuj urządzenia. Może zapytać, czy zezwalasz na instalację.",
   "state.starting": "Uruchamiam",
@@ -304,6 +311,11 @@ export const pl: Catalogue = {
   "wifi.close": "Zamknij",
   "wifi.connect": "Połącz",
 
+  "native.files-folder": "Folderów nie da się wysłać. Wyślij pliki z folderu {detail}.",
+  "native.files-read": "Nie udało się odczytać {detail}. Sprawdź, czy możesz ten plik otworzyć.",
+  "native.files-space": "Na urządzeniu brakuje miejsca. Zwolnij je i wyślij plik ponownie.",
+  "native.files-refused": "Urządzenie nie przyjęło pliku. Odblokuj je i spróbuj ponownie.",
+  "native.files-failed": "Plik nie dotarł. Sprawdź połączenie i spróbuj ponownie. ({detail})",
   "native.busy": "Na tym urządzeniu trwa już inna czynność.",
   "native.session-unsupported": "Z tej sesji pulpitu nie da się korzystać. Zaloguj się w sesji Wayland i spróbuj jeszcze raz.",
   "native.driver-missing": "Sterownik ekranu (EVDI) nie jest dostępny na tym komputerze. Przygotuj go w Ustawieniach.",

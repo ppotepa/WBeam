@@ -55,7 +55,9 @@ test("keyboard focus is visible and animation can be reduced", () => {
 test("only the state title announces itself, not the figures that change every second", () => {
   const card = read("../src/components/DeviceCard.tsx");
   assert.match(card, /<strong role="status">\{props\.view\.title\}<\/strong>/);
-  assert.equal((card.match(/role="status"/g) || []).length, 1);
+  // The other one is what arrived of the files; a running transfer changes often and says nothing.
+  assert.equal((card.match(/role="status"/g) || []).length, 2);
+  assert.match(card, /<p class="notice ok" role="status">\{t\("files\.arrived"/);
 });
 
 test("the wireless Connect button sits outside the body and submits its form", () => {

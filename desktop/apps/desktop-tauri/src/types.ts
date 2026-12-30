@@ -124,3 +124,14 @@ export type WirelessService = { name: string; kind: "connect" | "pairing" | "leg
 
 // A pairing code to show: the device's answer carries the same name.
 export type PairingQr = { name: string; password: string; size: number; path: string };
+
+// Files on their way to one device, as the native side reports them.
+export type Transfer = {
+  running: boolean;
+  name: string;
+  percent: number | null;
+  done: number;
+  total: number;
+  arrived: string[];
+  error: string;
+};

@@ -3,9 +3,10 @@ import AlertTriangle from "lucide-solid/icons/alert-triangle";
 import Check from "lucide-solid/icons/check";
 import Download from "lucide-solid/icons/download";
 import Loader2 from "lucide-solid/icons/loader-2";
+import Paperclip from "lucide-solid/icons/paperclip";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
 import Square from "lucide-solid/icons/square";
-import type { DeviceBasic, SessionUse } from "../types";
+import type { DeviceBasic, SessionUse, Transfer } from "../types";
 import { isWirelessSerial, type DeviceView } from "../managers/deviceView";
 import { landscapeSize } from "../managers/sessionOptions";
 import { t } from "../i18n";
@@ -36,6 +37,12 @@ export function DeviceCard(props: {
   readonly onStart: (use: SessionUse) => void;
   readonly onStop: () => void;
   readonly onOptions: () => void;
+  readonly transfer?: Transfer;
+  // Files are dragged over this card.
+  readonly dropping: boolean;
+  readonly onSendFile: () => void;
+  readonly onCancelSend: () => void;
+  readonly onDismissSend: () => void;
 }) {
   const titleId = createUniqueId();
   const stage = () => props.view.stage;
@@ -48,7 +55,10 @@ export function DeviceCard(props: {
   const canStop = () => stage() === "live" || stage() === "no-picture" || stage() === "starting";
 
   return (
-    <li class="device" aria-labelledby={titleId}>
+    <li class="device" classList={{ dropping: props.dropping }} data-serial={props.device.serial} aria-labelledby={titleId}>
+      <Show when={props.dropping}>
+        <p class="drop-here">{t("files.drop", { name: props.device.model })}</p>
+      </Show>
       <div class="device-head">
         <span class="device-icon"><DeviceTypeIcon type={props.device.deviceClass} /></span>
         <div class="device-name">
@@ -117,6 +127,46 @@ export function DeviceCard(props: {
           <Square size={15} />
           {t(stage() === "starting" ? "card.cancel" : "card.stop")}
         </button>
+      </Show>
+
+      <Show when={props.transfer?.running ? props.transfer : undefined}>
+        {(transfer) => (
+          <div class="transfer">
+            <p>
+              {t("files.sending", { name: transfer().name })}
+              <Show when={transfer().total > 1}>{` (${transfer().done + 1}/${transfer().total})`}</Show>
+            </p>
+            {/* Without a value the bar only shows that something moves. */}
+            <Show
+              when={transfer().percent !== null}
+              fallback={<progress aria-label={t("files.sending", { name: transfer().name })} />}
+            >
+              <progress max="100" value={transfer().percent ?? 0} aria-label={t("files.sending", { name: transfer().name })} />
+            </Show>
+            <button class="btn" type="button" onClick={() => props.onCancelSend()}>{t("card.cancel")}</button>
+          </div>
+        )}
+      </Show>
+      <Show when={!props.transfer?.running && props.transfer}>
+        {(transfer) => (
+          <>
+            <Show when={transfer().arrived.length > 0}>
+              <p class="notice ok" role="status">{t("files.arrived", { names: transfer().arrived.join(", ") })}</p>
+            </Show>
+            <Show when={transfer().error}><p class="notice bad" role="alert">{transfer().error}</p></Show>
+          </>
+        )}
+      </Show>
+      <Show when={!props.transfer?.running}>
+        <div class="row">
+          <button class="btn quiet" type="button" onClick={() => props.onSendFile()} title={t("files.orDrop")}>
+            <Paperclip size={16} />
+            {t("files.send")}
+          </button>
+          <Show when={props.transfer}>
+            <button class="btn quiet" type="button" onClick={() => props.onDismissSend()}>{t("files.dismiss")}</button>
+          </Show>
+        </div>
       </Show>
     </li>
   );

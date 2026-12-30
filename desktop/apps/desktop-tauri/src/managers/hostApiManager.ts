@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { say, t, type Key } from "../i18n";
 import type {
   ConnectSessionConfig,
@@ -8,8 +9,9 @@ import type {
   ServiceStatus,
   StreamStats,
   VirtualDepsInstallStatus,
-  VirtualDoctor, PairingQr, WirelessService,
+  VirtualDoctor, PairingQr, Transfer, WirelessService,
 } from "../types";
+import type { FileDrag } from "./fileTransfer";
 
 type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
 
@@ -311,6 +313,33 @@ export class HostApiManager {
   async preparePorts(device: DeviceBasic): Promise<void> {
     await invoke("device_prepare_ports", { serial: device.serial, streamPort: device.streamPort })
       .catch((err: unknown) => console.warn(err));
+  }
+
+  async sendFiles(serial: string, paths: string[]): Promise<void> {
+    try {
+      await withTimeout(invoke("send_files", { serial, paths }), 5000, "send_files");
+    } catch (err) {
+      throw new Error(say(formatUnknownError(err)));
+    }
+  }
+
+  async filesStatus(serial: string): Promise<Transfer> {
+    const transfer = await withTimeout(invoke<Transfer>("files_status", { serial }), 2500, "files_status");
+    return { ...transfer, error: transfer.error ? say(transfer.error) : "" };
+  }
+
+  async cancelFiles(serial: string): Promise<void> {
+    await withTimeout(invoke("cancel_files", { serial }), 2500, "cancel_files");
+  }
+
+  // Stays until the user has chosen, so it has no time limit.
+  async pickFiles(): Promise<string[]> {
+    return invoke<string[]>("pick_files");
+  }
+
+  // Files dragged over the window. GTK gives the place in the page's own pixels.
+  async onFileDrop(handle: (drag: FileDrag) => void): Promise<() => void> {
+    return getCurrentWebview().onDragDropEvent(({ payload }) => handle(payload));
   }
 
   async connectWireless(address: string): Promise<string> {

@@ -7,6 +7,7 @@ mod branding;
 #[path = "../../../../../host/rust/crates/wbeamd-core/src/domain/device_name.rs"]
 mod device_name;
 mod device_setup;
+mod files;
 mod process_timeout;
 mod release;
 mod report;
@@ -1381,6 +1382,7 @@ fn main() {
                 background::show(app);
             }
         }))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if service::unit_file_path().exists() {
                 service::ensure_streamer_entry();
@@ -1421,6 +1423,10 @@ fn main() {
             background::start_at_login,
             background::set_start_at_login,
             background::notify_if_hidden,
+            files::send_files,
+            files::files_status,
+            files::cancel_files,
+            files::pick_files,
             report::write_problem_report,
             release::newer_release,
             adb_pair_device,
