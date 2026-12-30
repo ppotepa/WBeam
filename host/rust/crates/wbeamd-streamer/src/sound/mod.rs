@@ -246,7 +246,9 @@ fn keep_default(
     stop: &mpsc::Receiver<()>,
 ) {
     let report = |err: std::io::Error| eprintln!("[wbeam] the sound stays where it is: {err}");
-    let (mut taken, mut users_choice) = (false, false);
+    // PipeWire brings a default back when it is restarted: ours, then.
+    let mut taken = memory.exists() && default::is_default(settings, node);
+    let mut users_choice = false;
     let mut seen = Instant::now();
     loop {
         let stopping = !matches!(
@@ -584,6 +586,31 @@ mod tests {
                 Some("{ \"name\": \"speakers\" }".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn a_default_that_came_back_without_the_app_is_given_back() {
+        use std::cell::RefCell;
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("wbeam-returned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let memory = dir.join("default-sink");
+        std::fs::write(&memory, "{ \"name\": \"speakers\" }").unwrap();
+        // As WirePlumber restores it, without spaces.
+        let settings = Fake(RefCell::new(Some("{\"name\":\"wbeam-sink-1\"}".into())));
+        let stopped = mpsc::channel().1;
+        keep_default(&settings, &memory, "wbeam-sink-1", &|| false, &stopped);
+        assert_eq!(settings.0.into_inner().as_deref(), Some("{ \"name\": \"speakers\" }"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

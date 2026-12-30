@@ -99,6 +99,10 @@ pub(super) fn memory() -> Option<PathBuf> {
     Some(state.join("wbeam/default-sink"))
 }
 
+pub(super) fn is_default(settings: &dyn Settings, mine: &str) -> bool {
+    settings.get().is_ok_and(|now| now.as_deref().and_then(name_in) == Some(mine))
+}
+
 /// Make `mine` the default.
 pub(super) fn take(settings: &dyn Settings, memory: &Path, mine: &str) -> io::Result<()> {
     let now = settings.get()?;
