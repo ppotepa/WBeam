@@ -34,6 +34,8 @@ pub(super) struct View {
     /// As the user sees the display. For the mouse, which belongs to the desktop.
     upright: Area,
     placement: Placement,
+    /// The size of a picture of the whole display, which can change.
+    picture: Option<(u32, u32)>,
 }
 
 impl View {
@@ -54,7 +56,11 @@ impl View {
                 (area.turned(turn), area)
             }
         };
-        Self { touch, upright, placement }
+        let picture = matches!(picture, Picture::Whole).then(|| match placement.pixels {
+            (width, height) if turn % 2 == 1 => (height, width),
+            pixels => pixels,
+        });
+        Self { touch, upright, placement, picture }
     }
 
     /// On a scale of 0 to 65535 across the whole desktop.
@@ -319,6 +325,9 @@ impl<S: EventSink> Controls<S> {
         }
         self.view = Some(view);
         self.screen.area = view.touch;
+        if let Some(size) = view.picture {
+            self.gestures.resize(size);
+        }
         let known = std::mem::take(&mut self.fingers);
         let on_display = |contact: &Contact| match known.iter().find(|finger| finger.0 == contact.id) {
             Some(finger) => finger.1,

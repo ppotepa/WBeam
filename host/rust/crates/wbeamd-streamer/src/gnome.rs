@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -392,6 +393,11 @@ impl Layout {
             .map(|spec| Monitor::exactly(spec))
     }
 
+    fn at_connector(&self, connector: &str) -> Option<Monitor> {
+        let mut specs = self.screens.iter().flat_map(|screen| &screen.monitors);
+        specs.find(|spec| spec.0 == connector).map(Monitor::exactly)
+    }
+
     /// The main screen, or another real one if that is a display of a device.
     fn main_monitor(&self) -> Option<Monitor> {
         let real = |screen: &&Screen| {
@@ -468,8 +474,15 @@ pub(crate) async fn connectors() -> Result<Vec<String>> {
     Ok(current_layout().await?.plugged_in.into_iter().map(|spec| spec.0).collect())
 }
 
-pub(crate) async fn main_monitor() -> Result<Monitor> {
-    current_layout().await?.main_monitor().context("GNOME shows no screen that could be mirrored")
+/// The screen at this connector, or else the main one.
+pub(crate) async fn mirrored_monitor(connector: Option<&str>) -> Result<Monitor> {
+    let layout = current_layout().await?;
+    match connector {
+        Some(connector) => layout.at_connector(connector).with_context(|| {
+            format!("There is no screen {connector}. Choose one that GNOME's settings show.")
+        }),
+        None => layout.main_monitor().context("GNOME shows no screen that could be mirrored"),
+    }
 }
 
 /// The display that `follow` looks for.
@@ -491,6 +504,8 @@ pub(crate) struct Follow {
     /// Where to keep the place of a display that GNOME can't remember.
     pub memory: Option<PathBuf>,
     pub found: Option<Found>,
+    /// Ends the watch, when its session gives way to a new one.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Keeps the placement of the display up to date until the program ends.
@@ -508,6 +523,9 @@ pub(crate) fn follow(mut job: Follow) -> SharedPlacement {
             let result = runtime.block_on(watch(&mut job, &mut attempts, &shared));
             // Touches wait until GNOME answers again.
             set(&shared, None);
+            if job.stop.load(Ordering::Acquire) {
+                break;
+            }
             let error = result.err().map(|err| format!("{err:#}")).unwrap_or_default();
             if error != last_error {
                 eprintln!("[wbeam-display] {error}");
@@ -588,7 +606,7 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                         restored = Some(screen.pixels);
                         if restore(&proxy, &layout, monitor, memory).await {
                             // The next change shows the result.
-                            if changes.next().await.is_none() {
+                            if !changed(&mut changes, &job.stop).await {
                                 return Ok(());
                             }
                             continue;
@@ -614,8 +632,20 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                 }
             }
         }
-        if changes.next().await.is_none() {
+        if !changed(&mut changes, &job.stop).await {
             return Ok(());
+        }
+    }
+}
+
+/// Waits for the next change of the displays. False: nothing more to watch.
+async fn changed<S: StreamExt + Unpin>(changes: &mut S, stop: &AtomicBool) -> bool {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Ok(change) = tokio::time::timeout(Duration::from_secs(1), changes.next()).await {
+            return change.is_some();
         }
     }
 }

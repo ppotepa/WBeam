@@ -7,14 +7,15 @@ mod packetize;
 mod pipeline;
 mod transport;
 
-use std::cell::RefCell;
-use std::net::SocketAddr;
+use std::cell::{Cell, RefCell};
+use std::net::{SocketAddr, TcpListener};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    mpsc, Arc,
 };
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -22,13 +23,20 @@ use gst::glib;
 use gst::prelude::*;
 use gstreamer as gst;
 
-use capture::{prepare_capture, GnomeView, PipeWireStream, PreparedCapture, Remote, Source};
+use capture::{
+    prepare_capture, GnomeView, PipeWireStream, PreparedCapture, Remote, Source, NEW_DISPLAY_SIZE,
+};
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
-use encode::pick_encoder;
+use encode::{pick_encoder, Encoder};
 use gnome::SharedPlacement;
 use input::{Picture, TouchInput, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame};
 use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
+
+/// A new display of GNOME shows its first frame at once, or never.
+const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
+/// A turn of the device reports several sizes; only the last counts.
+const VIEW_SETTLES: Duration = Duration::from_millis(400);
 
 /// One line that names the failing element, for the daemon's `last_error`.
 fn describe_pipeline_error(error: &gst::message::Error) -> String {
@@ -54,6 +62,14 @@ struct Cast {
     ended: Arc<AtomicBool>,
     placement: SharedPlacement,
     mirror: bool,
+    /// Ends the watch of the placement.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }
 
 /// Follows the display of GNOME's session. A new one stays where the user put
@@ -85,8 +101,12 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
     } else {
         None
     };
-    let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
-    Some(Cast { remote: cast.remote.clone(), ended: Arc::clone(&cast.ended), placement, mirror })
+    let stop = Arc::new(AtomicBool::new(false));
+    let watched = Arc::clone(&stop);
+    let job = gnome::Follow { target, main_screen, memory, found, stop: watched };
+    let placement = gnome::follow(job);
+    let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
+    Some(Cast { remote, ended, placement, mirror, stop })
 }
 
 /// Called when the user moves the top bar back.
@@ -143,6 +163,7 @@ async fn start_touch(
         main_screen: main_screen.then(|| forget_main_screen(address.port(), session)),
         memory: None,
         found: None,
+        stop: Arc::default(),
     });
     if !touch {
         return None;
@@ -185,7 +206,6 @@ async fn run() -> Result<()> {
     // Fail before capture consent/setup if the socket is unavailable.
     let listener = transport::listen(args.port)
         .with_context(|| format!("bind video listener at 127.0.0.1:{}", args.port))?;
-    let listen_address = listener.local_addr()?;
     gst::init()?;
 
     let cfg = resolve_profile(&args)?;
@@ -204,19 +224,44 @@ async fn run() -> Result<()> {
     );
     // Before capture, which may ask the user to pick a screen.
     let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
-    let mut capture = prepare_capture(&cfg).await?;
-    capture.announce_startup();
-    let cast = follow_cast(listen_address.port(), &cfg, &mut capture);
+    let mut tries = 1;
+    while let Outcome::NoPicture = stream(&args, &cfg, &encoder, listener.try_clone()?).await? {
+        anyhow::ensure!(
+            tries < 2,
+            "GNOME delivers no picture. Check that PipeWire and WirePlumber run, then start again."
+        );
+        tries += 1;
+        eprintln!("[wbeam] GNOME delivers no picture yet; asking for it once more");
+    }
+    println!("[wbeam] streamer exit");
+    Ok(())
+}
 
-    let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
-    control.listen_stdin();
+/// How one stream ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Ended,
+    /// GNOME's session was made, but no frame ever came.
+    NoPicture,
+}
+
+/// From the capture to the end of the pipeline.
+async fn stream(
+    args: &Args, cfg: &ResolvedConfig, encoder: &Encoder, listener: TcpListener,
+) -> Result<Outcome> {
+    let listen_address = listener.local_addr()?;
+    let mut capture = prepare_capture(cfg, args.monitor.as_deref()).await?;
+    capture.announce_startup();
+    let cast = follow_cast(listen_address.port(), cfg, &mut capture);
+
+    let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, cfg, encoder, args.framed)?;
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
     let viewed = Viewed::default();
-    let touch = start_touch(listen_address, &cfg, &capture, cast.as_ref(), &viewed).await;
+    let touch = start_touch(listen_address, cfg, &capture, cast.as_ref(), &viewed).await;
     // Without the right to control there is still a reader for the app's size.
     let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
     let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
@@ -225,7 +270,12 @@ async fn run() -> Result<()> {
     // The daemon and the client treat this as "video flows", so it waits for
     // the first frame that went through capture and encoder.
     let announcement = capture.streaming_announcement(listen_address);
-    on_first_encoded_frame(&appsink, move || println!("{announcement}"));
+    let flows = Arc::new(AtomicBool::new(false));
+    let first_frame = Arc::clone(&flows);
+    on_first_encoded_frame(&appsink, move || {
+        first_frame.store(true, Ordering::Release);
+        println!("{announcement}");
+    });
 
     let sender_handle = spawn_sender(
         appsink,
@@ -272,7 +322,46 @@ async fn run() -> Result<()> {
         let _ = pipeline.set_state(gst::State::Null);
         anyhow::bail!(reason.unwrap_or_else(|| err.to_string()));
     }
+
+    // GNOME's own session needs watching: whether a picture comes at all, the
+    // size of the app, and whether the user ended the sharing.
+    let outcome = Rc::new(Cell::new(Outcome::Ended));
+    let timer = match &cast {
+        None => {
+            control.listen_stdin();
+            None
+        }
+        Some(cast) => {
+            let mut resize = Resize::new(cfg, &pipeline, control.sizes(), viewed, cast.mirror);
+            let ended = Arc::clone(&cast.ended);
+            let (outcome, main_loop) = (Rc::clone(&outcome), main_loop.clone());
+            let (control, failure) = (Arc::clone(&control), Rc::clone(&failure));
+            let (started, mut listening) = (Instant::now(), false);
+            Some(glib::timeout_add_local(Duration::from_millis(100), move || {
+                if flows.load(Ordering::Acquire) {
+                    // Only now, so that a second try does not read the daemon's
+                    // lines twice.
+                    if !std::mem::replace(&mut listening, true) {
+                        control.listen_stdin();
+                    }
+                    resize.follow_view();
+                } else if started.elapsed() >= FIRST_FRAME_WITHIN {
+                    outcome.set(Outcome::NoPicture);
+                    main_loop.quit();
+                }
+                if ended.load(Ordering::Acquire) {
+                    *failure.borrow_mut() =
+                        Some("GNOME stopped sharing the screen. Start again to continue.".into());
+                    main_loop.quit();
+                }
+                glib::ControlFlow::Continue
+            }))
+        }
+    };
     main_loop.run();
+    if let Some(timer) = timer {
+        timer.remove();
+    }
 
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();
@@ -281,13 +370,93 @@ async fn run() -> Result<()> {
     if let Some(reason) = failure.take() {
         anyhow::bail!(reason);
     }
-    println!("[wbeam] streamer exit");
-    Ok(())
+    Ok(outcome.get())
+}
+
+/// Changes the size of GNOME's new display, and of the picture, to what the
+/// app can show, after a turn or a change of its window.
+struct Resize {
+    /// The largest that the start asked for.
+    allowed: (u32, u32),
+    now: (u32, u32),
+    /// Of the app's view, such as when the user chose a smaller picture.
+    share: Option<f64>,
+    source: Option<gst::Element>,
+    encoder: mpsc::Sender<(u32, u32)>,
+    viewed: Viewed,
+}
+
+impl Resize {
+    fn new(
+        cfg: &ResolvedConfig, pipeline: &gst::Pipeline, encoder: mpsc::Sender<(u32, u32)>,
+        viewed: Viewed, mirror: bool,
+    ) -> Self {
+        let size = (cfg.width, cfg.height);
+        // A mirrored screen keeps its size.
+        let source = pipeline.by_name(NEW_DISPLAY_SIZE).filter(|_| !mirror);
+        Self { allowed: size, now: size, share: None, source, encoder, viewed }
+    }
+
+    fn follow_view(&mut self) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        let settled = self
+            .viewed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take_if(|(_, at)| at.elapsed() >= VIEW_SETTLES);
+        let Some((view, _)) = settled else {
+            return;
+        };
+        let long = |(width, height): (u32, u32)| f64::from(width.max(height).max(1));
+        let share = *self.share.get_or_insert_with(|| (long(self.allowed) / long(view)).min(1.0));
+        let Some(size) = picture_size(self.allowed, share, view, self.now) else {
+            return;
+        };
+        let mut caps = source.property::<gst::Caps>("caps");
+        if let Some(wanted) = caps.make_mut().structure_mut(0) {
+            wanted.set("width", size.0 as i32);
+            wanted.set("height", size.1 as i32);
+        }
+        source.set_property("caps", caps);
+        let _ = self.encoder.send(size);
+        self.now = size;
+    }
+}
+
+/// None while the picture `now` fits the view well enough.
+fn picture_size(
+    allowed: (u32, u32), share: f64, view: (u32, u32), now: (u32, u32),
+) -> Option<(u32, u32)> {
+    let wanted = (f64::from(view.0) * share, f64::from(view.1) * share);
+    let longest = f64::from(allowed.0.max(allowed.1));
+    let down = (longest / wanted.0.max(wanted.1)).min(1.0);
+    // The encoders need even sides.
+    let even = |side: f64| (side * down).round() as u32 & !1;
+    let size = (even(wanted.0), even(wanted.1));
+    let close = |new: u32, old: u32| new.abs_diff(old) * 100 < old * 3;
+    let too_small = size.0.min(size.1) < 200;
+    (!too_small && !(close(size.0, now.0) && close(size.1, now.1))).then_some(size)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_turns_with_the_device_and_keeps_the_chosen_scale() {
+        let full = (2000, 1200);
+        let size = |view| picture_size(full, 1.0, view, full);
+        assert_eq!(size((1200, 2000)), Some((1200, 2000)), "turned");
+        assert_eq!(size((2000, 1104)), Some((2000, 1104)), "system bars came");
+        assert_eq!(size((2000, 1180)), None, "hardly differs");
+        assert_eq!(size((2560, 1601)), Some((2000, 1250)), "never larger than asked for");
+        assert_eq!(size((100, 1200)), None, "no room for a display");
+        // Three quarters were chosen.
+        let chosen = picture_size((1500, 900), 0.75, (1200, 2000), (1500, 900));
+        assert_eq!(chosen, Some((900, 1500)));
+    }
 
     #[test]
     fn the_exit_line_holds_the_whole_reason() {
