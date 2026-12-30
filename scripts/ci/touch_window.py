@@ -60,7 +60,19 @@ def tick(area):
     return True
 
 
+# Keys and buttons that are down before a press; nothing of them may stick.
+HELD = (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+        | Gdk.ModifierType.MOD4_MASK | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.BUTTON1_MASK
+        | Gdk.ModifierType.BUTTON2_MASK | Gdk.ModifierType.BUTTON3_MASK)
+
+
+def held(event):
+    if event.state & HELD:
+        print("held", int(event.state & HELD), flush=True)
+
+
 def pressed(name, event):
+    held(event)
     x, y = event.get_coords()[-2:]
     size = window.get_size()
     print(name, round(x / size[0], 3), round(y / size[1], 3), flush=True)
@@ -74,7 +86,7 @@ window.add(area)
 window.add_events(Gdk.EventMask.TOUCH_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
 window.connect("touch-event", lambda _w, e: pressed(e.type.value_nick, e))
 window.connect("button-press-event", lambda _w, e: pressed(f"button-{e.get_button()[1]}", e))
-window.connect("key-press-event", lambda _w, e: print("key", Gdk.keyval_name(e.keyval), flush=True))
+window.connect("key-press-event", lambda _w, e: (held(e), print("key", Gdk.keyval_name(e.keyval), flush=True)))
 screen = Gdk.Screen.get_default()
 window.fullscreen_on_monitor(screen, screen.get_n_monitors() - 1)
 window.show_all()
