@@ -1,7 +1,7 @@
 use gstreamer as gst;
 
 use super::props::set;
-use super::Kind;
+use super::{hardware, Kind};
 
 pub(super) const X265_MAX_BITRATE_KBPS: u32 = 100_000;
 
@@ -14,15 +14,7 @@ pub(super) fn configure(
     gop: u32,
 ) {
     if kind == Kind::Nvenc {
-        set(enc, "bitrate", bitrate_kbps);
-        set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
-        set(enc, "rc-mode", "vbr");
-        set(enc, "preset", nv_preset);
-        set(enc, "gop-size", gop);
-        set(enc, "bframes", 0u32);
-        set(enc, "zerolatency", true);
-        set(enc, "aud", true);
-        set(enc, "repeat-sequence-header", true);
+        hardware::configure_nvenc(enc, bitrate_kbps, gop, nv_preset);
         return;
     }
 

@@ -41,6 +41,18 @@ pub fn try_encoder(
     })
 }
 
+/// Whether the element encodes here at all, as it comes. A test of a graphics
+/// card's encoder skips itself where this is false.
+#[cfg(test)]
+pub fn runs_here(encoder: &Encoder) -> bool {
+    let picture = probe::Picture { width: 640, height: 400, fps: 60 };
+    let runs = probe::try_out(encoder, &picture, |_| {}).is_ok();
+    if !runs {
+        eprintln!("skipped: {} does not work here", encoder.factory);
+    }
+    runs
+}
+
 pub fn pick_encoder(
     requested: &str,
     width: u32,
@@ -145,7 +157,24 @@ pub fn configure_encoder(
 
 #[cfg(test)]
 mod tests {
-    use super::effective_gop;
+    use super::{effective_gop, pick_encoder, runs_here, Encoder, Kind};
+
+    /// On a computer with an NVIDIA card whose driver is newer than the presets
+    /// of `nvh264enc`, only the current element works.
+    #[test]
+    fn a_working_nvidia_encoder_is_taken() {
+        gstreamer::init().unwrap();
+        for (codec, hevc) in [("h264", false), ("h265", true)] {
+            let nvidia = ["nvcuda", "nv"].into_iter().any(|start| {
+                let factory = format!("{start}{codec}enc");
+                runs_here(&Encoder { kind: Kind::Nvenc, hevc, factory })
+            });
+            if nvidia {
+                let chosen = pick_encoder(codec, 1280, 800, 60, 10_000, "p2").unwrap();
+                assert_eq!(chosen.kind, Kind::Nvenc, "{}", chosen.factory);
+            }
+        }
+    }
 
     #[test]
     fn effective_gop_prefers_intra_only() {

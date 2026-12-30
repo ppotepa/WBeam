@@ -51,10 +51,7 @@ impl Rate {
         }
         let enc = &self.enc;
         match (self.encoder.kind, self.encoder.hevc) {
-            (Kind::Nvenc, _) => {
-                set(enc, "bitrate", kbps);
-                set(enc, "max-bitrate", kbps * 3 / 2);
-            }
+            (Kind::Nvenc, _) => hardware::nvenc_rate(enc, kbps),
             (Kind::Va, _) => {
                 set(enc, "bitrate", kbps);
                 set(enc, "cpb-size", hardware::burst_kbit(kbps));

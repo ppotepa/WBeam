@@ -145,7 +145,7 @@ pub(crate) fn read_service(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::{configure_encoder, Kind};
+    use crate::encode::{configure_encoder, runs_here, Kind};
     use gstreamer_app as gst_app;
 
     #[test]
@@ -188,15 +188,21 @@ mod tests {
             (Kind::X264, "x264enc"),
             (Kind::X265, "x265enc"),
             (Kind::OpenH264, "openh264enc"),
+            (Kind::Nvenc, "nvcudah264enc"),
+            (Kind::Nvenc, "nvcudah265enc"),
+            (Kind::Nvenc, "nvh264enc"),
+            (Kind::Nvenc, "nvh265enc"),
+            (Kind::Va, "vah264enc"),
+            (Kind::Va, "vah265enc"),
         ] {
-            if gst::ElementFactory::find(factory).is_none() {
-                eprintln!("skipped: {factory} is not installed");
+            let encoder = Encoder { kind, hevc: factory.contains("265"), factory: factory.into() };
+            if !runs_here(&encoder) {
                 continue;
             }
             let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
             let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
-            let encoder = Encoder { kind, hevc: kind == Kind::X265, factory: factory.into() };
             let rate = configure_encoder(&enc, &encoder, 1_000, 60, "p4", false, 0);
+            let format = encoder.raw_format();
             let scaled = Scaled {
                 caps: make("capsfilter"),
                 encoder,
@@ -213,7 +219,7 @@ mod tests {
             src.set_format(gst::Format::Time);
             src.set_caps(Some(
                 &gst::Caps::builder("video/x-raw")
-                    .field("format", "I420")
+                    .field("format", format)
                     .field("width", 320)
                     .field("height", 240)
                     .field("framerate", gst::Fraction::new(60, 1))
