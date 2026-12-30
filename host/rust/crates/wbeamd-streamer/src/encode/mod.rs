@@ -125,6 +125,9 @@ pub fn configure_encoder(
         println!("[wbeam] ALL-INTRA mode: gop=1, every frame is a full IDR");
     }
 
+    // Before the other probes: a frame that is left out must not reach them.
+    budget::attach(enc, Arc::clone(&limit));
+
     match (encoder.kind, encoder.hevc) {
         (Kind::Va, _) => hardware::configure_va(enc, bitrate_kbps, gop),
         (Kind::Vulkan, _) => hardware::configure_vulkan(enc, bitrate_kbps, gop),

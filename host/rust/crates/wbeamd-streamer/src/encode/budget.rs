@@ -1,8 +1,9 @@
-//! Keeps openh264 near the bitrate limit without its own frame skipping, which
-//! leaves out most frames. openh264 alone does not hold the limit when much of
-//! the picture changes in every frame, so while too much has gone out, every
-//! second frame is left out at most: motion stays even. The one left out last is
-//! kept: when nothing newer comes, it shows where the movement ended.
+//! Keeps what an encoder puts out within the data rate, for every encoder: not
+//! all hold their limit when much of the picture changes. What came out fills a
+//! bucket that drains at the rate. While too much is in it, captured frames are
+//! left out before they are encoded, so fewer pictures come but each in time.
+//! The one left out last is kept: when nothing newer comes, it is encoded once
+//! it fits, so a still screen shows where the movement ended.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -11,17 +12,31 @@ use std::time::{Duration, Instant};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
+use gstreamer_video as gst_video;
 
-/// What a sudden change may use up at once, as for x264.
-const BURST_MS: i64 = 1_500;
-/// The wait for a newer frame, after which the one left out is encoded.
+/// This share of a second's data may be on its way before frames are left out.
+const ALLOWED_PERCENT: i64 = 15;
+/// What goes beyond this long is not paid back.
+const MOST_OWED_MS: i64 = 1_500;
+/// The wait for a newer frame before the one left out is encoded.
 const LAST_FRAME_WAIT: Duration = Duration::from_millis(50);
 
+/// kbit/s are bytes per 8 ms.
+fn per_second(bitrate_kbps: u32) -> i64 {
+    i64::from(bitrate_kbps.max(1)) * 125
+}
+
+fn allowed(bitrate_kbps: u32) -> i64 {
+    per_second(bitrate_kbps) * ALLOWED_PERCENT / 100
+}
+
 struct Budget<F> {
-    /// Bytes that may still go out; below zero after too much did.
-    balance: i64,
-    last_ns: Option<i64>,
-    left_out: bool,
+    /// Bytes that came out and that the rate has not carried off yet.
+    owed: i64,
+    /// Up to when that is drained, by the time of the frames and by the clock.
+    drained: Option<(i64, Instant)>,
+    /// A full picture was asked for.
+    asked: bool,
     /// The frame left out, and since when.
     held: Option<(Instant, F)>,
 }
@@ -29,50 +44,55 @@ struct Budget<F> {
 impl<F> Budget<F> {
     fn new() -> Self {
         Self {
-            balance: 0,
-            last_ns: None,
-            left_out: false,
+            owed: 0,
+            drained: None,
+            asked: false,
             held: None,
         }
     }
 
     /// Whether the frame that arrives now is encoded.
-    fn takes(&mut self, now_ns: i64, bitrate_kbps: u32) -> bool {
-        // kbit/s are bytes per 8 ms.
-        let per_second = i64::from(bitrate_kbps) * 125;
-        let burst = per_second * BURST_MS / 1_000;
-        self.balance = match self.last_ns {
-            None => burst,
-            Some(last) => {
-                let refill = i128::from((now_ns - last).max(0)) * i128::from(per_second) / 1_000_000_000;
-                i64::try_from(refill).unwrap_or(burst).saturating_add(self.balance).min(burst)
-            }
-        };
-        self.last_ns = Some(now_ns);
-        self.left_out = self.balance < 0 && !self.left_out;
+    fn takes(&mut self, now_ns: i64, now: Instant, bitrate_kbps: u32) -> bool {
+        if let Some((last, _)) = self.drained {
+            let gone = i128::from((now_ns - last).max(0)) * i128::from(per_second(bitrate_kbps)) / 1_000_000_000;
+            self.owed = (self.owed - i64::try_from(gone).unwrap_or(i64::MAX)).max(0);
+        }
+        self.drained = Some((now_ns, now));
         // Whatever was held is older than this frame.
         self.held = None;
-        !self.left_out
+        // Who asked for a full picture cannot show anything without it.
+        std::mem::take(&mut self.asked) || self.owed <= allowed(bitrate_kbps)
     }
 
     fn hold(&mut self, now: Instant, frame: F) {
         self.held = Some((now, frame));
     }
 
-    /// The frame left out, once no newer one came for long enough.
-    fn overdue(&mut self, now: Instant) -> Option<F> {
+    /// How long the frame left out has to wait still, if there is one.
+    fn wait(&self, now: Instant, bitrate_kbps: u32) -> Option<Duration> {
         let (since, _) = self.held.as_ref()?;
-        if now.saturating_duration_since(*since) < LAST_FRAME_WAIT {
+        if self.asked {
+            return Some(Duration::ZERO);
+        }
+        let over = (self.owed - allowed(bitrate_kbps)).max(0);
+        let paid = self.drained.map_or(*since, |(_, at)| {
+            at + Duration::from_secs_f64(over as f64 / per_second(bitrate_kbps) as f64)
+        });
+        Some(paid.max(*since + LAST_FRAME_WAIT).saturating_duration_since(now))
+    }
+
+    /// The frame left out, once no newer one came and it fits.
+    fn release(&mut self, now: Instant, bitrate_kbps: u32) -> Option<F> {
+        if !self.wait(now, bitrate_kbps)?.is_zero() {
             return None;
         }
-        self.left_out = false;
+        self.asked = false;
         self.held.take().map(|(_, frame)| frame)
     }
 
     fn spend(&mut self, bytes: usize, bitrate_kbps: u32) {
-        // A debt that large is not paid back frame by frame.
-        let floor = -i64::from(bitrate_kbps) * 125 * BURST_MS / 1_000;
-        self.balance = (self.balance - bytes as i64).max(floor);
+        let most = per_second(bitrate_kbps) * MOST_OWED_MS / 1_000;
+        self.owed = self.owed.saturating_add(bytes as i64).min(most);
     }
 }
 
@@ -87,8 +107,8 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
     let budget = Arc::new(Mutex::new(Budget::<gst::Buffer>::new()));
     // Set while the held frame goes in, past the budget.
     let releasing = Arc::new(AtomicBool::new(false));
-    let (held, holds) = mpsc::channel::<Instant>();
-    release_held_frames(&input, holds, Arc::clone(&budget), Arc::clone(&releasing));
+    let (held, holds) = mpsc::channel::<()>();
+    release_held_frames(&input, holds, Arc::clone(&budget), Arc::clone(&bitrate_kbps), Arc::clone(&releasing));
     let (at_input, limit) = (Arc::clone(&budget), Arc::clone(&bitrate_kbps));
     let started = Instant::now();
     input.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
@@ -96,16 +116,26 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
             return gst::PadProbeReturn::Ok;
         }
         let now_ns = super::arrival_ns(started, info);
+        let now = Instant::now();
         let mut budget = lock(&at_input);
-        if budget.takes(now_ns, limit.load(Ordering::Relaxed)) {
+        if budget.takes(now_ns, now, limit.load(Ordering::Relaxed)) {
             return gst::PadProbeReturn::Ok;
         }
         if let Some(buffer) = info.buffer() {
-            let now = Instant::now();
             budget.hold(now, buffer.clone());
-            let _ = held.send(now);
+            let _ = held.send(());
         }
         gst::PadProbeReturn::Drop
+    });
+    // The request for a full picture comes from downstream.
+    let asked = Arc::clone(&budget);
+    output.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+        if let Some(gst::PadProbeData::Event(event)) = &info.data {
+            if gst_video::UpstreamForceKeyUnitEvent::parse(event).is_ok() {
+                lock(&asked).asked = true;
+            }
+        }
+        gst::PadProbeReturn::Ok
     });
     output.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         if let Some(buffer) = info.buffer() {
@@ -118,25 +148,36 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
 /// Ends with the encoder, whose probe holds the other end of `holds`.
 fn release_held_frames(
     input: &gst::Pad,
-    holds: mpsc::Receiver<Instant>,
+    holds: mpsc::Receiver<()>,
     budget: Arc<Mutex<Budget<gst::Buffer>>>,
+    bitrate_kbps: Arc<AtomicU32>,
     releasing: Arc<AtomicBool>,
 ) {
     let input = input.downgrade();
     thread::spawn(move || {
-        for since in holds {
-            thread::sleep((since + LAST_FRAME_WAIT).saturating_duration_since(Instant::now()));
-            let Some(input) = input.upgrade() else {
-                return;
-            };
-            // No newer frame can arrive while this lock is held.
-            let _stream = input.stream_lock();
-            let frame = lock(&budget).overdue(Instant::now());
-            if let Some(frame) = frame {
-                releasing.store(true, Ordering::Relaxed);
-                // Fails only when the pipeline stops.
-                let _ = input.chain(frame);
-                releasing.store(false, Ordering::Relaxed);
+        for () in holds {
+            loop {
+                let limit = bitrate_kbps.load(Ordering::Relaxed);
+                let Some(wait) = lock(&budget).wait(Instant::now(), limit) else {
+                    break;
+                };
+                if !wait.is_zero() {
+                    // Not for long at once: the rate may change meanwhile.
+                    thread::sleep(wait.min(LAST_FRAME_WAIT));
+                    continue;
+                }
+                let Some(input) = input.upgrade() else {
+                    return;
+                };
+                // No newer frame can arrive while this lock is held.
+                let _stream = input.stream_lock();
+                let frame = lock(&budget).release(Instant::now(), limit);
+                if let Some(frame) = frame {
+                    releasing.store(true, Ordering::Relaxed);
+                    // Fails only when the pipeline stops.
+                    let _ = input.chain(frame);
+                    releasing.store(false, Ordering::Relaxed);
+                }
             }
         }
     });
@@ -149,41 +190,63 @@ mod tests {
 
     const MS: i64 = 1_000_000;
 
-    #[test]
-    fn over_the_limit_every_second_frame_is_left_out_until_it_is_paid_back() {
-        let mut budget = Budget::<()>::new();
-        // 8000 kbit/s: 1 000 bytes a millisecond, 1 500 000 at once.
-        assert!(budget.takes(0, 8_000));
-        budget.spend(1_400_000, 8_000);
-        assert!(budget.takes(10 * MS, 8_000));
-        budget.spend(500_000, 8_000);
-        let taken: Vec<bool> = (2..8).map(|n| budget.takes(n * 10 * MS, 8_000)).collect();
-        assert_eq!(taken, [false, true, false, true, false, true]);
-        assert!(budget.takes(2_000 * MS, 8_000));
-        assert!(budget.takes(2_010 * MS, 8_000));
+    /// Which of the frames of a tenth of a second each, from `from`, are encoded.
+    fn taken(budget: &mut Budget<()>, from: i64, count: i64) -> Vec<bool> {
+        let start = Instant::now();
+        (from..from + count).map(|n| budget.takes(n * 100 * MS, start, 8_000)).collect()
     }
 
     #[test]
-    fn the_end_of_a_movement_is_not_left_out_for_long() {
+    fn frames_are_left_out_until_what_went_out_is_carried_off() {
+        let mut budget = Budget::<()>::new();
+        // 8000 kbit/s: 100 000 bytes in a tenth of a second, 150 000 may wait.
+        assert_eq!(taken(&mut budget, 0, 1), [true]);
+        budget.spend(250_000, 8_000);
+        assert_eq!(taken(&mut budget, 1, 1), [true]);
+        budget.spend(300_000, 8_000);
+        // 450 000 bytes are owed: three tenths of a second until it fits.
+        assert_eq!(taken(&mut budget, 2, 4), [false, false, true, true]);
+        // A huge picture is not paid back for longer than 1.5 s.
+        budget.spend(9_000_000, 8_000);
+        assert_eq!(taken(&mut budget, 20, 1), [true]);
+    }
+
+    #[test]
+    fn a_full_picture_that_was_asked_for_is_not_left_out() {
+        let mut budget = Budget::<()>::new();
+        assert_eq!(taken(&mut budget, 0, 1), [true]);
+        budget.spend(900_000, 8_000);
+        budget.asked = true;
+        assert_eq!(taken(&mut budget, 1, 1), [true]);
+        budget.spend(400_000, 8_000);
+        // It is paid back afterwards.
+        assert_eq!(taken(&mut budget, 2, 2), [false, false]);
+    }
+
+    #[test]
+    fn the_end_of_a_movement_is_encoded_once_it_fits() {
         let mut budget = Budget::<u32>::new();
-        assert!(budget.takes(0, 8_000));
-        budget.spend(3_000_000, 8_000);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
+        assert!(budget.takes(0, at(0), 8_000));
+        budget.spend(500_000, 8_000);
 
-        // The movement goes on: the newer frame is encoded, not the held one.
-        assert!(!budget.takes(10 * MS, 8_000));
-        budget.hold(at(10), 1);
-        assert_eq!(budget.overdue(at(25)), None);
-        assert!(budget.takes(26 * MS, 8_000));
-        assert_eq!(budget.overdue(at(500)), None);
+        // The movement goes on: the newer frame replaces the held one.
+        assert!(!budget.takes(100 * MS, at(100), 8_000));
+        budget.hold(at(100), 1);
+        assert_eq!(budget.release(at(120), 8_000), None);
+        assert!(!budget.takes(130 * MS, at(130), 8_000));
+        budget.hold(at(130), 2);
 
-        // It ends on a frame that was left out, however large the debt.
-        assert!(!budget.takes(42 * MS, 8_000));
-        budget.hold(at(600), 2);
-        assert_eq!(budget.overdue(at(649)), None);
-        assert_eq!(budget.overdue(at(650)), Some(2));
-        assert_eq!(budget.overdue(at(900)), None);
+        // It ends there: 500 000 - 130 000 - 150 000 bytes are still too many.
+        assert_eq!(budget.release(at(349), 8_000), None);
+        assert_eq!(budget.release(at(351), 8_000), Some(2));
+        assert_eq!(budget.release(at(900), 8_000), None);
+
+        // Nothing owed: it waits only for a newer frame.
+        budget.hold(at(2_000), 3);
+        assert_eq!(budget.release(at(2_049), 8_000), None);
+        assert_eq!(budget.release(at(2_050), 8_000), Some(3));
     }
 
     #[test]
@@ -228,7 +291,7 @@ mod tests {
                 src.push_buffer(frame).unwrap();
             }
             let times: Vec<_> =
-                std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_mseconds(500)))
+                std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_seconds(3)))
                     .map(|sample| sample.buffer().unwrap().pts().unwrap())
                     .collect();
             pipeline.set_state(gst::State::Null).unwrap();
