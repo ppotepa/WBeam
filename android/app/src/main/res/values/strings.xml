@@ -37,6 +37,7 @@
     <string name="live_rate">%1$d fps, %2$.1f Mbps</string>
     <string name="live_still">%1$s (only changes are sent)</string>
     <string name="live_disconnect">Disconnect</string>
+    <string name="live_keyboard">Keyboard</string>
     <string name="live_disconnecting">Disconnecting</string>
 
     <!-- Answers to something the user pressed -->

@@ -23,6 +23,7 @@ final class ClientMessages {
     static final int TYPE_CANCEL = 2;
     static final int TYPE_PEN = 3;
     static final int TYPE_KEY = 4;
+    static final int TYPE_TEXT = 5;
     static final int TYPE_MOUSE = 6;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
@@ -88,6 +89,18 @@ final class ClientMessages {
                 .putInt((int) timeMs).put((byte) flags)
                 .putShort((short) x).putShort((short) y).putShort((short) pressure)
                 .put((byte) tiltX).put((byte) tiltY)
+                .array();
+    }
+
+    static byte[] text(String text) {
+        return utf8(TYPE_TEXT, text);
+    }
+
+    private static byte[] utf8(int type, String text) {
+        byte[] data = text.getBytes(Charset.forName("UTF-8"));
+        return ByteBuffer.allocate(PAYLOAD_AT + data.length)
+                .put((byte) type).putShort((short) data.length)
+                .put(data)
                 .array();
     }
 

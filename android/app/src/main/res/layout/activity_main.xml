@@ -12,6 +12,15 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Has the focus while the on-screen keyboard is open; there is nothing to see. -->
+    <com.wbeam.input.TypingView
+        android:id="@+id/typing"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:importantForAccessibility="no" />
+
     <LinearLayout
         android:id="@+id/liveBar"
         android:layout_width="wrap_content"
@@ -35,6 +44,22 @@
             android:layout_marginEnd="20dp"
             android:textColor="#F8FAFC"
             android:textSize="18sp" />
+
+        <Button
+            android:id="@+id/liveBarKeyboard"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp"
+            android:minHeight="56dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:letterSpacing="0"
+            android:text="@string/live_keyboard"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:visibility="gone"
+            app:backgroundTint="#2563EB" />
 
         <Button
             android:id="@+id/liveBarDisconnect"

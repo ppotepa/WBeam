@@ -17,6 +17,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -33,6 +34,7 @@ import com.wbeam.input.ImmersiveModeController;
 import com.wbeam.input.Keys;
 import com.wbeam.input.MessageSender;
 import com.wbeam.input.PictureInput;
+import com.wbeam.input.TypingView;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -78,6 +80,9 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService pollExecutor = Executors.newSingleThreadExecutor();
 
     private SurfaceView previewSurface;
+    private TypingView typing;
+    /** Height of the on-screen keyboard, 0 while it is closed. */
+    private int keyboardHeight;
     private Surface surface;
     private StatusPoller statusPoller;
     private MainStreamCoordinator streamCoordinator;
@@ -270,8 +275,13 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler,
                 this::liveBarText,
                 this::disconnect,
+                this::toggleKeyboard,
                 () -> getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
         );
+        typing = findViewById(R.id.typing);
+        typing.setTarget(this::input);
+        previewSurface.addOnLayoutChangeListener(
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> liftPicture());
         TextView version = findViewById(R.id.startupBuildVersion);
         version.setText(getString(R.string.version_label, BuildConfig.WBEAM_BUILD_REV));
 
@@ -319,8 +329,27 @@ public class MainActivity extends AppCompatActivity {
             Insets safe = insets.getInsets(covering);
             root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             streamCoordinator.onSafeAreaChanged(cornerRadii(insets.toWindowInsets()));
+            keyboardHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            liftPicture();
             return insets;
         });
+    }
+
+    /** Moves the picture, without changing its size, out from under the on-screen keyboard. */
+    private void liftPicture() {
+        int windowHeight = findViewById(R.id.rootLayout).getHeight();
+        previewSurface.setTranslationY(
+                -TypingView.lift(previewSurface.getBottom(), windowHeight, keyboardHeight));
+    }
+
+    private void toggleKeyboard() {
+        InputMethodManager keyboards = getSystemService(InputMethodManager.class);
+        if (keyboardHeight > 0) {
+            keyboards.hideSoftInputFromWindow(typing.getWindowToken(), 0);
+        } else {
+            typing.requestFocus();
+            keyboards.showSoftInput(typing, 0);
+        }
     }
 
     private static int[] cornerRadii(WindowInsets insets) {
@@ -525,6 +554,9 @@ public class MainActivity extends AppCompatActivity {
                 getString(touch ? R.string.live_picture_touch : R.string.live_picture));
         if (!showing) {
             liveBar.hide();
+        }
+        if (!touch && keyboardHeight > 0) {
+            toggleKeyboard();
         }
     }
 

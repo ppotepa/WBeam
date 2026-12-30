@@ -42,6 +42,12 @@ public class ClientMessagesTest {
     }
 
     @Test
+    public void typedTextIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("05000a7a61c5bcc3b3c582c48787411702ffd4f9ccdb668f1621f321d3",
+                hex(ClientMessages.seal(KEY, SESSION, 6, ClientMessages.text("za\u017c\u00f3\u0142\u0107"))));
+    }
+
+    @Test
     public void theBytesAreThoseTheComputerExpects() throws Exception {
         // The same bytes are in the test of wire.rs.
         byte[] two = ClientMessages.start(0x70a0b0c0dL, 2);

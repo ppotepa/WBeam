@@ -36,6 +36,7 @@
     <string name="live_rate">%1$d kl./s, %2$.1f Mb/s</string>
     <string name="live_still">%1$s (wysyłane są tylko zmiany)</string>
     <string name="live_disconnect">Rozłącz</string>
+    <string name="live_keyboard">Klawiatura</string>
     <string name="live_disconnecting">Rozłączam</string>
 
     <string name="api_no_answer">Komputer nie odpowiedział. Sprawdź połączenie i spróbuj ponownie.</string>

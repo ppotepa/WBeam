@@ -17,6 +17,8 @@ public final class PictureInput {
     /** A pen that touches leaves the hovering state first; this long it may take to arrive. */
     static final long PEN_GONE_AFTER_MS = 100L;
     private static final int POSITION_MAX = 65_535;
+    /** Characters in one message; a longer text is cut into several. */
+    private static final int TEXT_PART = 4_000;
     private static final double MAX_TILT = Math.toRadians(89);
     private static final int WHEEL_STEP = 120;
     private static final int MOUSE_BUTTONS = MotionEvent.BUTTON_PRIMARY
@@ -99,6 +101,18 @@ public final class PictureInput {
     public void key(int code, boolean down) {
         if (down ? keysDown.add(code) : keysDown.remove(code)) {
             sender.post(ClientMessages.key(code, down));
+        }
+    }
+
+    /** Text from an on-screen keyboard. */
+    void text(String text) {
+        for (int from = 0; from < text.length(); ) {
+            int to = Math.min(text.length(), from + TEXT_PART);
+            if (to < text.length() && Character.isHighSurrogate(text.charAt(to - 1))) {
+                to--;
+            }
+            sender.post(ClientMessages.text(text.substring(from, to)));
+            from = to;
         }
     }
 
