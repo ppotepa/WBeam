@@ -81,7 +81,7 @@ function liveView(
   }
   // Frames are only counted for a connected device.
   if (stats.clientConnected !== false && stats.framesSent === 0 && !(stats.presentFps > 0)) {
-    return view("no-picture", "warn", "state.noFrames", t("state.checkDisplays"));
+    return view("no-picture", "warn", "state.noFrames", t(use === "mirror" ? "state.checkMirrored" : "state.checkDisplays"));
   }
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
   // Only a display that GNOME or KDE added itself takes the device's new shape when it turns.
@@ -138,7 +138,9 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
     case "STARTING":
     case "CONNECTING":
       if (input.slowStart && input.startingBackend !== "wayland_portal") {
-        return view("starting", "warn", "state.stillNoPicture", t("state.stillNoPictureDetail"));
+        // Mirroring makes no display of its own to look for.
+        const check = input.use === "mirror" ? "state.stillNoPictureMirrored" : "state.stillNoPictureDetail";
+        return view("starting", "warn", "state.stillNoPicture", t(check));
       }
       return view("starting", "busy", "state.starting",
         input.startingBackend === "wayland_portal" ? t("state.portalPrompt") : t("state.wakeDevice"));

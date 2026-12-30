@@ -54,6 +54,8 @@ test("a stream without frames is not called working", () => {
   const noFrames = view({ stats: stats({ ...silent, uptimeSec: 14 }) }, live);
   assert.equal(noFrames.stage, "no-picture");
   assert.match(noFrames.detail, /Display settings/);
+  // A mirrored screen is not a display that WayBeam made.
+  assert.doesNotMatch(view({ stats: stats({ ...silent, uptimeSec: 14 }), use: "mirror" }, live).detail, /WayBeam display/);
   // Not connected at all, as on a locked tablet, or connected and silent.
   const locked = { ...silent, uptimeSec: 14, clientConnected: false };
   for (const numbers of [locked, { clientReporting: false }]) {
@@ -71,6 +73,7 @@ test("a start without a picture says what to check", () => {
   const slow = view({ slowStart: true, startingBackend: "evdi" }, starting);
   assert.equal(slow.stage, "starting");
   assert.match(slow.detail, /Display settings.*smaller size/s);
+  assert.doesNotMatch(view({ slowStart: true, startingBackend: "gnome", use: "mirror" }, starting).detail, /WayBeam display/);
   // The desktop's question can stay open as long as the person needs.
   assert.match(view({ slowStart: true, startingBackend: "wayland_portal" }, starting).detail, /which screen to share/);
 });
