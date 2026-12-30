@@ -86,7 +86,8 @@ function liveView(
   if (!stats.clientReporting) return view("no-picture", "warn", "state.notShown", t("state.notShownDetail"));
   // Only a display that GNOME or KDE added itself takes the device's new shape when it turns.
   const turns = use === "extend" && (backend === "gnome" || backend === "kde") ? t("state.turns") : "";
-  const detail = [formatStreamStats(stats), turns].filter(Boolean).join(". ");
+  // A line of its own, or it breaks in the middle of the numbers' line.
+  const detail = [formatStreamStats(stats), turns].filter(Boolean).join("\n");
   return { stage: "live", tone: "ok", title: liveTitle(use), detail };
 }
 
