@@ -160,7 +160,7 @@ async fn through_portal(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
 fn kde_screen(show: Show, mirror: bool) -> Result<PreparedCapture> {
     let screen = backend::kwin::start(show)?;
     let (remote, ended, placement) = (screen.remote, screen.ended, screen.placement);
-    let kde = Kde { remote, ended, placement, mirror };
+    let kde = Kde { remote, ended, placement, mirror, screen: screen.name };
     Ok(PreparedCapture::Wayland(PipeWireStream { node_id: screen.node_id, source: Source::Kde(kde) }))
 }
 
