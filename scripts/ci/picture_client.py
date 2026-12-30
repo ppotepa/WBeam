@@ -78,6 +78,11 @@ class Connection:
         self.send(TOUCH, message)
 
 
+def api_token(key: str) -> str:
+    """What the API takes; the key itself stays on the picture's connection."""
+    return hmac.new(key.encode(), b"api", hashlib.sha256).hexdigest()[:32]
+
+
 class Seconds:
     """What the app counts and reports once a second."""
 
@@ -137,7 +142,7 @@ class Seconds:
                     "dropped_frames": dropped, "too_late_frames": 0,
                     "timestamp_ms": int(time.time() * 1000), "trace_id": (1 << 32) | sample}
             request = urllib.request.Request(self.arguments.report, json.dumps(body).encode(), {
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.arguments.key}"})
+                "Content-Type": "application/json", "Authorization": f"Bearer {api_token(self.arguments.key)}"})
             try:
                 opener.open(request, timeout=2).close()
             except OSError as problem:
