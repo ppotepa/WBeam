@@ -30,6 +30,7 @@ import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.SessionStore;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.input.ImmersiveModeController;
+import com.wbeam.input.Keys;
 import com.wbeam.input.MessageSender;
 import com.wbeam.input.PictureInput;
 import com.wbeam.startup.ConnectionScreen;
@@ -243,6 +244,14 @@ public class MainActivity extends AppCompatActivity {
             if (input != null) {
                 input.backButton(event.getAction() == KeyEvent.ACTION_DOWN);
             }
+            return true;
+        }
+        PictureInput input = input();
+        int code = input != null && Keys.fromKeyboard(event)
+                ? Keys.evdev(event.getScanCode(), event.getKeyCode())
+                : 0;
+        if (code != 0 && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            input.key(code, event.getAction() == KeyEvent.ACTION_DOWN);
             return true;
         }
         return super.dispatchKeyEvent(event);

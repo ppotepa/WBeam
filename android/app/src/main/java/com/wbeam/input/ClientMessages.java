@@ -22,6 +22,7 @@ final class ClientMessages {
     static final int TYPE_TOUCH = 1;
     static final int TYPE_CANCEL = 2;
     static final int TYPE_PEN = 3;
+    static final int TYPE_KEY = 4;
     static final int TYPE_MOUSE = 6;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
@@ -87,6 +88,14 @@ final class ClientMessages {
                 .putInt((int) timeMs).put((byte) flags)
                 .putShort((short) x).putShort((short) y).putShort((short) pressure)
                 .put((byte) tiltX).put((byte) tiltY)
+                .array();
+    }
+
+    /** A key of the Linux input layer. */
+    static byte[] key(int code, boolean down) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 3)
+                .put((byte) TYPE_KEY).putShort((short) 3)
+                .putShort((short) code).put((byte) (down ? 1 : 0))
                 .array();
     }
 

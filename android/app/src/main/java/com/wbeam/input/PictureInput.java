@@ -3,6 +3,9 @@ package com.wbeam.input;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
  * Turns what happens on the picture into messages, for one connection. Call on the UI thread.
  *
@@ -20,6 +23,7 @@ public final class PictureInput {
             | MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY;
 
     private final MessageSender sender;
+    private final Set<Integer> keysDown = new LinkedHashSet<>();
     private boolean fingersDown;
     /** This gesture of the fingers counts for nothing more, until a new one begins. */
     private boolean fingersWithdrawn;
@@ -88,8 +92,22 @@ public final class PictureInput {
         sendMouse(false);
     }
 
+    /**
+     * A key with its evdev code. The computer repeats a held key itself, so it is told only when
+     * the key goes down and when it comes up.
+     */
+    public void key(int code, boolean down) {
+        if (down ? keysDown.add(code) : keysDown.remove(code)) {
+            sender.post(ClientMessages.key(code, down));
+        }
+    }
+
     /** Lets go of everything, when the app loses the focus. */
     public void releaseAll() {
+        for (int code : keysDown) {
+            sender.post(ClientMessages.key(code, false));
+        }
+        keysDown.clear();
         if (fingersDown) {
             sender.offer(ClientMessages.CANCELLED);
             fingersDown = false;

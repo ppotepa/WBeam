@@ -95,6 +95,14 @@ public final class MessageSender {
         return true;
     }
 
+    /** A message that is sent as it is, after those before it. */
+    synchronized void post(byte[] message) {
+        if (!closed) {
+            waiting.addLast(message);
+            notifyAll();
+        }
+    }
+
     /** Sends a message about the pen after a while, unless the pen is heard of before. */
     synchronized void later(byte[] message, long delayMs) {
         later = message;

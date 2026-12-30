@@ -72,6 +72,8 @@ public class PictureInputTest {
                 int x = mouse.getShort() & 0xFFFF;
                 mouse.getShort();
                 return "mouse @" + x + " b" + mouse.get() + " w" + mouse.getShort() + "," + mouse.getShort();
+            case ClientMessages.TYPE_KEY:
+                return "key " + message[4] + (message[5] == 1 ? " down" : " up");
             case ClientMessages.TYPE_PEN:
                 return "pen " + message[7] + " @" + (((message[8] & 0xFF) << 8) | (message[9] & 0xFF));
             default:
@@ -206,6 +208,17 @@ public class PictureInputTest {
         apply(mouse(MotionEvent.ACTION_DOWN, 5, MotionEvent.BUTTON_PRIMARY));
         input.releaseAll();
         assertEquals("[mouse @5 b1 w0,0, mouse @5 b0 w0,0]", sent().toString());
+    }
+
+    @Test public void aHeldKeyIsSentOnceAndReleasedWithTheFocus() {
+        input.key(29, true);
+        input.key(46, true);
+        // The device repeats a held key; the computer does that by itself.
+        input.key(46, true);
+        input.key(46, false);
+        input.key(46, false);
+        input.releaseAll();
+        assertEquals("[key 29 down, key 46 down, key 46 up, key 29 up]", sent().toString());
     }
 
     @Test public void losingTheFocusLetsGoOfFingersAndPen() {
