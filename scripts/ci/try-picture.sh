@@ -39,12 +39,12 @@ displays() {
 
 WBEAM_ROOT="$root" "$root/host/scripts/run_wbeamd.sh" 5001 5000 > $log/service.log 2>&1 &
 until_true curl -fsS http://127.0.0.1:5001/v1/health > $log/health.json 2> /dev/null
-ask() { curl -fsS --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-header" "$@"; }
+ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-header" "$@"; }
 
 key=00112233445566778899aabbccddeeff
 (umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=0 audio=0 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
-ask -X POST 'http://127.0.0.1:5001/v1/start?capture_backend=gnome' -H 'Content-Type: application/json' \
-  -d '{"encoder":"h264","size":"1600x1000","fps":60}' > $log/start.json
+ask -X POST 'http://127.0.0.1:5001/v1/start?capture_backend=gnome&display_mode=virtual_monitor' -H 'Content-Type: application/json' \
+  -d '{"encoder":"h264","size":"1600x1000","fps":60}' > $log/start.json || { cat $log/start.json; false; }
 
 # Somebody without the key gets no picture and does not disturb the real app.
 if python3 "$here/picture_client.py" 5000 ffffffffffffffffffffffffffffffff 3 > $log/stranger.json; then false; fi
