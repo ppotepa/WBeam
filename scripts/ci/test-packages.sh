@@ -49,7 +49,9 @@ removal() { # script, argument on an update, argument on a removal
   kill -0 "$program"
   PATH="$tmp/bin:$PATH" sh "$1" "$3" > "$tmp/removal.log"
   if wait "$program"; then false; fi
-  grep -q '~/.config/wbeam' "$tmp/removal.log"
+  # Whole in dnf's report, which cuts at 80 columns.
+  grep -q '~/.cache' "$tmp/removal.log"
+  [[ "$(wc -L < "$tmp/removal.log")" -le 76 ]]
 }
 mkdir -p "$tmp/bin"
 

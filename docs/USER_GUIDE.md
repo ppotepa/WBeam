@@ -222,8 +222,10 @@ sudo dnf remove waybeam        # Fedora
 adb uninstall com.wbeam        # the app, with the device connected; or remove it on the device
 ```
 
-Removing the package ends the service and the panel of everybody who still has them running. Each user's own files stay
-in their home directory, and the removal names them.
+Removing the package ends the service and the panel of everybody who still has them running. What `waybeam uninstall`
+would have removed stays in each home directory: `~/.config/wbeam`, `~/.local/state/wbeam`,
+`~/.local/share/com.wbeam.desktop`, `~/.cache/com.wbeam.desktop` and `~/.config/systemd/user/wbeam-daemon.service`.
 
 From a source checkout, run `./waybeam uninstall` and delete the directory. The EVDI driver stays, see
-[its page](DRIVER.md#remove).
+[its page](DRIVER.md#remove). The permissions are the whole computer's: another account that uses WayBeam from source
+gets them back with `./install-waybeam`, and for touch with `./waybeam deps touch install`.
