@@ -314,6 +314,9 @@ export function createSessionManager(api: HostApiManager) {
     ++serviceStatusRequestId; // invalidate service status fetched before upgrade
     try {
       await api.serviceAction("service_update");
+      // The new service may not answer yet; the old one's version is no longer true.
+      setDaemonVersion("");
+      lastVersionKey = "";
       await refreshSnapshot();
     } catch (err) {
       setError(actionErrorMessage(err));

@@ -218,6 +218,20 @@ test("an update of the service is one action, so that nothing can stop between t
   assert.deepEqual(actions, ["service_update"]);
 });
 
+test("no second update is asked for while the new service does not answer yet", async () => {
+  let restarting = false;
+  const session = createSessionManager(api({
+    serviceAction: async () => { restarting = true; return service; },
+    getDevices: async () => {
+      if (restarting) throw new Error("connection refused");
+      return { hostApkVersion: "2", daemonApkVersion: "1", devices: [device], error: null };
+    },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  await session.upgradeService();
+  assert.equal(session.daemonVersion(), "");
+});
+
 test("service action cannot be overwritten by an older pending poll", async () => {
   let resolveOld;
   let notifyFirst;
