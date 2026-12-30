@@ -13,12 +13,16 @@ use rand::Rng;
 
 use super::latency::{lock, Latency, SharedLatency};
 use crate::input::wire::{Decoder, AUTH_LEN};
+use crate::packetize::build_aux_header;
 
 /// HELLO byte[5]: the client has to prove the key.
 pub(super) const HELLO_AUTH: u8 = 0x08;
 const PROOF_LIMIT: Duration = Duration::from_secs(5);
-/// Many clients that stay silent push out the oldest, not the newest.
-const MAX_WAITING: usize = 8;
+/// The kind of the AUX frame with which this computer proves the key.
+const AUX_COMPUTER: u8 = 0;
+const MAX_WAITING: usize = 64;
+/// The app answers within this; a client that waits longer may make room.
+const JUST_NOW: Duration = Duration::from_secs(1);
 
 /// A connection that may get the stream.
 pub(super) struct Client {
@@ -58,8 +62,9 @@ impl Client {
 pub(super) struct Door {
     proven: mpsc::Sender<Client>,
     ready: mpsc::Receiver<Client>,
-    /// The connections still proving; the second value is held while they do.
-    waiting: VecDeque<(TcpStream, Arc<()>)>,
+    /// The connections still proving, the oldest first; the second value is
+    /// held while they do.
+    waiting: VecDeque<(TcpStream, Arc<()>, Instant)>,
 }
 
 impl Door {
@@ -83,8 +88,14 @@ impl Door {
     ) {
         self.forget_done();
         if self.waiting.len() >= MAX_WAITING {
-            if let Some((oldest, _)) = self.waiting.pop_front() {
-                let _ = oldest.shutdown(Shutdown::Both);
+            // The oldest one, unless all came just now: then any of them, so
+            // that a flood of silent ones cannot aim at the real client.
+            let out = match self.waiting.front() {
+                Some((_, _, since)) if since.elapsed() >= JUST_NOW => 0,
+                _ => rand::thread_rng().gen_range(0..self.waiting.len()),
+            };
+            if let Some((silent, ..)) = self.waiting.remove(out) {
+                let _ = silent.shutdown(Shutdown::Both);
             }
         }
         let session_id: u64 = rand::thread_rng().gen();
@@ -92,7 +103,7 @@ impl Door {
         let Ok(watched) = conn.try_clone() else {
             return;
         };
-        self.waiting.push_back((watched, Arc::clone(&held)));
+        self.waiting.push_back((watched, Arc::clone(&held), Instant::now()));
         let mut client = Client::new(conn, address, session_id, size);
         let mut decoder = Decoder::new(key, session_id);
         let latency = Arc::clone(&client.latency);
@@ -123,7 +134,7 @@ impl Door {
     }
 
     fn forget_done(&mut self) {
-        self.waiting.retain(|(_, held)| Arc::strong_count(held) > 1);
+        self.waiting.retain(|(_, held, _)| Arc::strong_count(held) > 1);
     }
 }
 
@@ -147,11 +158,14 @@ fn prove(conn: &mut TcpStream, decoder: &mut Decoder, hello: &[u8]) -> Result<()
         }
     }
     conn.set_read_timeout(None).map_err(|err| err.to_string())?;
-    if decoder.authenticate(&message) {
-        Ok(())
-    } else {
-        Err("wrong key".into())
+    if !decoder.authenticate(&message) {
+        return Err("wrong key".into());
     }
+    // The first frame, and only for who proved the key: the app shows and
+    // sends nothing before it, so another program on this port gets nothing.
+    let proof = [&[AUX_COMPUTER][..], &decoder.computer_proof()].concat();
+    conn.write_all(&[&build_aux_header(proof.len())[..], &proof].concat())
+        .map_err(|err| err.to_string())
 }
 
 /// Reads the messages of a client that may not touch, for its SHOWN.

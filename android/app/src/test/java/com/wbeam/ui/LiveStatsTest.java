@@ -25,4 +25,12 @@ public class LiveStatsTest {
         stats.reset();
         assertEquals(0, stats.fps(1_000L));
     }
+
+    @Test public void aStillScreenShowsNoRate() {
+        LiveStats stats = new LiveStats();
+        stats.onPlayerSample(1.0, 9_000L, 0L);
+        assertFalse(stats.hasRate(100L));
+        stats.onPlayerSample(30.0, 500_000L, 1_000L);
+        assertTrue(stats.hasRate(1_100L));
+    }
 }

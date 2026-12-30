@@ -11,7 +11,7 @@
 /// or run:
 ///   scripts/set-capture-mode.sh evdi
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
@@ -350,31 +350,24 @@ unsafe extern "C" fn on_mode_changed(_mode: ffi::EvdiMode, user_data: *mut c_voi
 /// Lock file path used to coordinate EVDI device allocation across streamer
 /// processes.  Each streamer holds an exclusive (LOCK_EX | LOCK_NB) flock on
 /// its claimed device file so concurrent streamers skip already-taken indices.
-fn evdi_lock_path(idx: i32) -> String {
-    format!("/tmp/wbeam-evdi-{idx}.lock")
+/// In the user's own runtime directory: a fixed name in /tmp could be locked
+/// by any account.
+fn evdi_lock_path(idx: i32) -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        // SAFETY: getuid cannot fail.
+        .unwrap_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }).into())
+        .join(format!("wbeam-evdi-{idx}.lock"))
 }
 
 /// Try to acquire an exclusive, non-blocking flock.  Returns the open File on
 /// success (caller must keep it alive for the duration of capture).
 fn try_evdi_lock(idx: i32) -> Option<std::fs::File> {
-    try_lock(Path::new(&evdi_lock_path(idx)))
+    try_lock(&evdi_lock_path(idx))
 }
 
-/// The file belongs to whoever streamed first, and everybody has to be able to
-/// lock it. Reading is enough for that, and fs.protected_regular forbids
-/// O_CREAT on another user's file in /tmp.
 fn try_lock(path: &Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::PermissionsExt;
-    let open = || std::fs::File::open(path);
-    let file = open().or_else(|_| {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-            // Whatever the umask of its creator.
-            Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(0o644)).map(|()| file),
-            // Another streamer was quicker.
-            Err(_) => open(),
-        }
-    })
-    .ok()?;
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).ok()?;
     let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
     let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
@@ -1096,21 +1089,14 @@ mod tests {
     ];
 
     #[test]
-    fn another_users_lock_file_still_counts() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_locked_device_is_not_claimed_twice_and_only_this_user_can_lock_it() {
+        assert!(!evdi_lock_path(0).starts_with("/tmp"), "any account could hold it");
         let path = std::env::temp_dir().join(format!("wbeam-lock-test-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        // Like a file of another user: there, and not to be written.
-        std::fs::write(&path, "").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
         let held = try_lock(&path).expect("locked");
         assert!(try_lock(&path).is_none(), "taken");
         drop(held);
-        std::fs::remove_file(&path).unwrap();
-
-        // A new one can be read by everybody.
-        drop(try_lock(&path).expect("created"));
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        drop(try_lock(&path).expect("free again"));
         std::fs::remove_file(&path).unwrap();
     }
 

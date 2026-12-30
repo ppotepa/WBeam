@@ -22,6 +22,8 @@ Please report a vulnerability privately: on GitHub open the **Security** tab of 
 ## What does not
 
 - Programs that run under your own account can do what you can do, also with WayBeam.
+- While a picture runs with files switched on, other apps on the device can put files into your Downloads folder;
+  they never replace one there.
 - USB debugging gives a computer that you allowed full access to the device. Allow it only for your own computers and
   switch it off when you do not need it.
 - `waybeam deps touch install` lets every program of your account imitate a touch screen or a keyboard. On GNOME 43

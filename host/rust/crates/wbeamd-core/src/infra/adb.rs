@@ -129,7 +129,8 @@ pub struct DeviceScreen {
 
 pub async fn device_screen(target_serial: Option<&str>) -> Option<DeviceScreen> {
     if let Some(serial) = target_serial.filter(|serial| cable::is_cable(serial)) {
-        return cable::get(serial).map(|device| device.screen);
+        // Empty when its app said no size that a picture can have.
+        return cable::get(serial).map(|device| device.screen).filter(|screen| !screen.size.is_empty());
     }
     let serial = adb_target_serials(target_serial).await.into_iter().next()?;
     parse_screen(&shell_query(&serial, &["wm size; wm density"]).await?)

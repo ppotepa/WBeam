@@ -15,6 +15,8 @@ import java.util.Locale;
 /** Sends files, one after the other, into the download folder of the computer. */
 public final class FileSender {
     private static final String TAG = "WBeamFiles";
+    /** Any app can open the share sheet with as many files as it likes. */
+    public static final int MOST = 20;
 
     public interface Source {
         InputStream open() throws IOException;
@@ -43,6 +45,7 @@ public final class FileSender {
         NO_COMPUTER,
         NO_PICTURE,
         NOT_ALLOWED,
+        TOO_MANY,
         UNREADABLE,
         FAILED
     }
@@ -66,6 +69,9 @@ public final class FileSender {
 
     public static Result send(List<Item> items, Listener listener) {
         Result result = new Result();
+        if (items.size() > MOST) {
+            return result.failed(Problem.TOO_MANY, "");
+        }
         try {
             // Only a computer that shows a picture here is one the user is working with.
             String state = HostApiClient.getStatus().optString("state").toUpperCase(Locale.US);
@@ -92,8 +98,11 @@ public final class FileSender {
                 result.sent.add(HostApiClient.upload(item.name, item.length, open,
                         sent -> listener.onProgress(index, item.name, sent, item.length)));
             } catch (IOException | JSONException | RuntimeException e) {
-                boolean refused = String.valueOf(e.getMessage()).startsWith("HTTP 403");
-                return result.failed(refused ? Problem.NOT_ALLOWED : Problem.FAILED, item.name);
+                String answer = String.valueOf(e.getMessage());
+                // 409: the picture was stopped meanwhile.
+                Problem problem = answer.startsWith("HTTP 403") ? Problem.NOT_ALLOWED
+                        : answer.startsWith("HTTP 409") ? Problem.NO_PICTURE : Problem.FAILED;
+                return result.failed(problem, item.name);
             }
         }
         return result;

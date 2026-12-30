@@ -14,6 +14,7 @@ import com.wbeam.input.MessageSender;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Socket;
+import java.security.GeneralSecurityException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
@@ -35,6 +36,8 @@ public final class H264TcpPlayer {
     private static final String STATE_CONNECTING = "connecting";
     private static final String STATE_STREAMING  = "streaming";
     private static final String STATE_ERROR      = "error";
+    /** What answers on the port does not have the key, so it is not the computer. */
+    public  static final String STATE_UNKNOWN_COMPUTER = "unknown-computer";
     /** Final state: the info text is the codec name and no further status follows. */
     public  static final String STATE_UNSUPPORTED_CODEC = "unsupported-codec";
 
@@ -190,8 +193,8 @@ public final class H264TcpPlayer {
                 "WBTP hello session=0x%016x codec=%s flags=0x%02x geometry=%dx%d fps=%d",
                 hello.sessionId, video.hevc ? "HEVC" : "AVC", hello.flags,
                 video.width, video.height, video.fps));
+        startMessages(input, hello.flags, hello.sessionId);
         statusListener.onVideoSize(video.width, video.height);
-        startMessages(hello.flags, hello.sessionId);
         // Not over the network, where nothing protects the connection.
         boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0 && isLoopback(HOST);
         clipboardShared = clipboard;
@@ -344,30 +347,45 @@ public final class H264TcpPlayer {
         }
     }
 
-    /** Without a computer that asks for the key, nothing is sent. */
-    private void startMessages(int helloFlags, long sessionId) throws IOException {
-        if ((helloFlags & (HELLO_AUTH | HELLO_INPUT)) == 0) {
-            return;
-        }
+    /**
+     * With a key, nothing of the computer is shown, and nothing but AUTH sent to it, before it
+     * has proven that it has the key too. Without one, nothing is sent at all.
+     */
+    private void startMessages(InputStream input, int helloFlags, long sessionId) throws IOException {
         String key = HostApiClient.getSessionIdentity().getKey();
         Socket current = socket;
         // The computer picks a new number for each connection. A repeated one comes from
         // somebody in between who collects several signatures for the same place.
-        if (key.isEmpty() || current == null || !SIGNED_SESSIONS.add(sessionId)) {
+        if (key.isEmpty()) {
             if ((helloFlags & HELLO_AUTH) != 0) {
                 throw new IOException("the computer asks for a key that this app cannot give;"
                         + " press Start on the computer");
             }
             return;
         }
+        if (current == null || !SIGNED_SESSIONS.add(sessionId)) {
+            throw new IOException("the computer repeated a connection number");
+        }
         MessageSender next = new MessageSender(current.getOutputStream(), key, sessionId);
+        boolean proven = false;
+        try {
+            byte[] proof = next.computerProof();
+            next.start(); // only AUTH waits in it
+            WbtpProtocol.readComputerProof(input, proof);
+            proven = true;
+        } catch (GeneralSecurityException e) {
+            throw new IOException("cannot sign for the computer", e);
+        } finally {
+            if (!proven) {
+                next.close();
+            }
+        }
         synchronized (this) {
             sender = next;
             next.view(viewWidth, viewHeight);
         }
         // No input over the network, where nothing protects the connection.
         inputAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
-        next.start();
     }
 
     /** The pixels that the picture can fill now. */

@@ -17,7 +17,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gstreamer as gst;
 use gstreamer_app as gst_app;
-use rand::Rng;
 
 use crate::cli::ResolvedConfig;
 use crate::cli::StreamMode;
@@ -838,13 +837,11 @@ fn run_accept_loop(
         match accept_client(listener, runtime, configured_write_timeout_ms, stop, wait) {
             ConnectionOutcome::Connected(conn, address) => match key() {
                 Some(key) => admit(&mut door, conn, address, &key, runtime, link),
+                // Without one, any program that reaches this port could watch.
                 None => {
                     if !std::mem::replace(&mut warned, true) {
-                        println!("[wbeam-framed] WARN: the panel gave no key, so any program that reaches this port gets the picture");
+                        println!("[wbeam-framed] the panel gave no key, so nobody gets the picture: start the screen again from the panel");
                     }
-                    let session_id = rand::thread_rng().gen();
-                    let client = Client::new(conn, address, session_id, link.size());
-                    serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link, &mut || false);
                 }
             },
             ConnectionOutcome::Retry => {}
@@ -1006,7 +1003,7 @@ pub fn spawn_sender(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::wire::tests::Signer;
+    use crate::input::wire::{tests::Signer, Decoder};
     use std::sync::Once;
 
     static GST_INIT: Once = Once::new();
@@ -1165,7 +1162,31 @@ mod tests {
     #[test]
     fn a_client_gone_before_the_hello_is_announced_and_withdrawn() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        reset(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (host, address) = listener.accept().unwrap();
+        reset(client);
+        serve_client(
+            Client::new(host, address, 1, (0, 0)),
+            test_runtime(),
+            &|| true,
+            &mpsc::sync_channel::<EncodedFrame>(1).1,
+            &Arc::new(Mutex::new(None)),
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(AtomicU64::new(0)),
+            &QueueStats::new(),
+            None,
+            &Link::default(),
+            &mut || false,
+        );
+        assert_eq!(announced(), ["client_connected", "client_disconnected"]);
+    }
+
+    #[test]
+    fn without_a_key_nobody_gets_anything() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let sender = thread::spawn(move || {
@@ -1186,12 +1207,13 @@ mod tests {
             );
             announced()
         });
-        thread::sleep(Duration::from_millis(300));
+        for _ in 0..2 {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            assert_eq!(client.read(&mut [0u8; 64]).unwrap(), 0, "something for nobody's key");
+        }
         stop.store(true, Ordering::Release);
-        assert_eq!(
-            sender.join().unwrap(),
-            ["client_connected", "client_disconnected"]
-        );
+        assert!(sender.join().unwrap().is_empty());
     }
 
     #[test]
@@ -1516,6 +1538,31 @@ mod tests {
         }
     }
 
+    const KEY: &str = "00112233445566778899aabbccddeeff";
+
+    fn keyed() -> Option<String> {
+        Some(KEY.to_string())
+    }
+
+    /// Proves the key and takes the proof of the computer. The HELLO.
+    fn join(client: &mut TcpStream) -> [u8; 24] {
+        use std::io::Read;
+        let mut hello = [0u8; 24];
+        client.read_exact(&mut hello).unwrap();
+        let session_id = u64::from_be_bytes(hello[8..16].try_into().unwrap());
+        client.write_all(&Signer::new(KEY, session_id).seal(&[0, 0, 1, 3])).unwrap();
+        computer_proof(client);
+        hello
+    }
+
+    fn computer_proof(client: &mut TcpStream) -> Vec<u8> {
+        use std::io::Read;
+        let mut frame = [0u8; 22 + 17];
+        client.read_exact(&mut frame).unwrap();
+        assert_eq!((frame[5], &frame[18..23]), (0x08, &[0, 0, 0, 17, 0][..]), "not the proof");
+        frame[23..].to_vec()
+    }
+
     /// HELLO, then the proof if a `key` is given. Returns the flags of HELLO.
     fn greet(client: &mut TcpStream, key: Option<&str>) -> u8 {
         use std::io::Read;
@@ -1533,7 +1580,6 @@ mod tests {
     fn a_client_without_the_key_gets_no_picture_and_keeps_nobody_out() {
         use std::io::Read;
         init_gst();
-        const KEY: &str = "00112233445566778899aabbccddeeff";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -1583,7 +1629,20 @@ mod tests {
         assert_eq!(wrong.read(&mut [0u8; 64]).unwrap(), 0, "a picture for a wrong key");
 
         let mut client = connect();
-        greet(&mut client, Some(KEY));
+        let mut hello = [0u8; 24];
+        client.read_exact(&mut hello).unwrap();
+        // Silent ones that come between its HELLO and its proof do not push it out.
+        let _others: Vec<TcpStream> = (0..16)
+            .map(|_| {
+                let mut other = connect();
+                greet(&mut other, None);
+                other
+            })
+            .collect();
+        let session_id = u64::from_be_bytes(hello[8..16].try_into().unwrap());
+        client.write_all(&Signer::new(KEY, session_id).seal(&[0, 0, 1, 3])).unwrap();
+        // HMAC-SHA256(key, "computer" and the session), as the app checks it.
+        assert_eq!(computer_proof(&mut client), Decoder::new(KEY, session_id).computer_proof());
         let (seq, _, payload) = read_frame(&mut client);
         assert!(connected_at.elapsed() < Duration::from_secs(3), "the silent one held it up");
         assert!(link.connected());
@@ -1620,7 +1679,6 @@ mod tests {
     fn a_device_that_connects_again_takes_the_place_of_its_silent_connection() {
         use std::io::Read;
         init_gst();
-        const KEY: &str = "00112233445566778899aabbccddeeff";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -1645,14 +1703,14 @@ mod tests {
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
                 None,
-                &|| Some(KEY.to_string()),
+                &keyed,
                 &Link::default(),
             );
         });
         let connect = || {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            greet(&mut client, Some(KEY));
+            join(&mut client);
             assert_eq!(read_frame(&mut client).2[0], 7);
             client
         };
@@ -1673,8 +1731,7 @@ mod tests {
         let connect = || {
             let mut client = TcpStream::connect(address).unwrap();
             client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut hello = [0u8; 24];
-            client.read_exact(&mut hello).unwrap();
+            let hello = join(&mut client);
             let side = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]);
             (client, (side(16), side(18)))
         };
@@ -1690,7 +1747,7 @@ mod tests {
             let frames = Arc::new(AtomicU64::new(0));
             run_accept_loop(
                 &listener, runtime, &|| true, 1_000, &rx, &cached, &stopped, &frames, &stats,
-                None, &|| None, &served,
+                None, &keyed, &served,
             );
         });
 
@@ -1784,7 +1841,6 @@ mod tests {
     #[test]
     fn a_slow_client_gets_every_picture_up_to_the_newest() {
         use gstreamer::prelude::*;
-        use std::io::Read;
         init_gst();
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
         let (src, sink) = (make("appsrc"), make("appsink"));
@@ -1820,13 +1876,13 @@ mod tests {
             let frames = Arc::new(AtomicU64::new(0));
             run_accept_loop(
                 &listener, runtime, &|| true, 30, &rx, &last_keyframe, &stopped, &frames, &stats,
-                None, &|| None, &link,
+                None, &keyed, &link,
             );
         });
 
         let mut client = TcpStream::connect(address).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        client.read_exact(&mut [0u8; 24]).unwrap();
+        join(&mut client);
         thread::sleep(Duration::from_millis(100));
         // Far more than the socket takes while the client does not read.
         for n in 0..30u8 {

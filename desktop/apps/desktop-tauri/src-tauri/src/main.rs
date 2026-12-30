@@ -353,10 +353,15 @@ fn append_log_line(path: &Path, line: &str, limit: u64) {
 
 /// Every `curl` goes to the service on this computer, never through a proxy.
 pub(crate) fn curl() -> Command {
-    curl_for(touch::runtime_dir().as_deref())
+    curl_for(touch::runtime_dir().as_deref(), wbeam_control_port())
 }
 
-fn curl_for(runtime_dir: Option<&Path>) -> Command {
+fn curl_for(runtime_dir: Option<&Path>, port: u16) -> Command {
+    // Another account that took the port gets nothing, and is not believed
+    // either: its answers would name the key that the app gets.
+    if runtime_dir.is_some_and(|dir| held_by_another_account(port, dir)) {
+        return Command::new("false");
+    }
     let mut command = Command::new("curl");
     command.args(["--noproxy", "*"]);
     // The service writes a new secret at each start and curl reads it for each
@@ -369,9 +374,43 @@ fn curl_for(runtime_dir: Option<&Path>) -> Command {
     command
 }
 
+/// Whether someone else listens where a request to 127.0.0.1:`port` arrives.
+/// `own` is a directory of this user.
+fn held_by_another_account(port: u16, own: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(user) = fs::metadata(own).map(|dir| dir.uid()) else {
+        return false;
+    };
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|table| fs::read_to_string(table).ok())
+        .any(|table| others_listen(&table, port, user))
+}
+
+/// `table` is the text of /proc/net/tcp or tcp6.
+fn others_listen(table: &str, port: u16, user: u32) -> bool {
+    // 127.0.0.1, any address, any IPv6 address and 127.0.0.1 as IPv6.
+    const HERE: [&str; 4] = [
+        "0100007F",
+        "00000000",
+        "00000000000000000000000000000000",
+        "0000000000000000FFFF00000100007F",
+    ];
+    table.lines().skip(1).any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some((address, at)) = fields.get(1).and_then(|local| local.split_once(':')) else {
+            return false;
+        };
+        fields.get(3) == Some(&"0A")
+            && HERE.contains(&address)
+            && u16::from_str_radix(at, 16) == Ok(port)
+            && fields.get(7).and_then(|owner| owner.parse().ok()) != Some(user)
+    })
+}
+
 #[cfg(test)]
 mod panel_io_tests {
-    use super::{append_log_line, curl, curl_for, prune_logs};
+    use super::{append_log_line, curl, curl_for, others_listen, prune_logs};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -435,11 +474,23 @@ mod panel_io_tests {
     }
 
     #[test]
+    fn a_port_that_another_account_listens_on_is_recognised() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n\
+                     \x20 0: 0100007F:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001\n\
+                     \x20 1: 0100007F:1388 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1001\n";
+        assert!(others_listen(table, 5001, 1000));
+        assert!(!others_listen(table, 5001, 1001));
+        // A connection of theirs is no listener.
+        assert!(!others_listen(table, 5000, 1000));
+    }
+
+    #[test]
     fn the_service_gets_the_secret_that_it_wrote_last() {
         let dir = std::env::temp_dir().join(format!("wbeam-header-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let url = format!("http://{}/v1/status", listener.local_addr().unwrap());
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/v1/status");
         let server = std::thread::spawn(move || {
             [0, 1].map(|_| {
                 let (mut client, _) = listener.accept().unwrap();
@@ -451,7 +502,7 @@ mod panel_io_tests {
         });
         for secret in ["first", "second"] {
             std::fs::write(dir.join("wbeam-api-header"), format!("Authorization: Bearer {secret}\n")).unwrap();
-            assert!(curl_for(Some(&dir)).args(["-fsS", "--max-time", "2", &url]).status().unwrap().success());
+            assert!(curl_for(Some(&dir), port).args(["-fsS", "--max-time", "2", &url]).status().unwrap().success());
         }
         let [first, second] = server.join().unwrap();
         assert!(first.contains("Authorization: Bearer first\r\n"), "{first}");
