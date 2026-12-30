@@ -167,7 +167,7 @@ export default function App() {
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     // The pressed button is gone with the set-up; go on with what came instead.
     if (document.activeElement === document.body) {
-      document.querySelector<HTMLElement>(".devices li, .guide summary")?.focus();
+      document.querySelector<HTMLElement>(".devices li, .guide button")?.focus();
     }
   }
 
