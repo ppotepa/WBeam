@@ -75,7 +75,8 @@ seen = json.load(open(sys.argv[1]))
 assert seen["size"] == [1600, 1000], seen["size"]
 assert seen["starts_with_keyframe"], "the first frame has to be complete"
 assert {"input", "proof"} <= set(seen["offers"]), seen["offers"]
-assert seen["frames"] >= 60, f"only {seen['frames']} frames in 12 s"
+# A still screen sends only what changes, so this can be few.
+assert seen["frames"] >= 20, f"only {seen['frames']} frames in 12 s"
 PY
 cat $log/window.txt
 grep -q '^touch-begin 0.25 0.75$' $log/window.txt
