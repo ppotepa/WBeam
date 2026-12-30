@@ -17,22 +17,28 @@ use gstreamer::glib::{compute_hmac_for_data, ChecksumType};
 pub(super) const KEY_LEN: usize = 32;
 const HEADER_LEN: usize = 3;
 const SIGNATURE_LEN: usize = 16;
+const TYPE_AUTH: u8 = 0;
 const TYPE_TOUCH: u8 = 1;
 const TYPE_CANCEL: u8 = 2;
+const TYPE_SHOWN: u8 = 9;
+/// The version of the stream that the app proves the key with.
+const VERSION: u8 = 3;
+/// Length of the message that has to come first.
+pub(crate) const AUTH_LEN: usize = HEADER_LEN + 1 + SIGNATURE_LEN;
 const TIME_LEN: usize = 4;
 const CONTACT_LEN: usize = 5;
 pub(super) const MAX_CONTACTS: usize = 10;
 
 /// Position on the picture: 0 is the left or top edge, 65535 the other one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Contact {
+pub(crate) struct Contact {
     pub id: u8,
     pub x: u16,
     pub y: u16,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Event {
+pub(crate) enum Event {
     /// The first message had a good signature.
     Accepted,
     /// One had a bad signature; nothing more is taken from this connection.
@@ -41,7 +47,9 @@ pub(super) enum Event {
     Cancel,
 }
 
-pub(super) struct Decoder {
+pub(crate) struct Decoder {
+    /// Told the number of each frame that the app says it showed.
+    shown: Option<Box<dyn Fn(u32) + Send>>,
     key: String,
     session_id: u64,
     accepted: u64,
@@ -50,11 +58,25 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(key: &str, session_id: u64) -> Self {
-        Self { key: key.to_string(), session_id, accepted: 0, refused: false, buffer: Vec::new() }
+    pub(crate) fn new(key: &str, session_id: u64) -> Self {
+        let key = key.to_string();
+        Self { shown: None, key, session_id, accepted: 0, refused: false, buffer: Vec::new() }
     }
 
-    pub(super) fn push(&mut self, bytes: &[u8]) -> Vec<Event> {
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn on_shown(&mut self, shown: impl Fn(u32) + Send + 'static) {
+        self.shown = Some(Box::new(shown));
+    }
+
+    /// Whether `message`, the first of the connection, proves the key.
+    pub(crate) fn authenticate(&mut self, message: &[u8]) -> bool {
+        message.starts_with(&[TYPE_AUTH, 0, 1, VERSION]) && self.push(message) == [Event::Accepted]
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut events = Vec::new();
         if self.refused {
             return events;
@@ -76,6 +98,11 @@ impl Decoder {
             match body[0] {
                 TYPE_TOUCH => events.extend(parse_touch(&body[HEADER_LEN..])),
                 TYPE_CANCEL => events.push(Event::Cancel),
+                TYPE_SHOWN => {
+                    if let (Some(shown), Ok(seq)) = (&self.shown, body[HEADER_LEN..].try_into()) {
+                        shown(u32::from_be_bytes(seq));
+                    }
+                }
                 _ => {}
             }
         }
@@ -126,25 +153,25 @@ fn parse_touch(payload: &[u8]) -> Option<Event> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const KEY: &str = "00112233445566778899aabbccddeeff";
     const SESSION: u64 = 0x0102_0304_0506_0708;
 
     /// The sending side, as in TouchMessages.java.
-    pub(in crate::input) struct Signer {
+    pub(crate) struct Signer {
         key: String,
         session_id: u64,
         sent: u64,
     }
 
     impl Signer {
-        pub(in crate::input) fn new(key: &str, session_id: u64) -> Self {
+        pub(crate) fn new(key: &str, session_id: u64) -> Self {
             Self { key: key.to_string(), session_id, sent: 0 }
         }
 
-        pub(in crate::input) fn seal(&mut self, body: &[u8]) -> Vec<u8> {
+        pub(crate) fn seal(&mut self, body: &[u8]) -> Vec<u8> {
             let signature = sign(&self.key, self.session_id, self.sent, body);
             self.sent += 1;
             [body, &signature].concat()
@@ -228,6 +255,18 @@ pub(super) mod tests {
         let mut decoder = Decoder::new(KEY, SESSION);
         assert_eq!(decoder.push(&good).len(), 2);
         assert_eq!(decoder.push(&good), [Event::Refused], "sent a second time");
+    }
+
+    #[test]
+    fn only_a_signed_auth_of_this_version_proves_the_key() {
+        let prove = |key: &str, body: &[u8]| {
+            let message = Signer::new(key, SESSION).seal(body);
+            Decoder::new(KEY, SESSION).authenticate(&message)
+        };
+        assert!(prove(KEY, &[0, 0, 1, 3]));
+        assert!(!prove(&KEY.replace("00", "01"), &[0, 0, 1, 3]));
+        assert!(!prove(KEY, &[0, 0, 1, 2]));
+        assert!(!prove(KEY, &CANCEL));
     }
 
     #[test]
