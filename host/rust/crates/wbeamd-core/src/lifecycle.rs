@@ -430,16 +430,6 @@ impl DaemonCore {
                 return Err(err);
             }
         };
-        let supported = tokio::select! {
-            biased;
-            _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
-            supported = self
-                .ensure_streamer_supports_capture_backend(&rust_streamer_bin, &capture_backend) => supported,
-        };
-        if let Err(err) = supported {
-            self.mark_start_failed(err.to_string()).await;
-            return Err(err);
-        }
         info!(
             streamer = %rust_streamer_bin.display(),
             capture_backend,

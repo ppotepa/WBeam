@@ -80,8 +80,6 @@ const DEVICE_GONE_AFTER: Duration = Duration::from_secs(15);
 /// How often adb is asked about the device of a stream without a client.
 const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
-const EVDI_FEATURE_MISSING_MARKER: &str =
-    "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi";
 
 // The release package mounts its root under /usr/lib/waybeam (read-only for
 // the user service). Effective runtime snapshots must live beside the daemon
@@ -108,13 +106,6 @@ fn now_unix_ms() -> u128 {
         Ok(dur) => dur.as_millis(),
         Err(_) => 0,
     }
-}
-
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 #[derive(Debug, Error)]
@@ -691,17 +682,6 @@ mod tests {
         assert_eq!(metrics.bitrate_actual_bps, 0);
         assert!(!metrics.bitrate_estimated);
         assert_eq!(metrics.kpi.frametime_ms_p95, None);
-    }
-
-    #[test]
-    fn contains_subslice_matches_expected_markers() {
-        assert!(contains_subslice(b"abcdef", b"cde"));
-        assert!(!contains_subslice(b"abcdef", b"xyz"));
-    }
-
-    #[test]
-    fn contains_subslice_rejects_empty_marker() {
-        assert!(!contains_subslice(b"abcdef", b""));
     }
 
     /// A core whose inner state looks like a stream that runs for a while.
