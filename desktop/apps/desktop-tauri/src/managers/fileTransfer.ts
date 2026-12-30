@@ -62,9 +62,11 @@ export function createFileTransfers(api: Api, everyMs = 500) {
 
   // Beside the cards, a drop still has one place to go when there is one device.
   async function drag(event: FileDrag, cardAt: (at: Point) => string | undefined, serials: readonly string[]): Promise<void> {
-    const target = event.type === "leave" || serials.length === 0
-      ? ""
-      : cardAt(event.position) ?? (serials.length === 1 ? serials[0] : "");
+    const card = event.type === "leave" ? undefined : cardAt(event.position);
+    // A card that is not among `serials` takes no files, and no other one takes its drop.
+    const target = event.type === "leave" ? ""
+      : card === undefined ? (serials.length === 1 ? serials[0] : "")
+      : serials.includes(card) ? card : "";
     setDropOn(event.type === "drop" ? "" : target);
     if (event.type === "drop" && target) await send(target, event.paths);
   }
