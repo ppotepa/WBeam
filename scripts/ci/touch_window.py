@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Fills the newest display with a moving picture and prints each press on it: touch_window.py SECONDS"""
+"""Fills the newest display with a moving picture and prints each press on it:
+touch_window.py SECONDS [busy [PART]]
+
+"busy" paints other noise each time into a PARTth of the window's width and
+height (4), which is much to encode and still cheap to draw."""
 import math
+import os
 import sys
 
+import cairo
 import gi
 
 gi.require_version("Gdk", "3.0")
@@ -12,8 +18,35 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 clock = [0.0]
 
 
+noise = []
+
+
+def make_noise(width, height, grain=8):
+    for _ in range(8):
+        small = cairo.ImageSurface.create_for_data(
+            bytearray(os.urandom(width // grain * (height // grain) * 4)),
+            cairo.FORMAT_RGB24, width // grain, height // grain)
+        large = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+        context = cairo.Context(large)
+        context.scale(grain, grain)
+        context.set_source_surface(small)
+        context.get_source().set_filter(cairo.FILTER_NEAREST)
+        context.paint()
+        noise.append(large)
+
+
 def draw(widget, context):
     width, height = widget.get_allocated_width(), widget.get_allocated_height()
+    if "busy" in sys.argv:
+        if not noise:
+            part = int(sys.argv[3]) if len(sys.argv) > 3 else 4
+            make_noise(width // part, height // part)
+        clock[0] += 1
+        context.set_source_rgb(0.1, 0.2, 0.3)
+        context.paint()
+        context.set_source_surface(noise[int(clock[0]) % len(noise)], width // 3, height // 3)
+        context.paint()
+        return
     context.set_source_rgb(0.1, 0.2, 0.3)
     context.paint()
     context.set_source_rgb(1, 0.8, 0.2)

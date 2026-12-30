@@ -1217,6 +1217,9 @@ impl tracing::Subscriber for Log {
 #[tokio::test]
 async fn what_repeats_every_second_is_not_logged_at_info() {
     let log = Log::default();
+    // With a single subscriber, a test thread without one can switch a log
+    // line off for all of them.
+    let _second = tracing::Dispatch::new(Log::default());
     let _capture = tracing::subscriber::set_default(log.clone());
     let body = format!(
         "{STARTED}\n\

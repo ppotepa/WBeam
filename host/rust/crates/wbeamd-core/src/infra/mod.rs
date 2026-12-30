@@ -5,4 +5,5 @@ pub mod host_probe;
 pub mod portal_sources;
 pub mod process;
 pub mod session_env;
+pub mod sockets;
 pub mod telemetry;

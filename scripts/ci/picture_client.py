@@ -2,17 +2,25 @@
 """Plays the part of the app: takes a picture from the streamer, proves the key and sends input.
 
 picture_client.py PORT KEY SECONDS [--touch X Y] [--save FILE]     (X and Y from 0 to 1)
-Prints one line of JSON about what arrived.
+    [--report URL] [--device-fps N] [--series FILE]
+Prints one line of JSON about what arrived. --report sends client-metrics each
+second as the app does, --device-fps plays a device that can show only N
+pictures a second, --series writes one line for each second.
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import hmac
 import json
 import socket
 import struct
+import sys
+import termios
+import threading
 import time
+import urllib.request
 
 HELLO = struct.Struct(">4sBBH")
 FRAME = struct.Struct(">4sBBIQI")
@@ -60,6 +68,72 @@ class Connection:
         self.send(TOUCH, message)
 
 
+class Seconds:
+    """What the app counts and reports once a second."""
+
+    def __init__(self, link: Connection, arguments):
+        self.link, self.arguments, self.lock = link, arguments, threading.Lock()
+        self.frames = self.shown = self.bytes = self.dropped = self.largest = 0
+        # How long after its capture a picture arrived, on the streamer's clock
+        # plus an unknown constant: what exceeds the shortest was waiting.
+        self.delays, self.shortest = [], None
+        self.began = time.monotonic()
+        self.series = open(arguments.series, "w") if arguments.series else None
+        self.done = threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def frame(self, size: int, pts_us: int, shown: bool) -> None:
+        delay = time.monotonic() * 1000 - pts_us / 1000
+        with self.lock:
+            self.frames += 1
+            self.shown += shown
+            self.dropped += not shown
+            self.bytes += size
+            self.largest = max(self.largest, size + FRAME.size)
+            # A frame without a time in the pipeline carries the date instead.
+            if pts_us < 10**14:
+                self.shortest = delay if self.shortest is None else min(self.shortest, delay)
+                self.delays.append(delay)
+
+    def run(self) -> None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        last, sample = self.began, 0
+        while not self.done.wait(1):
+            now = time.monotonic()
+            took, last = now - last, now
+            waiting = bytearray(4)
+            try:
+                fcntl.ioctl(self.link.socket, termios.FIONREAD, waiting)
+            except OSError:
+                return
+            with self.lock:
+                waited = sorted(delay - self.shortest for delay in self.delays)
+                frames, shown, size, dropped = self.frames, self.shown, self.bytes, self.dropped
+                depth = min(8, struct.unpack("i", waiting)[0] // max(512, self.largest))
+                self.frames = self.shown = self.bytes = self.largest = 0
+                self.delays = []
+            at = lambda percent: round(waited[(len(waited) - 1) * percent // 100]) if waited else None
+            if self.series:
+                print(json.dumps([round(now - self.began), frames, round(size * 8 / took / 1000), at(50), at(95)]),
+                      file=self.series, flush=True)
+            if not self.arguments.report:
+                continue
+            sample += 1
+            body = {"recv_fps": frames / took, "decode_fps": frames / took, "present_fps": shown / took,
+                    "recv_bps": int(size / took), "decode_time_ms_p50": 1.0, "decode_time_ms_p95": 2.0,
+                    "render_time_ms_p95": 8.0, "frametime_ms_p95": None, "e2e_latency_available": False,
+                    "e2e_latency_ms_p50": 0.0, "e2e_latency_ms_p95": 0.0, "transport_queue_depth": depth,
+                    "decode_queue_depth": 0, "render_queue_depth": 0, "jitter_buffer_frames": 0,
+                    "dropped_frames": dropped, "too_late_frames": 0,
+                    "timestamp_ms": int(time.time() * 1000), "trace_id": (1 << 32) | sample}
+            request = urllib.request.Request(self.arguments.report, json.dumps(body).encode(), {
+                "Content-Type": "application/json", "Authorization": f"Bearer {self.arguments.key}"})
+            try:
+                opener.open(request, timeout=2).close()
+            except OSError as problem:
+                print(f"report: {problem}", file=sys.stderr)
+
+
 def play(arguments) -> dict:
     began = time.monotonic()
     result = {"frames": 0, "keyframes": 0, "bytes": 0, "audio": 0, "clipboard": None, "first_ms": None, "closed": None}
@@ -83,9 +157,11 @@ def play(arguments) -> dict:
         steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, [])]
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
+    seconds = Seconds(link, arguments) if arguments.report or arguments.series else None
+    next_shown = 0.0
     try:
         while True:
-            _, _, flags, number, _, size = FRAME.unpack(link.read(FRAME.size))
+            _, _, flags, number, pts_us, size = FRAME.unpack(link.read(FRAME.size))
             payload = link.read(size)
             if flags & AUX:
                 if payload[0] == 1:
@@ -103,7 +179,13 @@ def play(arguments) -> dict:
             result["bytes"] += size
             if save:
                 save.write(payload)
-            link.send(SHOWN, struct.pack(">I", number))
+            # A device that is too slow lets pictures pass without showing them.
+            shown = not arguments.device_fps or now >= next_shown
+            if shown:
+                link.send(SHOWN, struct.pack(">I", number))
+                next_shown = max(next_shown + 1 / (arguments.device_fps or 1000), now - 0.1)
+            if seconds:
+                seconds.frame(size, pts_us, shown)
             while steps and now - pictures_from >= steps[0][0]:
                 link.touch(steps.pop(0)[1])
     except TimeoutError:
@@ -120,6 +202,9 @@ def main() -> int:
     parser.add_argument("seconds", type=float)
     parser.add_argument("--touch", type=float, nargs=2)
     parser.add_argument("--save")
+    parser.add_argument("--report")
+    parser.add_argument("--device-fps", type=float)
+    parser.add_argument("--series")
     result = play(parser.parse_args())
     print(json.dumps(result))
     return 0 if result["frames"] else 1
