@@ -121,8 +121,13 @@ json_field() {
 }
 
 service_help() {
-  echo "[wbeam] The service does not answer. Start it with: ./waybeam host start" >&2
-  echo "[wbeam] Its messages: ./waybeam logs" >&2
+  if [[ "$INSTALLED_MODE" -eq 1 ]]; then
+    echo "[wbeam] The service does not answer. Open WayBeam and press Turn on." >&2
+    echo "[wbeam] Its messages: waybeam logs" >&2
+  else
+    echo "[wbeam] The service does not answer. Start it with: ./waybeam host start" >&2
+    echo "[wbeam] Its messages: ./waybeam logs" >&2
+  fi
 }
 
 host_build_preflight() {
@@ -410,12 +415,18 @@ uninstall() {
     [[ ! -e "$file" ]] || $dry_run rm -f "$file"
   done
   $dry_run systemctl --user daemon-reload || true
-  $dry_run rm -rf "$STATE_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}/wbeam"
+  # The last two are the panel's: its settings and what its web view keeps.
+  $dry_run rm -rf "$STATE_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}/wbeam" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/com.wbeam.desktop" "${XDG_CACHE_HOME:-$HOME/.cache}/com.wbeam.desktop"
   for file in /etc/udev/rules.d/70-wbeam-touch.rules /etc/modules-load.d/wbeam-touch.conf \
     /etc/udev/rules.d/70-wbeam-cable.rules \
     /etc/udev/rules.d/70-wbeam-evdi.rules /etc/modules-load.d/wbeam-evdi.conf /etc/modprobe.d/wbeam-evdi.conf; do
     [[ ! -e "$file" ]] || $dry_run sudo rm -f "$file"
   done
+  if [[ -n "$dry_run" ]]; then
+    echo "[wbeam] Nothing was changed. Without --dry-run these steps are done."
+    return
+  fi
   echo "[wbeam] The service, its settings and the permissions are gone."
   echo "[wbeam] The app stays on your devices until you uninstall it there."
   if [[ "$INSTALLED_MODE" -eq 1 ]]; then
