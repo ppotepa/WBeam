@@ -24,6 +24,11 @@ const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// A turn of the device makes the display anew; this many looks without it mean
 /// that it is gone.
 const GONE_AFTER: u32 = 3;
+/// KWin arranges a new display itself for a moment and undoes what it is told
+/// meanwhile. So it is told again, until this many looks find it as wanted.
+const SETTLE_EVERY: Duration = Duration::from_millis(500);
+const SETTLED_AFTER: u32 = 3;
+const TELL_AT_MOST: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) struct KscreenOutput {
@@ -259,6 +264,7 @@ pub(crate) struct Kscreen {
     /// The task that looks after each of our own displays.
     keepers: std::sync::Mutex<HashMap<String, JoinHandle<()>>>,
     look_every: Duration,
+    settle_every: Duration,
 }
 
 impl Default for Kscreen {
@@ -269,6 +275,7 @@ impl Default for Kscreen {
             turn: Arc::default(),
             keepers: Default::default(),
             look_every: LOOK_EVERY,
+            settle_every: SETTLE_EVERY,
         }
     }
 }
@@ -322,6 +329,7 @@ impl Kscreen {
             turn: Arc::default(),
             keepers: Default::default(),
             look_every: LOOK_EVERY,
+            settle_every: SETTLE_EVERY,
         }
     }
 
@@ -470,27 +478,14 @@ impl Kscreen {
         wait: Duration,
     ) {
         let deadline = Instant::now() + wait;
-        let outputs = loop {
-            let outputs = self.outputs().await.unwrap_or_default();
-            if outputs.iter().any(|o| o.name == name && output_active(o)) {
-                break outputs;
-            }
+        while !self.shows(name).await {
             if Instant::now() >= deadline {
                 return;
             }
             tokio::time::sleep(ASK_AGAIN_AFTER).await;
-        };
-        let mut commands = Vec::new();
-        let remembered = memory.and_then(read_place);
-        if let Some((x, y)) = remembered.and_then(|offset| back_to(&outputs, name, offset)) {
-            commands.push(format!("output.{name}.position.{x},{y}"));
         }
-        if main_screen {
-            commands.push(format!("output.{name}.priority.1"));
-        }
-        if let Err(err) = self.apply(&commands).await {
-            warn!(error = %err, output = name, "cannot arrange the new display");
-        }
+        let mut main_screen = main_screen;
+        self.settle(name, main_screen, memory).await;
         let Some(memory) = memory else {
             return;
         };
@@ -504,10 +499,16 @@ impl Kscreen {
                 missing += 1;
                 continue;
             }
-            // A display that was made anew is where KWin put it.
-            let again = std::mem::take(&mut missing) > 0;
+            if std::mem::take(&mut missing) > 0 {
+                // Made anew, for example because the device was turned.
+                self.settle(name, main_screen, Some(memory)).await;
+                last = offset_of(&self.outputs().await.unwrap_or_default(), name);
+                continue;
+            }
+            // The user may have made another display the main screen.
+            main_screen &= outputs.iter().any(|o| o.name == name && o.priority == 1);
             let now = offset_of(&outputs, name);
-            if now != last && !again {
+            if now != last {
                 if let Some(offset) = now {
                     if let Err(err) = write_place(memory, offset) {
                         warn!(error = %err, "cannot remember where the display is");
@@ -515,6 +516,39 @@ impl Kscreen {
                 }
             }
             last = now;
+        }
+    }
+
+    async fn shows(&self, name: &str) -> bool {
+        let outputs = self.outputs().await.unwrap_or_default();
+        outputs.iter().any(|o| o.name == name && output_active(o))
+    }
+
+    /// Our display to where the user had it, and to the main screen if wanted.
+    async fn settle(&self, name: &str, main_screen: bool, memory: Option<&Path>) {
+        let remembered = memory.and_then(read_place);
+        let (mut told, mut right) = (0, 0);
+        while right < SETTLED_AFTER && told < TELL_AT_MOST {
+            let outputs = self.outputs().await.unwrap_or_default();
+            let Some(ours) = outputs.iter().find(|o| o.name == name && output_active(o)) else {
+                return;
+            };
+            let mut commands = Vec::new();
+            if let Some((x, y)) = remembered.and_then(|offset| back_to(&outputs, name, offset)) {
+                commands.push(format!("output.{name}.position.{x},{y}"));
+            }
+            if main_screen && ours.priority != 1 {
+                commands.push(format!("output.{name}.priority.1"));
+            }
+            if commands.is_empty() {
+                right += 1;
+            } else {
+                (told, right) = (told + 1, 0);
+                if let Err(err) = self.apply(&commands).await {
+                    warn!(error = %err, output = name, "cannot arrange the new display");
+                }
+            }
+            tokio::time::sleep(self.settle_every).await;
         }
     }
 }
@@ -646,6 +680,7 @@ fi
                 turn: Arc::default(),
                 keepers: Default::default(),
                 look_every: Duration::from_millis(100),
+                settle_every: Duration::from_millis(30),
             };
             let before = before.iter().map(|(name, ..)| name.to_string()).collect();
             Self {
@@ -712,15 +747,41 @@ fi
         assert_eq!(kept(desktop, false, &memory, &[LAPTOP, left]).await, [""; 0]);
         assert_eq!(std::fs::read_to_string(&memory).unwrap(), "-1920,0\n");
 
-        // The next start puts it back there and makes it the main screen.
+        // The next start puts it back there and makes it the main screen. This
+        // desktop never does it, so it is told again, but not for ever.
         let desktop = Desktop::new("keep-again", &[LAPTOP], &[LAPTOP, right]);
+        let mut applied = kept(desktop, true, &memory, &[LAPTOP, left]).await;
+        assert!((2..=TELL_AT_MOST as usize).contains(&applied.len()), "{applied:?}");
+        applied.dedup();
         assert_eq!(
-            kept(desktop, true, &memory, &[LAPTOP, left]).await,
+            applied,
             [
                 "output.Virtual-waybeam-7.position.-1920,0 output.Virtual-waybeam-7.priority.1"
             ]
         );
         std::fs::remove_file(&memory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn kwin_is_told_again_until_the_main_screen_stays() {
+        let ours = ("Virtual-waybeam-7", 1920, 0);
+        let desktop = Desktop::new("undone", &[LAPTOP], &[LAPTOP, ours]);
+        // KWin undoes the first command and keeps the second.
+        std::fs::write(
+            desktop.dir.join("kscreen-doctor"),
+            r#"
+dir=$(dirname "$0")
+if [ "$1" != "-j" ]; then echo "$@" >> "$dir/applied"; exit 0; fi
+if [ "$(cat "$dir/applied" 2>/dev/null | wc -l)" -ge 2 ]; then cat "$dir/main"; else cat "$dir/after"; fi
+"#,
+        )
+        .unwrap();
+        // The first in the list has priority 1.
+        std::fs::write(desktop.dir.join("main"), listing(&[ours, LAPTOP])).unwrap();
+        desktop.kscreen.settle("Virtual-waybeam-7", true, None).await;
+        let applied = std::fs::read_to_string(desktop.dir.join("applied")).unwrap();
+        std::fs::remove_dir_all(&desktop.dir).unwrap();
+        assert_eq!(applied, "output.Virtual-waybeam-7.priority.1\n".repeat(2));
     }
 
     #[test]
