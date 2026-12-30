@@ -1,11 +1,11 @@
 //! The computer's sound for the device. A sink of our own appears in the
 //! desktop's sound settings, and what is played into it goes to the app. Two
 //! programs of PipeWire hold the sink and record it; both end with us, however
-//! we end, and the sink goes with them.
+//! we end, and the sink goes with them. They also end with PipeWire, and are
+//! started again once it is back.
 
 mod default;
 
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -345,6 +345,12 @@ pub(crate) fn repair() {
     }
 }
 
+/// How often it is checked whether what was made still runs.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// The pause before the sound is set up again. It doubles while that does not work.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+const RETRY_AT_MOST: Duration = Duration::from_secs(30);
+
 /// What a thread of its own makes and keeps: the picture does not wait for it.
 /// Dropping this ends the thread after what it made is dropped.
 struct Background {
@@ -353,13 +359,34 @@ struct Background {
 }
 
 impl Background {
-    fn start<T: 'static>(make: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
+    /// `make` runs again after `ended` says that what it made is over.
+    fn keep<T: 'static>(
+        mut make: impl FnMut() -> Option<T> + Send + 'static,
+        mut ended: impl FnMut(&mut T) -> bool + Send + 'static,
+    ) -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
         let thread = thread::spawn(move || {
             // Programs started here end when this thread does, so it stays.
-            let made = make();
-            let _ = stopped.recv();
-            drop(made);
+            let mut made = make();
+            let (mut since, mut pause) = (Instant::now(), RETRY_AFTER);
+            loop {
+                let wait = if made.is_some() { LOOK_EVERY } else { pause };
+                if !matches!(stopped.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                    return;
+                }
+                if let Some(running) = &mut made {
+                    if ended(running) {
+                        made = None;
+                        if since.elapsed() > RETRY_AT_MOST {
+                            pause = RETRY_AFTER;
+                        }
+                    }
+                } else {
+                    made = make();
+                    since = Instant::now();
+                    pause = (pause * 2).min(RETRY_AT_MOST);
+                }
+            }
         });
         Self { stop: Some(stop), thread: Some(thread) }
     }
@@ -382,9 +409,15 @@ pub(crate) struct Sound {
 /// Fields drop in this order: the default is given back while the sink is there.
 struct Offered {
     _default: Option<Keeper>,
-    _recording: Recording,
-    _sink: Program,
-    _lock: Option<File>,
+    recording: Recording,
+    sink: Program,
+}
+
+impl Offered {
+    fn ended(&mut self) -> bool {
+        let over = |program: &mut Program| matches!(program.0.try_wait(), Ok(Some(_)));
+        over(&mut self.sink) || over(&mut self.recording.recorder)
+    }
 }
 
 /// Offer the sink of the device that the desktop knows as `id`. None, after one
@@ -405,22 +438,46 @@ pub(crate) fn start(
         return None;
     }
     let report = |err: anyhow::Error| eprintln!("[wbeam] no sound for the device: {err:#}");
-    let sink = offer(&node, device_name).map_err(report).ok()?;
+    let mut first = Some(offer(&node, device_name).map_err(report).ok()?);
+    let device_name = device_name.map(str::to_string);
+    // Said once, not at every try while the sound system is away.
+    let mut failing = false;
     let set_up = move || {
-        let recording = wait_for(&node)
-            .and_then(|()| Recording::start(&node, Arc::clone(&link)))
-            .map_err(report)
-            .ok()?;
+        // Held for as long as this thread runs, also between two sinks.
+        let _ = &lock;
+        let offered = first
+            .take()
+            .map_or_else(|| offer(&node, device_name.as_deref()), Ok)
+            .and_then(|sink| {
+                wait_for(&node)?;
+                Ok((sink, Recording::start(&node, Arc::clone(&link))?))
+            });
+        let (sink, recording) = match offered {
+            Ok(offered) => offered,
+            Err(err) => {
+                if !std::mem::replace(&mut failing, true) {
+                    report(err);
+                }
+                return None;
+            }
+        };
+        failing = false;
         println!("[wbeam] the desktop's sound settings now offer the device");
         let memory = default::memory().filter(|_| make_default);
         Some(Offered {
-            _default: memory.map(|memory| Keeper::start(node, memory, link)),
-            _recording: recording,
-            _sink: sink,
-            _lock: lock,
+            _default: memory.map(|memory| Keeper::start(node.clone(), memory, Arc::clone(&link))),
+            recording,
+            sink,
         })
     };
-    Some(Sound { _sink: Background::start(set_up) })
+    let ended = |offered: &mut Offered| {
+        let ended = offered.ended();
+        if ended {
+            eprintln!("[wbeam] the sound system ended; the sound is offered again once it is back");
+        }
+        ended
+    };
+    Some(Sound { _sink: Background::keep(set_up, ended) })
 }
 
 #[cfg(test)]
@@ -540,15 +597,35 @@ mod tests {
         let (tell, told) = mpsc::channel();
         let (go, gate) = mpsc::channel::<()>();
         // A sound system that answers only once the picture is under way.
-        let sound = Background::start(move || {
+        let make = move || {
             gate.recv_timeout(Duration::from_secs(5)).ok()?;
             tell.send("made").unwrap();
-            Some(Made(tell))
-        });
+            Some(Made(tell.clone()))
+        };
+        let sound = Background::keep(make, |_| false);
         go.send(()).unwrap();
         assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok("made"));
         assert!(told.recv_timeout(Duration::from_millis(100)).is_err(), "kept while wanted");
         drop(sound);
         assert_eq!(told.try_recv(), Ok("put away"));
+    }
+
+    #[test]
+    fn the_sound_comes_back_after_the_sound_system_ended() {
+        let (tell, told) = mpsc::channel();
+        let mut made = 0;
+        let make = move || {
+            made += 1;
+            tell.send(made).unwrap();
+            Some(made)
+        };
+        // The first one ends soon after it is made, the second one stays.
+        let sound = Background::keep(make, |number| *number == 1);
+        assert_eq!(told.recv_timeout(Duration::from_secs(1)), Ok(1));
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(2));
+        assert!(told.recv_timeout(Duration::from_secs(2)).is_err(), "made again while it runs");
+        let began = Instant::now();
+        drop(sound);
+        assert!(began.elapsed() < Duration::from_secs(1), "a stop waits for the next try");
     }
 }
