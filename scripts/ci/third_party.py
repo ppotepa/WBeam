@@ -13,7 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PANEL = ROOT / "desktop/apps/desktop-tauri"
 MANIFESTS = [ROOT / "host/rust/Cargo.toml", PANEL / "src-tauri/Cargo.toml"]
-# Compiled into the streamer; their notices are at their head.
+# Compiled into the streamer; their notices are at their head, and the full
+# licence texts that those only name lie next to them.
 PROTOCOLS = ROOT / "host/rust/crates/wbeamd-streamer/protocols"
 NAMES = ("license", "licence", "copying", "notice", "unlicense")
 
@@ -66,6 +67,8 @@ def main() -> int:
             found[(name, version)] = licence
             for text in licence_texts(directory) if directory.is_dir() else []:
                 texts.setdefault(text, set()).add(f"{name} {version}")
+    for text in licence_texts(PROTOCOLS):
+        texts.setdefault(text, set()).add("Wayland protocols of kwin.xml")
     if len(found) < 50:
         print(f"only {len(found)} parts found, that can't be right", file=sys.stderr)
         return 1

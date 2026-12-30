@@ -29,7 +29,7 @@ echo '[fedora-setup][PASS] base dry run lists the runtime GStreamer, PipeWire an
 # --evdi-only is the EVDI part alone: no base packages, group or Android SDK.
 # Under pkexec the video group goes to the user named by PKEXEC_UID.
 nobody_uid="$(getent passwd nobody | cut -d: -f3)"
-bash "$ROOT_DIR/scripts/fedora-setup.sh" --help | grep -Fq -- '--evdi-only'
+bash "$ROOT_DIR/scripts/fedora-setup.sh" --help | grep -F -- '--evdi-only' >/dev/null
 env -u SUDO_USER PKEXEC_UID="$nobody_uid" \
   bash "$ROOT_DIR/scripts/fedora-setup.sh" --dry-run --yes --evdi-only > "$tmp/evdi-only.out"
 grep -Eq 'DRY-RUN: (sudo )?dnf install -y akmod-evdi' "$tmp/evdi-only.out"

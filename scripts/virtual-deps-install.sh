@@ -175,7 +175,7 @@ if ! with_sudo modprobe evdi initial_device_count=4 && ! with_sudo modprobe evdi
   echo "[virtual-deps] ERROR: EVDI module failed to load. Check Secure Boot, DKMS and kernel headers." >&2
   exit 1
 fi
-if command_exists lsmod && ! lsmod | grep -q '^evdi '; then
+if command_exists lsmod && ! lsmod | grep '^evdi ' >/dev/null; then
   echo "[virtual-deps] ERROR: EVDI is not loaded. A reboot or MOK enrollment may be required." >&2
   exit 1
 fi

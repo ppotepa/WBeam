@@ -110,15 +110,7 @@ impl DaemonCore {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
-        if capture_backend == "wlroots" {
-            // The daemon can be older than the desktop and lack these.
-            let env = infra::session_env::SessionEnv::read();
-            for name in ["WAYLAND_DISPLAY", "SWAYSOCK"] {
-                if let Some(value) = env.get(name) {
-                    cmd.env(name, value);
-                }
-            }
-        }
+        infra::session_env::SessionEnv::read().hand_to(cmd.as_std_mut());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

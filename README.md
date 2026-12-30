@@ -18,23 +18,27 @@
 </p>
 
 - **Extend the desktop** onto the device, or **mirror** a screen that you already have.
-- **Use the computer from it:** fingers, a pen with pressure, and a keyboard or mouse connected to the device.
+- **Use the computer from it:** fingers, a pen, and a keyboard or mouse connected to the device.
 - **Take the sound, the clipboard and files along**, if you want.
 - **Cable or Wi-Fi**, several devices at once, portrait or landscape.
-- **No driver and no account.** Nothing leaves your computer and your device.
+- **A cable is enough.** You can also use it without turning on Developer options on the device.
+- **No account, and on GNOME, KDE and Sway no driver.** What you see and type stays between your computer and your
+  device.
 
 ## What works where
 
-| Desktop | Extend | Mirror | Touch, pen, keys | Needs |
+| Desktop | Extend | Mirror | Touch and keys | Where it was tried |
 | --- | --- | --- | --- | --- |
-| GNOME 43 and newer | Yes | Yes | Yes | Nothing else |
-| KDE Plasma 6 | Yes | Yes | Yes | Nothing else |
-| Other Wayland desktops | With the [EVDI driver](docs/DRIVER.md) | Yes | Not yet | The driver |
+| GNOME 43 and newer | Yes | Yes | Yes | GNOME 43 and 49, in real sessions with a real tablet |
+| KDE Plasma 6 | Yes | Yes | Yes | Only in a container without a screen |
+| Sway | Yes | Yes, your desktop asks which screen | On the new display, fingers work as a mouse | Only in a container without a screen |
+| Other Wayland desktops | With the [EVDI driver](docs/DRIVER.md) | Yes, your desktop asks which screen | Not yet | Not tried |
 
-Packages are made for Debian 12 and 13, Ubuntu 24.04 and Fedora 43. Tried with a real tablet: GNOME 43 on Debian 12
-and GNOME 49 on Fedora 43. KDE was tried only without a real screen so far. X11 sessions are not supported.
+GNOME and KDE can also make the device your main screen. Packages are made for Debian 12 and 13, Ubuntu 24.04 and
+Fedora 43. X11 sessions are not supported.
 
-The device needs Android 5 or newer with a cable, and Android 11 or newer over Wi-Fi.
+The device needs Android 5 or newer with a cable, and Android 11 or newer over Wi-Fi. Touch and the shared clipboard
+need Android 7 or newer.
 
 ## Install
 
@@ -49,7 +53,20 @@ sudo apt install ./waybeam_*.deb        # Debian, Ubuntu
 sudo dnf install ./waybeam-*.rpm        # Fedora
 ```
 
-Then open **WayBeam** from the app menu.
+Then open **WayBeam** from the app menu. On KDE, log out and sign in again once before you extend the desktop.
+
+To get new versions with your system's updates, add the package source instead of downloading the file:
+
+```bash
+# Debian, Ubuntu
+sudo wget -O /etc/apt/keyrings/waybeam.asc https://ppotepa.github.io/WBeam/waybeam.asc
+sudo wget -O /etc/apt/sources.list.d/waybeam-stable.sources https://ppotepa.github.io/WBeam/waybeam-stable.sources
+sudo apt update && sudo apt install waybeam
+
+# Fedora
+sudo curl -fsSLo /etc/yum.repos.d/waybeam-stable.repo https://ppotepa.github.io/WBeam/waybeam-stable.repo
+sudo dnf install waybeam
+```
 
 ### From the source
 
@@ -92,6 +109,8 @@ device.
 | Tap, then press again and drag | Drag with the left button: select text or files, move things |
 | Tap with two fingers | Click with the right button |
 | Pinch | Zoom, in programs that can |
+
+On Sway the fingers work like a mouse, so there is no pinch and a slide does not move windows.
 
 > [!IMPORTANT]
 > Whoever holds the device can use your computer. You can switch touch off for each device in **Options**. What
