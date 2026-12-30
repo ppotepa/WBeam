@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark in one colour, for themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="24"
+        android:strokeLineCap="round"
+        android:pathData="M26,303L26,40C26,30 34,22 44,22L468,22C478,22 486,30 486,40L486,303" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="24"
+        android:strokeLineCap="round"
+        android:pathData="M69,242L445,242C452.7,242 459,248.3 459,256L459,468C459,475.7 452.7,482 445,482L69,482C61.3,482 55,475.7 55,468L55,256C55,248.3 61.3,242 69,242Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M283,219L334,220C336,158 299,112 238,112C212,112 190,117 172,126L166,106C190,86 220,76 252,76C332,76 392,138 392,220L442,224L360,346Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M140,455C146,405 196,370 256,370C316,370 366,405 372,455ZM220,427C220,420.4 214.6,415 208,415C201.4,415 196,420.4 196,427C196,433.6 201.4,439 208,439C214.6,439 220,433.6 220,427ZM316,427C316,420.4 310.6,415 304,415C297.4,415 292,420.4 292,427C292,433.6 297.4,439 304,439C310.6,439 316,433.6 316,427Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="11"
+        android:strokeLineCap="round"
+        android:pathData="M186,352L204,382M326,352L308,382" />
+</vector>
