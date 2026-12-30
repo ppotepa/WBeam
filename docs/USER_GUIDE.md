@@ -20,6 +20,19 @@
 The device appears in the panel by itself. Some devices, for example from Xiaomi, also need **Install via USB** in
 Developer options before the panel can put the app on them.
 
+### With a cable, without Developer options
+
+You can leave USB debugging off. Then you put the app on the device yourself, and files can only be sent from the
+device to the computer.
+
+1. On the device, open the [releases page](https://github.com/ppotepa/WBeam/releases/latest), download the file that
+   ends in `.apk` and open it. Android asks whether the browser may install apps.
+2. Connect the cable. The device appears in the panel as "USB, without debugging". Press **Connect**.
+3. On the device, allow WayBeam to open for this accessory.
+
+If the device does not appear, choose **File transfer** in the USB message on the device. This way was tried only with
+a pretend device so far.
+
 ### Over Wi-Fi
 
 You need Android 11 or newer, and the device and the computer in the same network. On the device, open

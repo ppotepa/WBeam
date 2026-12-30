@@ -1,6 +1,6 @@
 //! What stands in for `adb reverse` over a cable without USB debugging: the app
 //! opens connections to this computer's ports through one pair of byte streams.
-//! This is the computer's end; CONTRACT.md 14 describes both.
+//! This is the computer's end; docs/DEVELOPMENT.md describes both.
 //!
 //! A frame is channel u16, kind u8, length u32 (big endian) and the data.
 

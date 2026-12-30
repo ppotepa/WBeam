@@ -56,6 +56,7 @@ flowchart LR
 | `host/rust/crates/wbeamd-core` | Life of a session: start, watch, repair, stop, data rate |
 | `host/rust/crates/wbeamd-api` | Requests, answers and their limits |
 | `host/rust/crates/wbeamd-streamer` | Takes the picture, encodes and sends it; gives touch, pen, keys and mouse to the desktop |
+| `host/rust/crates/wbeamd-usb` | Devices on a cable without USB debugging: finding them, and the tunnel |
 | `shared/protocol` | The frames on the wire |
 | `desktop/apps/desktop-tauri/src` | The panel. `domain/` decides, `components/` draws |
 | `desktop/apps/desktop-tauri/src-tauri` | Its Rust side: adb, service, requests |
@@ -109,6 +110,24 @@ The app sends messages signed with the key, all numbers big endian:
 | 9 shown | number of the frame that was just drawn |
 
 Positions go from 0 to 65535 across the picture.
+
+### The tunnel on a cable without USB debugging
+
+The service switches the device to an Android accessory (requests 51 to 53) when the user presses **Connect**. One pair
+of byte streams then carries what `adb reverse` carries otherwise. A frame is channel u16, kind u8, length u32 and data:
+
+| Kind | Content |
+| --- | --- |
+| 1 open | port u16. Only the app opens, and only the control port and the port of its own session |
+| 2 data | up to 64 KiB |
+| 3 credit | u32: so many more bytes may come. Both sides begin with 256 KiB for each channel |
+| 4 close | both directions, no answer |
+| 5 control | channel 0, one JSON object |
+
+The app begins with `{"hello":1, …}`: name, Android version, size, density and the largest picture of its decoders. The
+service answers with `{"session":{…}}`, which holds what the app gets over adb when it is opened, and `{"end":true}`.
+The service may ask for a new hello with `{"hello":1}`. `scripts/ci/try-usb.sh` tries all this with a pretend device,
+`scripts/ci/try-tunnel.sh` tries both ends against each other.
 
 ### Service and streamer
 
