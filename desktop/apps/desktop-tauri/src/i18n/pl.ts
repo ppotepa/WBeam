@@ -20,6 +20,8 @@ export const pl: Catalogue = {
   "app.captureMirrorOnly": "Ten pulpit potrafi tylko powielić ekran. Żeby dodać nowy, {app} potrzebuje sterownika ekranu (EVDI).",
   "app.captureNone": "Ta sesja nie pozwala udostępniać ekranu, więc {app} potrzebuje sterownika ekranu (EVDI).",
   "app.captureSetUp": "Przygotuj sterownik",
+  "app.sessionTitle": "Z tej sesji pulpitu nie da się korzystać",
+  "app.sessionText": "Wyloguj się, wybierz na ekranie logowania sesję Wayland i zaloguj się ponownie.",
   "app.manyBlocked": "Żeby używać kilku urządzeń naraz, zainstaluj w Ustawieniach sterownik wirtualnego ekranu.",
   "app.extendAll": {
     one: "Rozszerz na {count} urządzenie naraz",
@@ -32,7 +34,6 @@ export const pl: Catalogue = {
   "app.addWireless": "Dodaj urządzenie przez Wi-Fi",
 
   "hint.portalAsks": "Przed startem pulpit poprosi o pozwolenie.",
-  "hint.cantExtend": "Sposób rozszerzania wybrany w Opcjach nie doda tu ekranu.",
   "hint.touch": "Dotykając urządzenia, sterujesz tym komputerem.",
   "hint.touchMirror": "Przy powielaniu dotyk na urządzeniu steruje tym komputerem.",
 
@@ -131,6 +132,7 @@ export const pl: Catalogue = {
   "many.needsDriver": "Do kilku urządzeń naraz potrzebny jest sterownik ekranu. Podłączaj po jednym.",
   "many.noBackend": "Ten komputer nie umie jeszcze dodać ekranu.",
 
+  "capture.gnome": "Własny ekran GNOME",
   "capture.evdi": "Sterownik wirtualnego ekranu (EVDI)",
   "capture.portal": "Udostępnianie ekranu pulpitu (Wayland Portal)",
   "capture.none": "brak",
@@ -166,6 +168,8 @@ export const pl: Catalogue = {
 
   "touch.title": "Dotyk",
   "touch.what": "Pozwala sterować komputerem z urządzenia, gdy rozszerza pulpit albo powiela ekran. Dla każdego urządzenia można to wyłączyć w jego Opcjach.",
+  "touch.readyExtended": "Gotowe dla rozszerzonego pulpitu.",
+  "touch.mirrorNeedsPermission": "Żeby dotykać powielonego ekranu, potrzebne jest jeszcze jedno pozwolenie.",
   "touch.gnomeOnly": "Dotyk działa na razie tylko w pulpicie GNOME.",
   "touch.permission": "Potrzebne jest pozwolenie dla całego Twojego konta. Potem każdy Twój program, nie tylko ten, może udawać klawiaturę i mysz. Steam ustawia to samo pozwolenie.",
   "touch.password": "System prosi o hasło administratora.",

@@ -9,15 +9,15 @@ export type AutoConnectDecision = {
 };
 
 // Do not advertise multi-device Wayland Portal until real concurrent session
-// support is verified. EVDI is selected for multi-device when it is available.
+// support is verified. Several devices need displays that start by themselves.
 export function decideAutoConnectBackend(
   probe: ProbeCapabilities,
   deviceCount: number,
 ): AutoConnectDecision {
   if (deviceCount < 1) return { backend: null, reason: t("many.none") };
-  const evdi = resolveSupportedBackend("evdi", probe);
   if (deviceCount > 1) {
-    if (evdi) return { backend: evdi, reason: "" };
+    const silent = resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("evdi", probe);
+    if (silent) return { backend: silent, reason: "" };
     return { backend: null, reason: t("many.needsDriver") };
   }
   const backend = resolveExtendBackend("auto", probe);

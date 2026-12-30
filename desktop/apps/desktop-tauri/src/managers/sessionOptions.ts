@@ -52,7 +52,7 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
   const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_SESSION_OPTIONS;
   return {
-    backend: oneOf(value.backend, ["auto", "evdi", "wayland_portal"], d.backend),
+    backend: oneOf(value.backend, ["auto", "gnome", "evdi", "wayland_portal"], d.backend),
     codec: oneOf(value.codec, ["h264", "h265"], d.codec),
     quality: oneOf(value.quality, ["adaptive", "manual"], d.quality),
     fps: clampInt(value.fps, 24, 120, d.fps),
@@ -91,25 +91,33 @@ export function isDefaultOptions(options: SessionOptions): boolean {
   return JSON.stringify(sanitizeOptions(options)) === JSON.stringify(DEFAULT_SESSION_OPTIONS);
 }
 
-// Only the desktop's own screen sharing can show an existing display. The EVDI
-// driver always adds a new one, so it can never mirror.
+// Only the desktop's own screen sharing can show an existing display. The other
+// ways always add a new one, so they can never mirror.
 export function resolveUseBackend(
   use: SessionUse, options: Pick<SessionOptions, "backend" | "touch" | "mainScreen">, probe: HostProbeBrief,
 ): SupportedCaptureBackend | null {
   if (use === "mirror") return resolveSupportedBackend("wayland_portal", probe);
-  // Only a display that the driver adds can take touches or become the main screen.
-  const needsDriver = (options.touch && probe.touch === "ready")
-    || (options.mainScreen && probe.touch !== undefined && probe.touch !== "unsupported");
-  const driver = options.backend === "auto" && needsDriver ? resolveSupportedBackend("evdi", probe) : null;
-  return driver ?? resolveExtendBackend(options.backend, probe);
+  // A saved way that this computer no longer has counts as Automatic.
+  const chosen = resolveExtendBackend(options.backend, probe) ? options.backend : "auto";
+  // Without GNOME's own display, only the driver's can take touches or become the main screen.
+  const needsDriver = !resolveSupportedBackend("gnome", probe)
+    && ((options.touch && probe.touch === "ready")
+      || (options.mainScreen && probe.touch !== undefined && probe.touch !== "unsupported"));
+  const driver = chosen === "auto" && needsDriver ? resolveSupportedBackend("evdi", probe) : null;
+  return driver ?? resolveExtendBackend(chosen, probe);
 }
 
-// Touch needs a display that the desktop knows: the one that the driver adds,
-// or the one that is mirrored. Only an added one can become the main screen.
+// An added display that the streamer can tell apart from the others.
+export function isOwnDisplay(backend: SupportedCaptureBackend | null): boolean {
+  return backend === "gnome" || backend === "evdi";
+}
+
+// Touch needs a display that the desktop knows: an added one of its own, or the
+// one that is mirrored. Only an added one can become the main screen.
 export function displayConfig(
   use: SessionUse, backend: SupportedCaptureBackend, options: SessionOptions,
 ): Pick<ConnectSessionConfig, "touch" | "mainScreen"> {
-  const added = use === "extend" && backend === "evdi";
+  const added = use === "extend" && isOwnDisplay(backend);
   return {
     ...(options.touch && (added || use === "mirror") ? { touch: true } : {}),
     ...(options.mainScreen && added ? { mainScreen: true } : {}),
@@ -117,11 +125,14 @@ export function displayConfig(
 }
 
 // Why touch can't work with this device, as the native side decides it.
-export function touchProblem(device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief): string {
+export function touchProblem(
+  device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
+): string {
   if (probe.touch === "unsupported") return t("touch.problemGnome");
   if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
   if (/:5555$|\._adb\._tcp/.test(device.serial)) return t("touch.problemUnencrypted");
-  if (probe.touch !== "ready") return t("touch.problemPermission");
+  // GNOME's own display takes touches without the permission.
+  if (probe.touch !== "ready" && backend !== "gnome") return t("touch.problemPermission");
   return "";
 }
 
@@ -133,13 +144,13 @@ export function startHint(
   probe: HostProbeBrief,
 ): string {
   const hints: string[] = [];
-  const canExtend = resolveExtendBackend("auto", probe) !== null;
-  const canMirror = resolveSupportedBackend("wayland_portal", probe) !== null;
   if (extendBackend === "wayland_portal") hints.push(t("hint.portalAsks"));
-  if (extendBackend === null && canExtend) hints.push(t("hint.cantExtend"));
-  const touch = options.touch && !touchProblem(device, probe);
-  if (touch && extendBackend === "evdi") hints.push(t("hint.touch"));
-  else if (touch && canMirror) hints.push(t("hint.touchMirror"));
+  if (options.touch && isOwnDisplay(extendBackend) && !touchProblem(device, probe, extendBackend)) {
+    hints.push(t("hint.touch"));
+  } else if (options.touch && resolveSupportedBackend("wayland_portal", probe)
+    && !touchProblem(device, probe, "wayland_portal")) {
+    hints.push(t("hint.touchMirror"));
+  }
   return hints.join(" ");
 }
 

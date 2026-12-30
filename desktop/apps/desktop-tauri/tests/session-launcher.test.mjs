@@ -144,6 +144,12 @@ test("several devices need the driver, one can use either method", () => {
   assert.equal(decideAutoConnectBackend(probe("other", ["other"]), 1).backend, null);
 });
 
+test("GNOME's own display needs no driver for one device or several", () => {
+  const gnome = probe("wayland_portal", ["gnome", "wayland_portal"], { portalCanExtend: false });
+  assert.equal(decideAutoConnectBackend(gnome, 1).backend, "gnome");
+  assert.equal(decideAutoConnectBackend(gnome, 2).backend, "gnome");
+});
+
 test("starting all devices keeps touch off where it was switched off", async () => {
   const { world, launcher } = await setup({
     devices: [device({ serial: "a", deviceId: "a" }), device({ serial: "b", deviceId: "b", streamPort: 5003 })],

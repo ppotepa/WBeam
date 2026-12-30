@@ -11,6 +11,7 @@ type EvdiSetup = ReturnType<typeof createEvdiSetup>;
 function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive: boolean }) {
   const doctor = () => props.setup.doctor();
   const install = () => props.setup.install();
+  onMount(() => { if (!props.setup.installing()) void props.setup.check(); });
   return (
     <section class="setting">
       <h3>{t("driver.title")}</h3>
@@ -100,6 +101,8 @@ function KeyboardChoice(props: { readonly keyboard: ScreenKeyboard }) {
 
 function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
+  // GNOME's own display takes touches without any permission.
+  readonly gnome: boolean;
   readonly keyboard: ScreenKeyboard;
   readonly onAllow: () => Promise<void>;
 }) {
@@ -120,14 +123,15 @@ function TouchSection(props: {
     <section class="setting">
       <h3>{t("touch.title")}</h3>
       <p class="hint">{t("touch.what")}</p>
-      <Show when={props.state === "ready"}>
-        <p class="notice ok" role="status">{t("driver.ready")}</p>
+      <Show when={props.state === "ready" || props.gnome}>
+        <p class="notice ok" role="status">{t(props.state === "ready" ? "driver.ready" : "touch.readyExtended")}</p>
         <KeyboardChoice keyboard={props.keyboard} />
       </Show>
       <Show when={props.state === "unsupported"}>
         <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
       <Show when={props.state === "setup"}>
+        <Show when={props.gnome}><p class="hint">{t("touch.mirrorNeedsPermission")}</p></Show>
         <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
@@ -146,6 +150,7 @@ export function SettingsDialog(props: {
   readonly serviceControls: JSX.Element;
   readonly setup: EvdiSetup;
   readonly streamsActive: boolean;
+  readonly driver: boolean;
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
@@ -155,7 +160,6 @@ export function SettingsDialog(props: {
   readonly onAllowTouch: () => Promise<void>;
   readonly onClose: () => void;
 }) {
-  onMount(() => { if (!props.setup.installing()) void props.setup.check(); });
   const methods = () => props.probe.availableBackends.filter(isSupportedCaptureMode).map(captureLabel).join(", ") || t("capture.none");
   const desktop = () => `${props.probe.desktop}, ${props.probe.session}`;
   // Closing while the installer runs would hide its result.
@@ -168,8 +172,13 @@ export function SettingsDialog(props: {
         <div class="dialog-body" tabindex="-1" data-initial-focus>
           <Show when={props.error}><p class="notice bad" role="alert">{props.error}</p></Show>
           {props.serviceControls}
-          <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />
-          <Show when={props.probe.reachable}><TouchSection state={props.probe.touch} keyboard={props.keyboard} onAllow={props.onAllowTouch} /></Show>
+          <Show when={props.driver}><EvdiSection setup={props.setup} streamsActive={props.streamsActive} /></Show>
+          <Show when={props.probe.reachable}>
+            <TouchSection
+              state={props.probe.touch} gnome={props.probe.availableBackends.includes("gnome")}
+              keyboard={props.keyboard} onAllow={props.onAllowTouch}
+            />
+          </Show>
           <section class="setting">
             <h3>{t("settings.language")}</h3>
             <div class="fields">

@@ -15,7 +15,9 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { WirelessDialog } from "./components/WirelessDialog";
 import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
-import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./managers/backendPolicy";
+import {
+  driverWanted, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+} from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
 import { HostApiManager } from "./managers/hostApiManager";
@@ -233,7 +235,14 @@ export default function App() {
             </section>
           </Show>
 
-          <Show when={session.service().active && session.hostProbe().reachable && !canExtend()}>
+          <Show when={session.service().active && session.hostProbe().reachable && !session.hostProbe().supported}>
+            <section class="setup" aria-labelledby="session-title">
+              <h2 id="session-title">{t("app.sessionTitle")}</h2>
+              <p>{t("app.sessionText")}</p>
+            </section>
+          </Show>
+
+          <Show when={session.service().active && session.hostProbe().reachable && session.hostProbe().supported && !canExtend()}>
             <section class="setup" aria-labelledby="capture-title">
               <h2 id="capture-title">{t("app.captureTitle")}</h2>
               <p>{t(canMirror() ? "app.captureMirrorOnly" : "app.captureNone")}</p>
@@ -326,6 +335,7 @@ export default function App() {
             await session.refreshSnapshot({ silent: true, forceDevices: false });
           }}
           streamsActive={streamsActive()}
+          driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== undefined}
           probe={session.hostProbe()}
           panelVersion={session.hostVersion()}
           serviceVersion={session.daemonVersion()}

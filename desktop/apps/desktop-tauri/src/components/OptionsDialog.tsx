@@ -1,10 +1,11 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { CaptureBackend, ConnectEncoderMode, DeviceBasic, HostProbeBrief, QualityMode } from "../types";
 import encoderOptions from "../config/connect-encoder-options.json";
-import { resolveExtendBackend, type SupportedCaptureBackend } from "../managers/backendPolicy";
+import { resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
-  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, resolveUseBackend, sizeForPreset, touchProblem, type SessionOptions,
+  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem,
+  type SessionOptions,
 } from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
@@ -26,17 +27,20 @@ export function OptionsDialog(props: {
   const [options, setOptions] = createSignal<SessionOptions>({ ...props.initial });
   const patch = (next: Partial<SessionOptions>) => setOptions((prev) => ({ ...prev, ...next }));
   const backend = createMemo(() => resolveUseBackend("extend", options(), props.probe));
-  const usable = (id: SupportedCaptureBackend) => resolveExtendBackend(id, props.probe) !== null;
+  // Only the ways that exist here are offered.
+  const ways = () => (["gnome", "evdi", "wayland_portal"] as const)
+    .filter((id) => resolveExtendBackend(id, props.probe) !== null);
+  const chosen = () => ways().find((id) => id === options().backend) ?? "auto";
   const touchHint = () => {
-    const problem = touchProblem(props.device, props.probe);
+    const problem = touchProblem(props.device, props.probe, backend());
     if (problem) return problem;
     if (isWirelessSerial(props.device.serial)) return t("options.touchWifi");
-    if (backend() !== "evdi") return t("options.touchMirrorOnly");
+    if (!isOwnDisplay(backend())) return t("options.touchMirrorOnly");
     return t("options.touchHint");
   };
   const mainScreenHint = () => {
     if (props.probe.touch === "unsupported") return t("options.mainGnomeOnly");
-    if (backend() !== "evdi") return t("options.mainNeedsDriver");
+    if (!isOwnDisplay(backend())) return t("options.mainNeedsDriver");
     return t("options.mainHint");
   };
   const sizeLabel = (id: string, label: string) => {
@@ -97,19 +101,20 @@ export function OptionsDialog(props: {
               </select>
               <small>{t("options.codecHint")}</small>
             </label>
-            <label>
-              <span>{t("options.backend")}</span>
-              <select id="backend" value={options().backend} onChange={(e) => patch({ backend: e.currentTarget.value as CaptureBackend })}>
-                <option value="auto">{t("options.auto")}</option>
-                <option value="evdi" disabled={!usable("evdi")}>{captureLabel("evdi")}</option>
-                <option value="wayland_portal" disabled={!usable("wayland_portal")}>{captureLabel("wayland_portal")}</option>
-              </select>
-              <small>
-                {backend()
-                  ? `${options().backend === "auto" ? `${t("options.backendNow", { label: captureLabel(backend() ?? "") })} ` : ""}${t(backend() === "evdi" ? "options.backendSilent" : "options.backendAsks")}`
-                  : t("options.backendNone")}
-              </small>
-            </label>
+            <Show when={ways().length > 1}>
+              <label>
+                <span>{t("options.backend")}</span>
+                <select id="backend" onChange={(e) => patch({ backend: e.currentTarget.value as CaptureBackend })}>
+                  <option value="auto" selected={chosen() === "auto"}>{t("options.auto")}</option>
+                  <For each={ways()}>{(id) => <option value={id} selected={chosen() === id}>{captureLabel(id)}</option>}</For>
+                </select>
+                <small>
+                  {backend()
+                    ? `${chosen() === "auto" ? `${t("options.backendNow", { label: captureLabel(backend() ?? "") })} ` : ""}${t(isOwnDisplay(backend()) ? "options.backendSilent" : "options.backendAsks")}`
+                    : t("options.backendNone")}
+                </small>
+              </label>
+            </Show>
           </div>
 
           <fieldset>

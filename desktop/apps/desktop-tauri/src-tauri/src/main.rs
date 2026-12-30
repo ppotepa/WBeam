@@ -303,14 +303,25 @@ fn append_log_line(path: &Path, line: &str, limit: u64) {
 
 /// Every `curl` goes to the service on this computer, never through a proxy.
 pub(crate) fn curl() -> Command {
+    curl_for(touch::runtime_dir().as_deref())
+}
+
+fn curl_for(runtime_dir: Option<&Path>) -> Command {
     let mut command = Command::new("curl");
     command.args(["--noproxy", "*"]);
+    // The service writes a new secret at each start and curl reads it for each
+    // request. From a file, because other users can read the arguments.
+    if let Some(header) = runtime_dir.map(|dir| dir.join("wbeam-api-header")).filter(|path| path.is_file()) {
+        let mut argument = std::ffi::OsString::from("@");
+        argument.push(header);
+        command.arg("-H").arg(argument);
+    }
     command
 }
 
 #[cfg(test)]
 mod panel_io_tests {
-    use super::{append_log_line, curl};
+    use super::{append_log_line, curl, curl_for};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -348,6 +359,31 @@ mod panel_io_tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "ok", "{output:?}");
+    }
+
+    #[test]
+    fn the_service_gets_the_secret_that_it_wrote_last() {
+        let dir = std::env::temp_dir().join(format!("wbeam-header-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/v1/status", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            [0, 1].map(|_| {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut request = [0; 1024];
+                let length = client.read(&mut request).unwrap();
+                let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                String::from_utf8_lossy(&request[..length]).into_owned()
+            })
+        });
+        for secret in ["first", "second"] {
+            std::fs::write(dir.join("wbeam-api-header"), format!("Authorization: Bearer {secret}\n")).unwrap();
+            assert!(curl_for(Some(&dir)).args(["-fsS", "--max-time", "2", &url]).status().unwrap().success());
+        }
+        let [first, second] = server.join().unwrap();
+        assert!(first.contains("Authorization: Bearer first\r\n"), "{first}");
+        assert!(second.contains("Authorization: Bearer second\r\n"), "{second}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -670,7 +706,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             items
                 .iter()
                 .filter_map(|v| v.as_str())
-                .filter(|backend| matches!(*backend, "evdi" | "wayland_portal"))
+                .filter(|backend| matches!(*backend, "gnome" | "evdi" | "wayland_portal"))
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
@@ -716,6 +752,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
 
 fn resolve_supported_capture_backend(
     requested: Option<&str>,
+    extends: bool,
     probe: &HostProbeBrief,
 ) -> Result<&'static str, String> {
     if !probe.reachable || !probe.supported {
@@ -724,6 +761,8 @@ fn resolve_supported_capture_backend(
     let available = |backend: &str| probe.available_backends.iter().any(|v| v == backend);
     let requested = requested.unwrap_or("auto").trim().to_ascii_lowercase();
     match requested.as_str() {
+        // GNOME's own display adds one. It can't show a screen that exists.
+        "gnome" | "" | "auto" if extends && available("gnome") => Ok("gnome"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -744,9 +783,16 @@ fn resolve_supported_capture_backend(
     }
 }
 
+/// Whether a start takes input from the device. GNOME's own display gets it
+/// through GNOME; the other ways need the permission for virtual devices, and
+/// a display that the desktop knows: the added one or the mirrored one.
+fn input_possible(backend: &str, extends: bool, permission: &str) -> bool {
+    backend == "gnome" || (permission == "ready" && (backend == "evdi" || !extends))
+}
+
 #[cfg(test)]
 mod capture_backend_policy_tests {
-    use super::{resolve_supported_capture_backend, HostProbeBrief};
+    use super::{input_possible, resolve_supported_capture_backend, HostProbeBrief};
 
     fn probe(default: &str, available: &[&str]) -> HostProbeBrief {
         HostProbeBrief {
@@ -766,29 +812,49 @@ mod capture_backend_policy_tests {
     #[test]
     fn explicit_evdi_is_not_blocked_by_portal_default() {
         let host = probe("wayland_portal", &["wayland_portal", "evdi"]);
-        assert_eq!(resolve_supported_capture_backend(Some("evdi"), &host).unwrap(), "evdi");
+        assert_eq!(resolve_supported_capture_backend(Some("evdi"), true, &host).unwrap(), "evdi");
     }
 
     #[test]
     fn a_way_of_capturing_that_the_panel_does_not_know_is_never_used() {
         let host = probe("other", &["other", "evdi"]);
-        assert_eq!(resolve_supported_capture_backend(Some("auto"), &host).unwrap(), "evdi");
-        assert!(resolve_supported_capture_backend(None, &probe("other", &["other"])).is_err());
-        assert!(resolve_supported_capture_backend(Some("other"), &host).is_err());
+        assert_eq!(resolve_supported_capture_backend(Some("auto"), true, &host).unwrap(), "evdi");
+        assert!(resolve_supported_capture_backend(None, true, &probe("other", &["other"])).is_err());
+        assert!(resolve_supported_capture_backend(Some("other"), true, &host).is_err());
     }
 
     #[test]
     fn explicit_unavailable_backend_is_rejected() {
         let host = probe("wayland_portal", &["wayland_portal"]);
-        assert!(resolve_supported_capture_backend(Some("evdi"), &host).is_err());
-        assert_eq!(resolve_supported_capture_backend(None, &host).unwrap(), "wayland_portal");
+        assert!(resolve_supported_capture_backend(Some("evdi"), true, &host).is_err());
+        assert_eq!(resolve_supported_capture_backend(None, true, &host).unwrap(), "wayland_portal");
+    }
+
+    #[test]
+    fn gnome_adds_displays_itself_and_mirrors_through_the_portal() {
+        let host = probe("wayland_portal", &["gnome", "wayland_portal", "evdi"]);
+        for requested in [None, Some("auto"), Some("gnome")] {
+            assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "gnome");
+        }
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+        assert!(resolve_supported_capture_backend(Some("gnome"), false, &host).is_err());
+        assert_eq!(resolve_supported_capture_backend(Some("evdi"), true, &host).unwrap(), "evdi");
+    }
+
+    #[test]
+    fn touch_needs_no_permission_on_gnomes_own_display() {
+        assert!(input_possible("gnome", true, "setup"));
+        assert!(!input_possible("evdi", true, "setup"));
+        assert!(input_possible("evdi", true, "ready"));
+        assert!(input_possible("wayland_portal", false, "ready"));
+        assert!(!input_possible("wayland_portal", true, "ready"));
     }
 
     #[test]
     fn offline_host_does_not_connect() {
         let mut host = probe("wayland_portal", &["wayland_portal"]);
         host.reachable = false;
-        assert!(resolve_supported_capture_backend(None, &host).is_err());
+        assert!(resolve_supported_capture_backend(None, true, &host).is_err());
     }
 }
 
@@ -943,7 +1009,6 @@ fn device_connect_blocking(
         effective_stream_port = 5000;
     }
     let host_probe = host_probe_brief_blocking();
-    let supported_backend = resolve_supported_capture_backend(connect_capture_backend.as_deref(), &host_probe)?;
     let start_patch = StartConfigPatch {
         profile: normalize_runtime_profile(connect_runtime_profile),
         encoder: normalize_encoder_name(connect_encoder),
@@ -954,6 +1019,9 @@ fn device_connect_blocking(
     let chosen_mode = display_mode.unwrap_or_else(|| "duplicate".to_string());
     let normalized_mode = chosen_mode.trim().to_lowercase();
     ensure_supported_display_mode(&serial, stream_port, effective_stream_port, &normalized_mode)?;
+    let extends = normalized_mode == "virtual_monitor";
+    let supported_backend =
+        resolve_supported_capture_backend(connect_capture_backend.as_deref(), extends, &host_probe)?;
     ui_service_log(
         "device_connect",
         "begin",
@@ -969,12 +1037,10 @@ fn device_connect_blocking(
         ),
     );
     connect_log(&serial, effective_stream_port, "device_connect begin");
-    let extends = normalized_mode == "virtual_monitor";
     // Both only where the streamer can tell which display the device shows.
-    let main_screen = main_screen == Some(true) && extends && supported_backend == "evdi";
+    let main_screen = main_screen == Some(true) && extends && matches!(supported_backend, "gnome" | "evdi");
     let wants_touch = touch == Some(true)
-        && (supported_backend == "evdi" || !extends)
-        && host_probe.touch == "ready"
+        && input_possible(supported_backend, extends, host_probe.touch)
         && match touch_blocked(&serial) {
             None => true,
             Some(reason) => {
@@ -982,8 +1048,8 @@ fn device_connect_blocking(
                 false
             }
         };
-    let touch_key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
-    adb_prepare_connect(&serial, effective_stream_port, touch_key.as_deref())?;
+    let key = touch::prepare(effective_stream_port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+    adb_prepare_connect(&serial, effective_stream_port, &key)?;
     connect_log(
         &serial,
         effective_stream_port,
@@ -1000,8 +1066,8 @@ fn device_connect_blocking(
     if let Some(port) = moved_port(&resp, effective_stream_port) {
         // Another device's stream got the port first. Set the app up for the one in use.
         connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
-        let touch_key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
-        adb_prepare_connect(&serial, port, touch_key.as_deref())?;
+        let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), wants_touch, main_screen)?;
+        adb_prepare_connect(&serial, port, &key)?;
         effective_stream_port = port;
     }
     ui_service_log(

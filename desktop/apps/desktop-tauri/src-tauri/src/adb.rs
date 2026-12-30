@@ -861,13 +861,13 @@ fn log_reverse_result(serial: &str, stream_port: u16, success_msg: String, failu
 pub(crate) fn launch_app(
     serial: &str,
     stream_port: u16,
-    touch_key: Option<&str>,
+    key: Option<&str>,
     wake: bool,
 ) -> Result<String, String> {
     let command = launch_command(serial, stream_port, wake);
-    match touch_key {
+    match key {
         None => adb_cmd(&["-s", serial, "shell", &command]),
-        Some(key) => adb_shell_with_secret(serial, &format!("{command} --es wbeam_touch_key {key}"), key),
+        Some(key) => adb_shell_with_secret(serial, &format!("{command} --es wbeam_key {key}"), key),
     }
 }
 
@@ -906,7 +906,7 @@ fn launch_command(serial: &str, stream_port: u16, wake: bool) -> String {
     )
 }
 
-pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Option<&str>) -> Result<(), String> {
+pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> Result<(), String> {
     const LEGACY_DEVICE_STREAM_PORT: u16 = 5002;
     let control_port = crate::wbeam_control_port();
     crate::connect_log(
@@ -1016,9 +1016,7 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Opt
         }
     }
 
-    // Without the tunnel the app refuses to send touches anyway.
-    let touch_key = touch_key.filter(|_| rev_stream_primary.is_ok());
-    let launch = launch_app(serial, stream_port, touch_key, true).map_err(|e| {
+    let launch = launch_app(serial, stream_port, Some(key), true).map_err(|e| {
         crate::connect_log(serial, stream_port, &format!("adb launch failed: {e}"));
         format!("@launch-failed|{e}")
     })?;

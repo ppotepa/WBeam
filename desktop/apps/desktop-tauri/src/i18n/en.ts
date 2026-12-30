@@ -20,6 +20,8 @@ export const en = {
   "app.captureMirrorOnly": "This desktop can only mirror a screen. To add one, {app} needs its display driver (EVDI).",
   "app.captureNone": "This desktop session can't share its screen, so {app} needs its display driver (EVDI).",
   "app.captureSetUp": "Set up the driver",
+  "app.sessionTitle": "This desktop session can't be used",
+  "app.sessionText": "Log out, choose a Wayland session on the login screen and sign in again.",
   "app.manyBlocked": "To use several devices at once, set up the virtual display driver in Settings.",
   "app.extendAll": { one: "Extend to {count} device at once", other: "Extend to {count} devices at once" },
   "app.startAllResult": "{started} started, {failed} failed, {skipped} skipped. The cards below show why.",
@@ -27,7 +29,6 @@ export const en = {
   "app.addWireless": "Add a device over Wi-Fi",
 
   "hint.portalAsks": "Your desktop asks for permission before it starts.",
-  "hint.cantExtend": "The way of extending chosen in Options can't add a display here.",
   "hint.touch": "Touching the device controls this computer.",
   "hint.touchMirror": "When you mirror, touching the device controls this computer.",
 
@@ -126,6 +127,7 @@ export const en = {
   "many.needsDriver": "Several devices at once need the display driver. Connect one device at a time.",
   "many.noBackend": "This computer can't add a display yet.",
 
+  "capture.gnome": "GNOME's own display",
   "capture.evdi": "Virtual display driver (EVDI)",
   "capture.portal": "Desktop screen sharing (Wayland Portal)",
   "capture.none": "none",
@@ -161,6 +163,8 @@ export const en = {
 
   "touch.title": "Touch",
   "touch.what": "Lets you use this computer from the device, when it extends the desktop or mirrors a screen. You can switch it off for each device in its Options.",
+  "touch.readyExtended": "Ready for an extended desktop.",
+  "touch.mirrorNeedsPermission": "To touch a mirrored screen, one more permission is needed.",
   "touch.gnomeOnly": "Touch works only on the GNOME desktop for now.",
   "touch.permission": "This needs a permission for your whole user account. Afterwards every program that you run can imitate a keyboard and a mouse, not only this one. Steam sets the same permission.",
   "touch.password": "Your system asks for an administrator password.",

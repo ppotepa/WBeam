@@ -70,7 +70,8 @@ test("a desktop that can't add a display extends with the driver", () => {
   const gnome43 = { portalCanExtend: false };
   const both = probe("wayland_portal", ["wayland_portal", "evdi"], gnome43);
   assert.equal(resolveUseBackend("extend", way("auto"), both), "evdi");
-  assert.equal(resolveUseBackend("extend", way("wayland_portal"), both), null);
+  // A saved way that can't add a display here counts as Automatic.
+  assert.equal(resolveUseBackend("extend", way("wayland_portal"), both), "evdi");
   assert.equal(resolveUseBackend("mirror", way("auto"), both), "wayland_portal");
   const portalOnly = probe("wayland_portal", ["wayland_portal"], gnome43);
   assert.equal(resolveUseBackend("extend", way("auto"), portalOnly), null);
@@ -97,9 +98,23 @@ test("touch and the main screen take the driver when the choice is automatic", (
   assert.equal(resolveUseBackend("extend", defaults, noDriver), "wayland_portal");
 });
 
+test("GNOME's own display adds the screen, with touch and as main screen, without the driver", () => {
+  const gnome = probe("wayland_portal", ["gnome", "wayland_portal", "evdi"], { portalCanExtend: true, touch: "setup" });
+  assert.equal(resolveUseBackend("extend", defaults, gnome), "gnome");
+  assert.equal(resolveUseBackend("extend", way("evdi"), gnome), "evdi");
+  assert.equal(resolveUseBackend("mirror", defaults, gnome), "wayland_portal");
+  const config = buildSessionConfig("extend", { ...defaults, mainScreen: true }, device(), "gnome");
+  assert.equal(config.touch, true);
+  assert.equal(config.mainScreen, true);
+  const testpad = device({ serial: "TESTPAD1", apiLevel: 34 });
+  assert.equal(touchProblem(testpad, gnome, "gnome"), "");
+  assert.match(touchProblem(testpad, gnome, "wayland_portal"), /permission/);
+  assert.match(startHint(testpad, defaults, "gnome", gnome), /^Touching the device controls this computer\.$/);
+});
+
 test("the reason why touch can't work is named", () => {
   const ready = probe(undefined, undefined, { touch: "ready" });
-  const problem = (over, host = ready) => touchProblem({ ...device(), serial: "TESTPAD1", apiLevel: 34, ...over }, host);
+  const problem = (over, host = ready) => touchProblem({ ...device(), serial: "TESTPAD1", apiLevel: 34, ...over }, host, "evdi");
   assert.equal(problem({}), "");
   assert.match(problem({ apiLevel: 23 }), /Android 7/);
   assert.match(problem({ serial: "192.168.1.20:5555" }), /not encrypted/);
