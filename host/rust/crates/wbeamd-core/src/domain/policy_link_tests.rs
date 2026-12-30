@@ -20,6 +20,11 @@ struct Way {
     /// Every so many seconds nothing arrives for half a second.
     stall_every: Option<u64>,
     decode_ms: f64,
+    /// The encoder puts out no less than this while the screen moves, however
+    /// low the rate, unless frames are left out.
+    floor_kbps: u32,
+    /// Frames are left out before the encoder, as the streamer does.
+    budget: bool,
     /// How long a frame takes to encode, when the screen moves and when not.
     encode_ms: (f64, f64),
     /// Beyond so many waiting frames the device drops the oldest.
@@ -33,6 +38,8 @@ const FAST: Way = Way {
     jitter_ms: 2.0,
     stall_every: None,
     decode_ms: 6.0,
+    floor_kbps: 3_800,
+    budget: true,
     encode_ms: (8.0, 8.0),
     device_holds: 60,
     rests: true,
@@ -43,6 +50,7 @@ struct Second {
     rate: u32,
     /// Of the frames that were shown in it.
     p95_ms: Option<f64>,
+    shown: usize,
     link: bool,
     other: bool,
 }
@@ -75,18 +83,23 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
     let (mut arrived, mut arrived_kbit) = (0u32, 0.0);
     let mut delays: Vec<f64> = Vec::new();
     let mut way_ms = f64::INFINITY;
+    // Kbit that came out of the encoder and that the rate has not carried off.
+    let mut owed = 0.0_f64;
     let mut run = Vec::new();
 
     for ms in 0..seconds * 1_000 {
         let t = ms as f64;
         let second = ms / 1_000;
+        owed = (owed - f64::from(rate.rate()) / 1_000.0).max(0.0);
         if t >= next_capture {
             let moving = !way.rests || second % 15 < 12;
             next_capture += if moving { 1_000.0 / FPS } else { 500.0 };
             let size = f64::from(rate.rate()) / FPS * (0.7 + 0.6 * random());
-            let kbit = if moving { size } else { size / 10.0 };
+            let kbit = if moving { size.max(f64::from(way.floor_kbps) / FPS) } else { size / 10.0 };
             let backlog: f64 = to_send.iter().map(|frame| frame.unsent).sum();
-            if backlog + kbit <= HIDDEN_KBIT + SOCKET_KBIT {
+            let left_out = way.budget && owed > f64::from(rate.rate()) * 0.15;
+            if !left_out && backlog + kbit <= HIDDEN_KBIT + SOCKET_KBIT {
+                owed = (owed + kbit).min(f64::from(rate.rate()) * 1.5);
                 let handed = t + if moving { way.encode_ms.0 } else { way.encode_ms.1 };
                 to_send.push_back(Frame { captured: t, handed, kbit, unsent: kbit });
             }
@@ -153,7 +166,7 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         };
         let backlog: f64 = to_send.iter().map(|frame| frame.unsent).sum();
         let waiting = ((backlog - HIDDEN_KBIT).max(0.0) * 125.0) as u64;
-        let mut now_at = Second { rate: rate.rate(), p95_ms, link: false, other: false };
+        let mut now_at = Second { rate: rate.rate(), p95_ms, shown: delays.len(), link: false, other: false };
         // As the service does: the first seconds of a stream change nothing.
         if second >= 8 {
             let queued = rate.queued(now);
@@ -200,12 +213,19 @@ fn row(name: &str, run: &[Second], under: f64) {
 fn a_connection_that_gets_slow_is_soon_quick_again() {
     let ten = run(&Way { capacity: |s| if s < 10 { 200_000 } else { 10_000 }, ..FAST }, 70);
     row("10 Mbit", &ten, 200.0);
-    let four = run(&Way { capacity: |s| if s < 10 { 200_000 } else { 4_000 }, ..FAST }, 70);
+    // As much to encode all the time: a rest would empty any queue.
+    let busy = Way { capacity: |s| if s < 10 { 200_000 } else { 4_000 }, rests: false, ..FAST };
+    let four = run(&busy, 70);
     row("4 Mbit", &four, 300.0);
     let (settled, after) = settles(&ten, 200.0);
     assert!(settled <= 6 && after < 300.0, "10 Mbit: {settled} s, {after} ms");
     let (settled, after) = settles(&four, 300.0);
-    assert!(settled <= 12, "4 Mbit: {settled} s, {after} ms");
+    assert!(settled <= 15, "4 Mbit: {settled} s, {after} ms");
+    assert!(four[LIMIT_AT + settled..].iter().all(|second| second.shown >= 8));
+    // An encoder that does not hold the rate fills the connection for good.
+    let stubborn = run(&Way { budget: false, ..busy }, 70);
+    row("4 Mbit, none left out", &stubborn, 300.0);
+    assert!(settles(&stubborn, 300.0).0 > 30);
 }
 
 #[test]
