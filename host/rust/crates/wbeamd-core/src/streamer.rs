@@ -76,6 +76,7 @@ impl DaemonCore {
                 "wayland_portal" => "wayland-portal",
                 "evdi" => "evdi",
                 "gnome" => "gnome",
+                "kde" => "kde",
                 _ => "auto",
             })
             .arg("--port")

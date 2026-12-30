@@ -154,6 +154,7 @@ impl DaemonCore {
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
             "evdi" => Ok(Some("evdi")),
             "gnome" => Ok(Some("gnome")),
+            "kde" => Ok(Some("kde")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -179,23 +180,18 @@ impl DaemonCore {
     pub(crate) async fn ensure_start_supported(
         &self,
         capture_backend: &str,
-        mode: display_backends::DisplayMode,
     ) -> Result<(), CoreError> {
         // Never fall back silently: the *selected* backend has to be present.
         let host = self.host.get();
         let reason = if host.session == host_probe::SessionKind::X11 {
             host.unsupported_reason()
-        } else if !matches!(capture_backend, "gnome" | "evdi" | "wayland_portal")
+        } else if !matches!(capture_backend, "gnome" | "kde" | "evdi" | "wayland_portal")
             || !host.supports_capture_backend(capture_backend)
         {
             format!(
                 "The capture backend '{capture_backend}' is not available on this computer. \
                  Choose Automatic in the device's options and start again."
             )
-        } else if capture_backend == "gnome" && mode != display_backends::DisplayMode::VirtualMonitor {
-            "GNOME's own display can only extend the desktop. Choose Extend, or leave the \
-             capture backend on Automatic."
-                .to_string()
         } else {
             return Ok(());
         };
@@ -265,16 +261,17 @@ impl DaemonCore {
     /// or else the best one of this computer for the mode.
     pub(crate) fn resolve_start_capture_backend(&self, launch: &LaunchRequest) -> String {
         let host = self.host.get();
-        // GNOME's own display can only extend the desktop.
         let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
+        // A display of the desktop's own, without a question to the user.
+        let own = || ["gnome", "kde"].into_iter().find(|name| host.supports_capture_backend(name));
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
                 .flatten()
         };
         let setting = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
         known(launch.capture_backend.as_deref())
-            .or_else(|| known(setting.as_deref()).filter(|name| extends || *name != "gnome"))
-            .or_else(|| (extends && host.supports_capture_backend("gnome")).then_some("gnome"))
+            .or_else(|| known(setting.as_deref()))
+            .or_else(|| extends.then(own).flatten())
             .unwrap_or(host.capture_mode_name())
             .to_string()
     }

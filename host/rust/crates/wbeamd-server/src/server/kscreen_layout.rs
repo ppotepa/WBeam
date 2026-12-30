@@ -1,20 +1,29 @@
 //! KDE's displays, through `kscreen-doctor`. A start changes the display that
 //! it added and no other one: the rest is how the user arranged the desktop.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
 /// kscreen-doctor answers at once, or it hangs.
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
+/// How KWin names the displays that the streamer asks for as `waybeam-<id>`.
+const OWN_DISPLAY: &str = "Virtual-waybeam-";
+/// How often the place of our own display is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// A turn of the device makes the display anew; this many looks without it mean
+/// that it is gone.
+const GONE_AFTER: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub(crate) struct KscreenOutput {
@@ -247,6 +256,9 @@ pub(crate) struct Kscreen {
     /// Starts take turns: a display that appears can only be told to be one's
     /// own while no other start adds one.
     turn: Arc<Mutex<()>>,
+    /// The task that looks after each of our own displays.
+    keepers: std::sync::Mutex<HashMap<String, JoinHandle<()>>>,
+    look_every: Duration,
 }
 
 impl Default for Kscreen {
@@ -255,6 +267,8 @@ impl Default for Kscreen {
             command: vec!["kscreen-doctor".into()],
             time_limit: ANSWER_WITHIN,
             turn: Arc::default(),
+            keepers: Default::default(),
+            look_every: LOOK_EVERY,
         }
     }
 }
@@ -306,6 +320,8 @@ impl Kscreen {
             command,
             time_limit: Duration::from_secs(5),
             turn: Arc::default(),
+            keepers: Default::default(),
+            look_every: LOOK_EVERY,
         }
     }
 
@@ -368,6 +384,8 @@ impl Kscreen {
                 .iter()
                 .filter(|o| o.connected && !before.contains(&o.name))
                 .filter(|o| output_name_looks_virtual(&o.name))
+                // KDE's own way makes these, and they have their keeper.
+                .filter(|o| !o.name.starts_with(OWN_DISPLAY))
                 .collect();
             match new.as_slice() {
                 [one] if output_active(one) => return Some(one.name.clone()),
@@ -396,6 +414,153 @@ impl Kscreen {
         self.apply(&build_virtual_extend_commands(&outputs, Some(&only)))
             .await
     }
+}
+
+/// KWin's name of the display of the device with this number.
+pub(crate) fn own_display_name(display_id: u32) -> String {
+    format!("{OWN_DISPLAY}{display_id}")
+}
+
+/// Where the place of a device's display is kept: `$XDG_STATE_HOME/wbeam`, or in
+/// `~/.local/state`, next to what GNOME's way keeps.
+pub(crate) fn place_file(display_id: u32) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute())
+    };
+    let state = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(state.join("wbeam").join(format!("kde-display-{display_id}")))
+}
+
+impl Kscreen {
+    /// Look after our own display from now on. Whoever did so before stops.
+    pub(crate) fn keep(self: &Arc<Self>, display_id: u32, main_screen: bool, wait: Duration) {
+        let name = own_display_name(display_id);
+        let (kscreen, kept) = (Arc::clone(self), name.clone());
+        let keeper = tokio::spawn(async move {
+            let memory = place_file(display_id);
+            kscreen
+                .keep_own_display(&kept, main_screen, memory.as_deref(), wait)
+                .await;
+        });
+        if let Some(old) = self.keepers().insert(name, keeper) {
+            old.abort();
+        }
+    }
+
+    /// Before a start: what the last one left must not take the new display, at
+    /// the place where KWin first puts it, for one that the user chose.
+    pub(crate) fn stop_keeping(&self, display_id: u32) {
+        if let Some(keeper) = self.keepers().remove(&own_display_name(display_id)) {
+            keeper.abort();
+        }
+    }
+
+    fn keepers(&self) -> std::sync::MutexGuard<'_, HashMap<String, JoinHandle<()>>> {
+        self.keepers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// For as long as our display `name` is there: back to where the user had
+    /// it, the main screen if wanted, and remember where the user moves it.
+    /// Never changes another display.
+    pub(crate) async fn keep_own_display(
+        &self,
+        name: &str,
+        main_screen: bool,
+        memory: Option<&Path>,
+        wait: Duration,
+    ) {
+        let deadline = Instant::now() + wait;
+        let outputs = loop {
+            let outputs = self.outputs().await.unwrap_or_default();
+            if outputs.iter().any(|o| o.name == name && output_active(o)) {
+                break outputs;
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(ASK_AGAIN_AFTER).await;
+        };
+        let mut commands = Vec::new();
+        let remembered = memory.and_then(read_place);
+        if let Some((x, y)) = remembered.and_then(|offset| back_to(&outputs, name, offset)) {
+            commands.push(format!("output.{name}.position.{x},{y}"));
+        }
+        if main_screen {
+            commands.push(format!("output.{name}.priority.1"));
+        }
+        if let Err(err) = self.apply(&commands).await {
+            warn!(error = %err, output = name, "cannot arrange the new display");
+        }
+        let Some(memory) = memory else {
+            return;
+        };
+        // Only a move from here on is the user's choice.
+        let mut last = offset_of(&self.outputs().await.unwrap_or_default(), name);
+        let mut missing = 0;
+        while missing < GONE_AFTER {
+            tokio::time::sleep(self.look_every).await;
+            let outputs = self.outputs().await.unwrap_or_default();
+            if !outputs.iter().any(|o| o.name == name && output_active(o)) {
+                missing += 1;
+                continue;
+            }
+            // A display that was made anew is where KWin put it.
+            let again = std::mem::take(&mut missing) > 0;
+            let now = offset_of(&outputs, name);
+            if now != last && !again {
+                if let Some(offset) = now {
+                    if let Err(err) = write_place(memory, offset) {
+                        warn!(error = %err, "cannot remember where the display is");
+                    }
+                }
+            }
+            last = now;
+        }
+    }
+}
+
+/// The screen that places count from: the desktop's first real one.
+fn anchor(outputs: &[KscreenOutput]) -> Option<&KscreenOutput> {
+    outputs
+        .iter()
+        .filter(|o| output_ready_for_layout(o) && !o.name.starts_with(OWN_DISPLAY))
+        .min_by_key(|o| (o.priority, &o.name))
+}
+
+fn offset_of(outputs: &[KscreenOutput], name: &str) -> Option<(i32, i32)> {
+    let ours = outputs.iter().find(|o| o.name == name)?;
+    let anchor = anchor(outputs)?;
+    Some((ours.x.saturating_sub(anchor.x), ours.y.saturating_sub(anchor.y)))
+}
+
+/// Where to move our display to have it at `offset` again. None if it is there,
+/// or would now cover another screen.
+fn back_to(outputs: &[KscreenOutput], name: &str, offset: (i32, i32)) -> Option<(i32, i32)> {
+    let anchor = anchor(outputs)?;
+    let mut ours = outputs.iter().find(|o| o.name == name)?.clone();
+    let place = (anchor.x.saturating_add(offset.0), anchor.y.saturating_add(offset.1));
+    if (ours.x, ours.y) == place {
+        return None;
+    }
+    (ours.x, ours.y) = place;
+    let covers = outputs
+        .iter()
+        .filter(|o| o.name != name && output_ready_for_layout(o))
+        .any(|other| rects_overlap(&ours, other));
+    (!covers).then_some(place)
+}
+
+fn read_place(memory: &Path) -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(memory).ok()?;
+    let (x, y) = text.trim().split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+fn write_place(memory: &Path, (x, y): (i32, i32)) -> io::Result<()> {
+    if let Some(dir) = memory.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(memory, format!("{x},{y}\n"))
 }
 
 fn covers_another(outputs: &[KscreenOutput], name: &str) -> bool {
@@ -479,6 +644,8 @@ fi
                 command: vec!["sh".into(), dir.join("kscreen-doctor").into()],
                 time_limit: Duration::from_secs(5),
                 turn: Arc::default(),
+                keepers: Default::default(),
+                look_every: Duration::from_millis(100),
             };
             let before = before.iter().map(|(name, ..)| name.to_string()).collect();
             Self {
@@ -499,6 +666,76 @@ fi
             std::fs::remove_dir_all(&self.dir).unwrap();
             (new, applied.lines().map(str::to_string).collect())
         }
+    }
+
+    /// Keeps our display until the list no longer has it, and says what it
+    /// changed. After a moment the user has it where `moved` says, then it is gone.
+    async fn kept(
+        desktop: Desktop,
+        main_screen: bool,
+        memory: &std::path::Path,
+        moved: &[Shown],
+    ) -> Vec<String> {
+        std::fs::write(desktop.dir.join("appears"), "1").unwrap();
+        let after = desktop.dir.join("after");
+        let (later, gone) = (listing(moved), listing(&[LAPTOP]));
+        let user = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            std::fs::write(&after, later).unwrap();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            std::fs::write(&after, gone).unwrap();
+        });
+        let keeping = desktop.kscreen.keep_own_display(
+            "Virtual-waybeam-7",
+            main_screen,
+            Some(memory),
+            Duration::from_secs(1),
+        );
+        tokio::time::timeout(Duration::from_secs(10), keeping)
+            .await
+            .expect("still keeping a display that is gone");
+        user.await.unwrap();
+        let applied = std::fs::read_to_string(desktop.dir.join("applied")).unwrap_or_default();
+        std::fs::remove_dir_all(&desktop.dir).unwrap();
+        applied.lines().map(str::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn the_kde_display_returns_to_where_the_user_had_it() {
+        let right = ("Virtual-waybeam-7", 1920, 0);
+        let left = ("Virtual-waybeam-7", -1920, 0);
+        let memory = std::env::temp_dir().join(format!("wbeam-kde-place-{}", std::process::id()));
+        let _ = std::fs::remove_file(&memory);
+
+        // Nothing to return to; the user moves it to the left.
+        let desktop = Desktop::new("keep-first", &[LAPTOP], &[LAPTOP, right]);
+        assert_eq!(kept(desktop, false, &memory, &[LAPTOP, left]).await, [""; 0]);
+        assert_eq!(std::fs::read_to_string(&memory).unwrap(), "-1920,0\n");
+
+        // The next start puts it back there and makes it the main screen.
+        let desktop = Desktop::new("keep-again", &[LAPTOP], &[LAPTOP, right]);
+        assert_eq!(
+            kept(desktop, true, &memory, &[LAPTOP, left]).await,
+            [
+                "output.Virtual-waybeam-7.position.-1920,0 output.Virtual-waybeam-7.priority.1"
+            ]
+        );
+        std::fs::remove_file(&memory).unwrap();
+    }
+
+    #[test]
+    fn a_remembered_place_never_covers_another_screen() {
+        let ours = ("Virtual-waybeam-7", 3840, 0);
+        let monitor = ("DVI-D-1", 1920, 0);
+        let outputs = parse_outputs(listing(&[LAPTOP, monitor, ours]).as_bytes()).unwrap();
+        assert_eq!(back_to(&outputs, "Virtual-waybeam-7", (1920, 0)), None);
+        assert_eq!(back_to(&outputs, "Virtual-waybeam-7", (0, 1080)), Some((0, 1080)));
+    }
+
+    #[tokio::test]
+    async fn another_start_does_not_take_the_kde_display_for_its_own() {
+        let desktop = Desktop::new("not-theirs", &[LAPTOP], &[LAPTOP, ("Virtual-waybeam-7", 0, 0)]);
+        assert_eq!(desktop.start(Arrange::Mirror).await, (None, Vec::new()));
     }
 
     #[test]

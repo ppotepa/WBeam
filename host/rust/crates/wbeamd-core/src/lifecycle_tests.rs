@@ -23,6 +23,7 @@ fn gnome_wayland() -> HostFacts {
         display: None,
         wayland_display: None,
         gnome_display: false,
+        kde_display: false,
     }
 }
 
@@ -880,8 +881,36 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
     assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
     assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
-    let refused = session.core.start_with(fps(30), mirror("gnome")).await;
-    assert!(refused.unwrap_err().to_string().contains("only extend"));
+    // Named for mirroring, GNOME shows the screen itself.
+    session.core.start_with(fps(30), mirror("gnome")).await.unwrap();
+    session.wait(3, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[2].starts_with("--capture-backend wayland-portal "), "{}", launches[2]);
+    assert!(launches[2].contains("--wayland-source-type monitor"), "{}", launches[2]);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn on_kde_that_allows_it_kde_itself_adds_and_mirrors_screens() {
+    let host = HostFacts {
+        desktop: DesktopFlavor::Kde,
+        kde_display: true,
+        ..gnome_wayland()
+    };
+    let session = Session::on(host, "kde-display", Some("1600x2560"), &streaming_stub());
+    session.plug("1600x2560", "device");
+    session.start_virtual(fps(30)).await;
+    session.wait(1, STATE_STREAMING).await;
+    let mirror = StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some("kde".to_string()),
+    };
+    session.core.start_with(fps(30), mirror).await.unwrap();
+    session.wait(2, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[0].starts_with("--capture-backend kde "), "{}", launches[0]);
+    assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
+    assert!(launches[1].contains("--wayland-source-type monitor"), "{}", launches[1]);
     session.core.stop().await.unwrap();
 }
 

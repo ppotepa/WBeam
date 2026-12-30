@@ -384,8 +384,7 @@ impl DaemonCore {
     ) -> Result<(), CoreError> {
         let requested_mode = launch.mode();
         let capture_backend = self.resolve_start_capture_backend(&launch);
-        self.ensure_start_supported(&capture_backend, requested_mode)
-            .await?;
+        self.ensure_start_supported(&capture_backend).await?;
         {
             // adb can take seconds; callers polling meanwhile must not see IDLE.
             let mut inner = self.inner.lock().await;
@@ -446,12 +445,16 @@ impl DaemonCore {
                 warn!(path = %restore_token_file.display(), error = %err, "cannot prepare the portal token file");
             }
         }
+        // To mirror, GNOME and KDE are asked the way the portal is: the streamer
+        // then shows the screen without a question.
+        let mirrors_itself =
+            matches!(capture_backend.as_str(), "gnome" | "kde") && !requested_mode.is_virtual();
         let cmd = self.build_streamer_command(
             rust_streamer_bin,
             &cfg,
             &launch_size,
             dpi,
-            &capture_backend,
+            if mirrors_itself { "wayland_portal" } else { &capture_backend },
             wayland_virtual_source,
             &restore_token_file,
         );
