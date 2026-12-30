@@ -493,7 +493,7 @@ pub(crate) enum Target {
 }
 
 /// Called once, as soon as the display is there.
-type Found = Box<dyn FnOnce(Placement) + Send>;
+type Found = Box<dyn FnOnce(Placement, &Monitor) + Send>;
 
 pub(crate) struct Follow {
     pub target: Target,
@@ -587,7 +587,7 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
             let placement = screen.map(|screen| layout.placement(screen));
             set(shared, placement);
             if let Some(found) = placement.and_then(|placement| Some((job.found.take()?, placement))) {
-                (found.0)(found.1);
+                (found.0)(found.1, monitor);
             }
             if main_screen.moved_away(&layout, monitor) {
                 if let Some(moved) = &mut job.main_screen {

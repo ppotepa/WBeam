@@ -17,7 +17,7 @@ use std::sync::{
     mpsc, Arc,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -39,6 +39,8 @@ use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(5);
 /// Set for the second try, so that there is no third.
 const SECOND_TRY: &str = "WBEAM_SECOND_TRY";
+/// Time for GNOME to set the mode of a new display.
+const NEW_MODE_SETTLES: Duration = Duration::from_secs(1);
 /// A turn of the device reports several sizes; only the last counts.
 const VIEW_SETTLES: Duration = Duration::from_millis(400);
 
@@ -66,6 +68,8 @@ struct Cast {
     ended: Arc<AtomicBool>,
     placement: SharedPlacement,
     mirror: bool,
+    /// The display, once GNOME shows it.
+    shown: Option<mpsc::Receiver<gnome::Monitor>>,
 }
 
 /// Follows the display of GNOME's session. A new one stays where the user put
@@ -91,14 +95,19 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
         }
         GnomeView::Mirror(monitor) => (gnome::Target::Known(monitor.clone()), None, None),
     };
+    let (display, shown) = mpsc::channel();
     let remote = cast.remote.clone();
-    let found: Option<Box<dyn FnOnce(gnome::Placement) + Send>> = if touch {
-        Some(Box::new(move |placement| input::warm_up(&remote, placement, mirror)))
+    let found: Option<Box<dyn FnOnce(gnome::Placement, &gnome::Monitor) + Send>> = if touch {
+        Some(Box::new(move |placement, monitor| {
+            input::warm_up(&remote, placement, mirror);
+            let _ = display.send(monitor.clone());
+        }))
     } else {
         None
     };
     let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
-    Some(Cast { remote: cast.remote.clone(), ended: Arc::clone(&cast.ended), placement, mirror })
+    let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
+    Some(Cast { remote, ended, placement, mirror, shown: Some(shown) })
 }
 
 /// Called when the user moves the top bar back.
@@ -112,7 +121,7 @@ fn forget_main_screen(port: u16, session: input::session::Session) -> Box<dyn Fn
 
 /// A missing permission or an unknown desktop must not cost the picture.
 async fn start_touch(
-    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture, cast: Option<&Cast>,
+    address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture, cast: Option<&mut Cast>,
     viewed: &Viewed,
 ) -> Option<TouchInput> {
     let session = input::session::read(address.port())?;
@@ -127,7 +136,11 @@ async fn start_touch(
         let placement = Arc::clone(&cast.placement);
         let viewed = Arc::clone(viewed);
         let port = address.port();
-        return Some(TouchInput::through_gnome(port, size, picture, &cast.remote, placement, viewed));
+        let (remote, display_id, shown) = (&cast.remote, cfg.display_id, cast.shown.take()?);
+        let input = TouchInput::through_gnome(
+            port, size, picture, remote, placement, viewed, display_id, shown,
+        );
+        return Some(input);
     }
     let extends = cfg.capture_backend == CaptureBackend::Evdi;
     let main_screen = session.main_screen && extends;
@@ -218,7 +231,7 @@ async fn run() -> Result<()> {
     let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
     let mut capture = prepare_capture(&cfg, args.monitor.as_deref()).await?;
     capture.announce_startup();
-    let cast = follow_cast(listen_address.port(), &cfg, &mut capture);
+    let mut cast = follow_cast(listen_address.port(), &cfg, &mut capture);
     let flows = Arc::new(AtomicBool::new(false));
     if cast.is_some() {
         expect_a_picture(Arc::clone(&flows));
@@ -232,7 +245,7 @@ async fn run() -> Result<()> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
     let viewed = Viewed::default();
-    let touch = start_touch(listen_address, &cfg, &capture, cast.as_ref(), &viewed).await;
+    let touch = start_touch(listen_address, &cfg, &capture, cast.as_mut(), &viewed).await;
     // Without the right to control there is still a reader for the app's size.
     let allowed = input::session::read(listen_address.port()).is_some_and(|session| session.touch);
     let touch_bit = if touch.is_some() && allowed { HELLO_TOUCH } else { 0 };
@@ -296,7 +309,8 @@ async fn run() -> Result<()> {
     // GNOME's own session needs watching: the size of the app, and whether the
     // user ended the sharing.
     let timer = cast.as_ref().map(|cast| {
-        let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast.mirror);
+        let flows = Arc::clone(&flows);
+        let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast.mirror, flows);
         let ended = Arc::clone(&cast.ended);
         let (main_loop, failure) = (main_loop.clone(), Rc::clone(&failure));
         glib::timeout_add_local(Duration::from_millis(100), move || {
@@ -366,23 +380,58 @@ struct Resize {
     source: Option<gst::Element>,
     encoder: mpsc::Sender<(u32, u32)>,
     viewed: Viewed,
+    fps: u32,
+    flows: Arc<AtomicBool>,
+    /// When to lift the limit of the frame rate again.
+    lift: Option<Instant>,
+    lifted: bool,
 }
 
 impl Resize {
     fn new(
         cfg: &ResolvedConfig, pipeline: &gst::Pipeline, encoder: mpsc::Sender<(u32, u32)>,
-        viewed: Viewed, mirror: bool,
+        viewed: Viewed, mirror: bool, flows: Arc<AtomicBool>,
     ) -> Self {
         let size = (cfg.width, cfg.height);
         // A mirrored screen keeps its size.
         let source = pipeline.by_name(NEW_DISPLAY_SIZE).filter(|_| !mirror);
-        Self { allowed: size, now: size, share: None, source, encoder, viewed }
+        let fps = cfg.fps;
+        let lifted = false;
+        Self { allowed: size, now: size, share: None, source, encoder, viewed, fps, flows, lift: None, lifted }
     }
 
-    fn follow_view(&mut self) {
+    /// GNOME gives a new display the refresh rate of the first limit, and then
+    /// drops every frame that comes a moment early. The higher limit that
+    /// follows keeps the refresh rate and lets all frames through.
+    fn lift_rate_limit(&mut self) {
+        if self.lifted || !self.flows.load(Ordering::Acquire) {
+            return;
+        }
+        let at = *self.lift.get_or_insert_with(|| Instant::now() + NEW_MODE_SETTLES);
+        if Instant::now() >= at {
+            self.ask(self.now, self.fps * 2);
+            self.lifted = true;
+        }
+    }
+
+    fn ask(&self, (width, height): (u32, u32), rate: u32) {
         let Some(source) = &self.source else {
             return;
         };
+        let mut caps = source.property::<gst::Caps>("caps");
+        if let Some(wanted) = caps.make_mut().structure_mut(0) {
+            wanted.set("width", width as i32);
+            wanted.set("height", height as i32);
+            wanted.set("max-framerate", gst::Fraction::new(rate as i32, 1));
+        }
+        source.set_property("caps", caps);
+    }
+
+    fn follow_view(&mut self) {
+        if self.source.is_none() {
+            return;
+        }
+        self.lift_rate_limit();
         let settled = self
             .viewed
             .lock()
@@ -396,12 +445,9 @@ impl Resize {
         let Some(size) = picture_size(self.allowed, share, view, self.now) else {
             return;
         };
-        let mut caps = source.property::<gst::Caps>("caps");
-        if let Some(wanted) = caps.make_mut().structure_mut(0) {
-            wanted.set("width", size.0 as i32);
-            wanted.set("height", size.1 as i32);
-        }
-        source.set_property("caps", caps);
+        // The new size gets the display's own refresh rate, then the higher limit.
+        self.ask(size, self.fps);
+        (self.lift, self.lifted) = (None, false);
         let _ = self.encoder.send(size);
         self.now = size;
     }

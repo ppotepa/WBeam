@@ -31,6 +31,8 @@ const MAY_BE_LATE: Duration = Duration::from_millis(40);
 pub(super) struct View {
     /// For the touch screen, which belongs to the display.
     touch: Area,
+    /// For the pen's own tablet, a device that belongs to the display too.
+    tablet: Area,
     /// As the user sees the display. For the mouse, which belongs to the desktop.
     upright: Area,
     placement: Placement,
@@ -39,6 +41,13 @@ pub(super) struct View {
 }
 
 impl View {
+    /// For input through GNOME's own session, which counts from the display's
+    /// corner. A tablet of ours still is a device, and turned like the screen.
+    pub(super) fn within_session(picture: Picture, placement: Placement) -> Self {
+        let tablet = Self::new(picture, placement).touch;
+        Self { tablet, ..Self::new(picture, placement.within()) }
+    }
+
     pub(super) fn new(picture: Picture, placement: Placement) -> Self {
         let turn = placement.turn;
         let (touch, upright) = match picture {
@@ -60,7 +69,7 @@ impl View {
             (width, height) if turn % 2 == 1 => (height, width),
             pixels => pixels,
         });
-        Self { touch, upright, placement, picture }
+        Self { touch, tablet: touch, upright, placement, picture }
     }
 
     /// On a scale of 0 to 65535 across the whole desktop.
@@ -140,6 +149,8 @@ pub(super) struct Controls<S> {
     /// A real pen with pressure. Without it the pen is the mouse.
     pub(super) tablet: Option<S>,
     pub(super) keyboard: Option<S>,
+    /// Types the text of an on-screen keyboard, where the desktop can.
+    pub(super) typist: Option<S>,
     /// The tool in range of the tablet, and whether its tip is down.
     tool: Option<u16>,
     tip: bool,
@@ -166,6 +177,7 @@ impl<S: EventSink> Controls<S> {
             latest: None,
             tablet: None,
             keyboard: None,
+            typist: None,
             tool: None,
             tip: false,
             pen_buttons: 0,
@@ -179,7 +191,8 @@ impl<S: EventSink> Controls<S> {
         let in_range = state.flags & pen::IN_RANGE != 0;
         let eraser = state.flags & pen::ERASER != 0;
         let at = Contact { id: 0, x: state.x, y: state.y };
-        let (place, inside) = view.touch.locate(at);
+        let area = if self.tablet.is_some() { view.tablet } else { view.touch };
+        let (place, inside) = area.locate(at);
         // A tip that comes down on a border does nothing.
         let tip = in_range && state.flags & pen::TIP != 0 && (inside || self.tip);
         let first = in_range && state.flags & pen::FIRST_BUTTON != 0;
@@ -278,8 +291,8 @@ impl<S: EventSink> Controls<S> {
     }
 
     pub(super) fn text(&mut self, text: &str) {
-        if let Some(keyboard) = &mut self.keyboard {
-            keyboard.type_text(text);
+        if let Some(typist) = &mut self.typist {
+            typist.type_text(text);
         }
     }
 
@@ -289,6 +302,13 @@ impl<S: EventSink> Controls<S> {
         for key in self.keys.clone() {
             result = result.and(self.key(key, false));
         }
+        self.wheel = (0, 0);
+        result.and(self.release_pointers())
+    }
+
+    /// Lifts the pen and releases the buttons of the pen and the mouse.
+    pub(super) fn release_pointers(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
         if let (Some(tool), Some(tablet)) = (self.tool.take(), &mut self.tablet) {
             result = result.and(lift_tool(tablet, tool));
         }
@@ -297,7 +317,6 @@ impl<S: EventSink> Controls<S> {
             result = result.and(mouse.buttons(&mut self.buttons, 0));
         }
         self.tip = false;
-        self.wheel = (0, 0);
         result
     }
 
@@ -541,6 +560,21 @@ pub(super) mod tests {
         assert_eq!(ours, [(1, 2), (8, 1), (9, 8), (2, 9)]);
         let mirrored = Picture::Mirrored { scaled_to: None };
         assert!((0..8).all(|turn| place(mirrored, turn) == (1, 2)));
+    }
+
+    #[test]
+    fn the_pen_of_a_turned_screen_lands_where_it_points() {
+        // Mirrored and upright in the picture; the screen itself is turned.
+        let placement = Placement { turn: 1, ..RIGHT };
+        let mirrored = Picture::Mirrored { scaled_to: None };
+        let mut controls = Controls::recorded();
+        controls.tablet = Some(Recorder::default());
+        let view = View::within_session(mirrored, placement);
+        controls.pen(view, pen_at(pen::IN_RANGE, 0, 0)).unwrap();
+        let events = controls.tablet.as_mut().unwrap().take();
+        let at = |code| events.iter().find(|e| e.1 == code).unwrap().2;
+        // The left middle of the picture, as the turned device counts it.
+        assert_eq!((at(code::ABS_X), at(code::ABS_Y)), (32_768, 65_535));
     }
 
     #[test]
