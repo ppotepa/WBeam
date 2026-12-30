@@ -48,6 +48,12 @@ public class ClientMessagesTest {
     }
 
     @Test
+    public void theClipboardIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("0700075761794265616d8ef804663e38c2d0dcffe55c63c90e09",
+                hex(ClientMessages.seal(KEY, SESSION, 7, ClientMessages.clipboard("WayBeam"))));
+    }
+
+    @Test
     public void theBytesAreThoseTheComputerExpects() throws Exception {
         // The same bytes are in the test of wire.rs.
         byte[] two = ClientMessages.start(0x70a0b0c0dL, 2);

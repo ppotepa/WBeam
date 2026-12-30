@@ -121,6 +121,11 @@ public final class MessageSender {
         replace(ClientMessages.view(width, height));
     }
 
+    /** The text now on this device's clipboard, at most 60000 bytes of it. */
+    public synchronized void clipboard(String text) {
+        replace(ClientMessages.clipboard(text));
+    }
+
     public void shown(long seq) {
         shown(seq, nowMs());
     }

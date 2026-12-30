@@ -5,6 +5,7 @@ import android.view.Surface;
 
 import com.wbeam.BuildConfig;
 import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.AuxSink;
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.StatusListener;
 import com.wbeam.input.MessageSender;
@@ -47,6 +48,7 @@ public final class H264TcpPlayer {
     private static final int  HELLO_CODEC_HEVC        = 0x01;
     private static final int  HELLO_INPUT             = 0x04;
     private static final int  HELLO_AUTH              = 0x08;
+    private static final int  HELLO_CLIPBOARD         = 0x80;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
 
@@ -72,6 +74,7 @@ public final class H264TcpPlayer {
     private volatile Socket  socket;
     private volatile MessageSender sender;
     private volatile boolean inputAllowed;
+    private volatile boolean clipboardShared;
     /** The size of the picture area, guarded by this. */
     private int              viewWidth;
     private int              viewHeight;
@@ -186,11 +189,23 @@ public final class H264TcpPlayer {
                 video.width, video.height, video.fps));
         statusListener.onVideoSize(video.width, video.height);
         startMessages(hello.flags, hello.sessionId);
+        // Not over the network, where nothing protects the connection.
+        boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0 && isLoopback(HOST);
+        clipboardShared = clipboard;
+        AuxSink aux = new AuxSink() {
+            @Override
+            public void onClipboard(String text) {
+                if (clipboard) {
+                    statusListener.onClipboard(text);
+                }
+            }
+        };
 
         FramedVideoDecodeLoop decodeLoop = new FramedVideoDecodeLoop(
                 TAG,
                 surface,
                 statusListener,
+                aux,
                 new PlayerRuntimeState(),
                 video,
                 new NoPresentWatchdog(
@@ -353,10 +368,16 @@ public final class H264TcpPlayer {
         return inputAllowed ? sender : null;
     }
 
+    /** Takes this device's clipboard; null when the computer does not share it. */
+    public MessageSender clipboardSender() {
+        return clipboardShared ? sender : null;
+    }
+
     private void closeSocket() {
         MessageSender old = sender;
         sender = null;
         inputAllowed = false;
+        clipboardShared = false;
         if (old != null) {
             old.close();
         }

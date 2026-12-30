@@ -86,6 +86,11 @@ public final class MainStreamCoordinator {
         return player == null ? null : player.inputSender();
     }
 
+    /** Takes this device's clipboard; null when the computer does not share it. */
+    public MessageSender clipboardSender() {
+        return player == null ? null : player.clipboardSender();
+    }
+
     /** Elapsed-realtime of the newest frame shown on this device, 0 when there is none. */
     public long getLastPresentAtMs() {
         return player == null ? 0L : player.getLastPresentAtMs();

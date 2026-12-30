@@ -1,5 +1,6 @@
 package com.wbeam;
 
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,6 +36,8 @@ import com.wbeam.input.Keys;
 import com.wbeam.input.MessageSender;
 import com.wbeam.input.PictureInput;
 import com.wbeam.input.TypingView;
+import com.wbeam.share.ClipboardSync;
+import com.wbeam.share.SystemClipboard;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -81,6 +84,11 @@ public class MainActivity extends AppCompatActivity {
 
     private SurfaceView previewSurface;
     private TypingView typing;
+    private ClipboardManager clipboardManager;
+    private ClipboardSync clipboard;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardChanged = this::shareClipboard;
+    /** The connection that shared the clipboard when it was looked at last. */
+    private MessageSender clipboardConnection;
     /** Height of the on-screen keyboard, 0 while it is closed. */
     private int keyboardHeight;
     private Surface surface;
@@ -105,6 +113,8 @@ public class MainActivity extends AppCompatActivity {
         }
         setContentView(R.layout.activity_main);
 
+        clipboardManager = getSystemService(ClipboardManager.class);
+        clipboard = new ClipboardSync(new SystemClipboard(clipboardManager));
         bindViews();
         immersiveModeController.enterFullscreen();
         ClientMetricsReporter metricsReporter = new ClientMetricsReporter(telemetryExecutor);
@@ -141,6 +151,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        clipboardManager.addPrimaryClipChangedListener(clipboardChanged);
         statusPoller.start();
     }
 
@@ -153,6 +164,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onStop() {
+        clipboardManager.removePrimaryClipChangedListener(clipboardChanged);
         statusPoller.stop();
         super.onStop();
     }
@@ -173,6 +185,10 @@ public class MainActivity extends AppCompatActivity {
         PictureInput input = hasFocus || streamCoordinator == null ? null : input();
         if (input != null) {
             input.releaseAll();
+        }
+        clipboard.setFocused(hasFocus);
+        if (streamCoordinator != null) {
+            shareClipboard();
         }
     }
 
@@ -260,6 +276,11 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private void shareClipboard() {
+        MessageSender connection = streamCoordinator.clipboardSender();
+        clipboard.check(connection == null ? null : connection::clipboard);
     }
 
     // ── Views ──────────────────────────────────────────────────────────────────
@@ -522,6 +543,11 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onClipboard(String text) {
+                clipboard.fromComputer(text);
+            }
+
+            @Override
             public void onPlayerMetrics(ClientMetricsSample sample) {
                 liveStats.onPlayerSample(sample.presentFps, sample.recvBps, SystemClock.elapsedRealtime());
                 metricsReporter.push(sample);
@@ -549,6 +575,10 @@ public class MainActivity extends AppCompatActivity {
         immersiveModeController.setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();
         boolean touch = input() != null;
+        if (streamCoordinator.clipboardSender() != clipboardConnection) {
+            clipboardConnection = streamCoordinator.clipboardSender();
+            shareClipboard();
+        }
         liveBar.setTouchMode(touch);
         previewSurface.setContentDescription(
                 getString(touch ? R.string.live_picture_touch : R.string.live_picture));

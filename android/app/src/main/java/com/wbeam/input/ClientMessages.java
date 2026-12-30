@@ -25,6 +25,7 @@ final class ClientMessages {
     static final int TYPE_KEY = 4;
     static final int TYPE_TEXT = 5;
     static final int TYPE_MOUSE = 6;
+    static final int TYPE_CLIPBOARD = 7;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
     /** The version of the video connection that AUTH names. */
@@ -90,6 +91,10 @@ final class ClientMessages {
                 .putShort((short) x).putShort((short) y).putShort((short) pressure)
                 .put((byte) tiltX).put((byte) tiltY)
                 .array();
+    }
+
+    static byte[] clipboard(String text) {
+        return utf8(TYPE_CLIPBOARD, text);
     }
 
     static byte[] text(String text) {
