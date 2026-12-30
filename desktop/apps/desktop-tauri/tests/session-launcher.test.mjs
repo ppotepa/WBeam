@@ -139,7 +139,7 @@ test("several devices need the driver, one can use either method", () => {
   const portal = probe("wayland_portal", ["wayland_portal"]);
   assert.equal(decideAutoConnectBackend(probe(), 2).backend, "evdi");
   assert.equal(decideAutoConnectBackend(portal, 2).backend, null);
-  assert.match(decideAutoConnectBackend(portal, 2).reason, /require EVDI/);
+  assert.match(decideAutoConnectBackend(portal, 2).reason, /display driver/);
   assert.equal(decideAutoConnectBackend(portal, 1).backend, "wayland_portal");
   assert.equal(decideAutoConnectBackend(probe("other", ["other"]), 1).backend, null);
 });

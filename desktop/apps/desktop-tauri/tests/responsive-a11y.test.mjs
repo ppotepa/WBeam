@@ -48,12 +48,8 @@ test("keyboard focus is visible and animation can be reduced", () => {
   assert.match(css, /prefers-reduced-motion/);
   // Several cards can be on screen, so each start button names its device.
   const card = read("../src/components/DeviceCard.tsx");
-  assert.match(card, /aria-label=\{`Extend desktop to \$\{props\.device\.model\}`\}/);
-  assert.match(card, /aria-label=\{`Mirror a screen on \$\{props\.device\.model\}`\}/);
-});
-
-test("the touch hint names the control that is really used", () => {
-  assert.match(app, /if \(touch && extendBackend === "evdi"\) hints\.push\("Touching the device controls this computer\."\);\s+else if \(touch && canMirror\(\)\) hints\.push\("When you mirror, touching the device controls this computer\."\);/);
+  assert.match(card, /aria-label=\{t\("card\.extendTo", \{ name: props\.device\.model \}\)\}/);
+  assert.match(card, /aria-label=\{t\("card\.mirrorOn", \{ name: props\.device\.model \}\)\}/);
 });
 
 test("only the state title announces itself, not the figures that change every second", () => {

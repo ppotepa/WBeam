@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 // The daemon says which process ended and how, then the reason. Only the
 // reason helps on a device card; the rest is in the log.
 export function plainError(value: string): string {
@@ -9,9 +11,9 @@ export function plainError(value: string): string {
 }
 
 export function captureLabel(mode: string): string {
-  if (mode === "evdi") return "Virtual display driver (EVDI)";
-  if (mode === "wayland_portal") return "Desktop screen sharing (Wayland Portal)";
-  return "none";
+  if (mode === "evdi") return t("capture.evdi");
+  if (mode === "wayland_portal") return t("capture.portal");
+  return t("capture.none");
 }
 
 export function isSupportedCaptureMode(mode: string): boolean {

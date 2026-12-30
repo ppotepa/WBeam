@@ -71,12 +71,12 @@ pub(crate) fn prepare(
         return Ok(None);
     };
     let key = if touch {
-        Some(new_key().map_err(|e| format!("Could not make a key for touch: {e}"))?)
+        Some(new_key().map_err(|e| format!("@session-file|{e}"))?)
     } else {
         None
     };
     write_session(&dir, stream_port, &contents(device_id, key.as_deref(), main_screen))
-        .map_err(|e| format!("Could not save the session details: {e}"))?;
+        .map_err(|e| format!("@session-file|{e}"))?;
     Ok(key)
 }
 
@@ -114,10 +114,7 @@ pub(crate) async fn touch_allow() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let wbeam = crate::repo_root().join("wbeam");
         if !crate::service::command_exists("pkexec") {
-            return Err(format!(
-                "This computer has no window for the administrator password (pkexec). Run this in a terminal instead: sudo '{}' deps touch install",
-                wbeam.display()
-            ));
+            return Err(format!("@no-pkexec|'{}'", wbeam.display()));
         }
         let mut command = Command::new("pkexec");
         command.arg(wbeam).args(["deps", "touch", "install"]);
@@ -129,8 +126,8 @@ pub(crate) async fn touch_allow() -> Result<(), String> {
         crate::ui_service_log("touch_allow", "error", &reason);
         Err(match output.status.code() {
             // From the pkexec manual: dismissed, or not authorized.
-            Some(126 | 127) => "The administrator password was not given, so nothing changed.".to_string(),
-            _ => format!("Touch could not be set up: {reason}"),
+            Some(126 | 127) => "@no-password".to_string(),
+            _ => format!("@touch-setup|{reason}"),
         })
     })
     .await
@@ -166,7 +163,7 @@ pub(crate) async fn set_screen_keyboard(on: bool) -> Result<(), String> {
         let value = if on { "true" } else { "false" };
         gsettings(&["set", KEYBOARD[0], KEYBOARD[1], value])
             .map(|_| ())
-            .map_err(|e| format!("GNOME did not change its on-screen keyboard: {e}"))
+            .map_err(|e| format!("@keyboard|{e}"))
     })
     .await
     .map_err(|e| format!("keyboard worker failed: {e}"))?

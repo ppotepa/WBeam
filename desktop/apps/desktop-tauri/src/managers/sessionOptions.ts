@@ -2,6 +2,7 @@ import type {
   CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, QualityMode,
   SessionUse,
 } from "../types";
+import { t } from "../i18n";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
 import presets from "../config/connect-resolution-presets.json";
@@ -117,13 +118,29 @@ export function displayConfig(
 
 // Why touch can't work with this device, as the native side decides it.
 export function touchProblem(device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief): string {
-  if (probe.touch === "unsupported") return "Works only on the GNOME desktop for now.";
-  if (Number(device.apiLevel) < 24) return "Needs Android 7 or newer on the device.";
-  if (/:5555$|\._adb\._tcp/.test(device.serial)) {
-    return "Needs a cable or paired wireless debugging. This wireless connection is not encrypted.";
-  }
-  if (probe.touch !== "ready") return "Needs a permission first. You can give it in Settings.";
+  if (probe.touch === "unsupported") return t("touch.problemGnome");
+  if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
+  if (/:5555$|\._adb\._tcp/.test(device.serial)) return t("touch.problemUnencrypted");
+  if (probe.touch !== "ready") return t("touch.problemPermission");
   return "";
+}
+
+// What a start from the card will do, in a sentence or two.
+export function startHint(
+  device: Pick<DeviceBasic, "serial" | "apiLevel">,
+  options: SessionOptions,
+  extendBackend: SupportedCaptureBackend | null,
+  probe: HostProbeBrief,
+): string {
+  const hints: string[] = [];
+  const canExtend = resolveExtendBackend("auto", probe) !== null;
+  const canMirror = resolveSupportedBackend("wayland_portal", probe) !== null;
+  if (extendBackend === "wayland_portal") hints.push(t("hint.portalAsks"));
+  if (extendBackend === null && canExtend) hints.push(t("hint.cantExtend"));
+  const touch = options.touch && !touchProblem(device, probe);
+  if (touch && extendBackend === "evdi") hints.push(t("hint.touch"));
+  else if (touch && canMirror) hints.push(t("hint.touchMirror"));
+  return hints.join(" ");
 }
 
 export function landscapeSize(value: string): string | undefined {

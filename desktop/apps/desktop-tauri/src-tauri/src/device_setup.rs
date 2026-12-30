@@ -36,22 +36,22 @@ fn last_line(text: &str) -> &str {
 }
 
 fn explain_install_failure(output: &str) -> String {
-    let hint = if output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+    let code = if output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
         || output.contains("INCONSISTENT_CERTIFICATES")
     {
-        "The device has a WayBeam app with a different signature. Uninstall it on the device, then install again."
+        "@install-signature"
     } else if output.contains("INSTALL_FAILED_USER_RESTRICTED") {
-        "The device blocked the installation. In Developer options, allow Install via USB, then try again."
+        "@install-blocked"
     } else if output.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
-        "There is not enough free space on the device."
+        "@install-space"
     } else if output.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
-        "The device has a newer version of the app. Update WayBeam on this computer, or uninstall the app on the device."
+        "@install-newer"
     } else if output.contains("INSTALL_FAILED_OLDER_SDK") {
-        "This Android version is too old for the app."
+        "@install-old-android"
     } else {
-        return format!("The app could not be installed: {}", last_line(output));
+        return format!("@install-failed|{}", last_line(output));
     };
-    hint.to_string()
+    code.to_string()
 }
 
 #[tauri::command]
@@ -67,9 +67,7 @@ pub(crate) async fn device_install_app(serial: String) -> Result<String, String>
 
 fn install_app_blocking(serial: &str) -> Result<String, String> {
     let root = crate::repo_root();
-    let package = find_app_package(&root).ok_or_else(|| {
-        "There is no app package on this computer. In a source checkout, run ./waybeam android build first.".to_string()
-    })?;
+    let package = find_app_package(&root).ok_or_else(|| "@no-package".to_string())?;
     crate::ui_service_log("device_install_app", "begin", &format!("serial={serial}"));
     let output = command_output_timeout(
         Command::new("adb").args(["-s", serial, "install", "-r"]).arg(&package),
@@ -90,9 +88,9 @@ fn install_app_blocking(serial: &str) -> Result<String, String> {
     let installed = adb_apk_version(serial);
     match host_build_revision_from_health() {
         // Without this the panel would offer the same update again and again.
-        Some(expected) if !installed.is_empty() && installed != expected => Err(format!(
-            "The app was installed, but it is version {installed} and the service needs {expected}. In a source checkout, run ./waybeam android build, then update again."
-        )),
+        Some(expected) if !installed.is_empty() && installed != expected => {
+            Err(format!("@install-mismatch|{installed}, {expected}"))
+        }
         _ => Ok(installed),
     }
 }
@@ -109,7 +107,7 @@ fn combined_output(output: &std::process::Output) -> String {
 /// start with a dash or carry anything but a host name or IPv4 address.
 fn validated_address(raw: &str) -> Result<String, String> {
     let value = raw.trim();
-    let invalid = || "Enter the address as shown on the device, for example 192.168.1.20:41234.".to_string();
+    let invalid = || "@bad-address".to_string();
     let (host, port) = value.rsplit_once(':').ok_or_else(invalid)?;
     let edge_ok = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     let host_ok = host.len() <= 253
@@ -131,7 +129,7 @@ fn validated_pairing_code(raw: &str) -> Result<String, String> {
     if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
         Ok(code.to_string())
     } else {
-        Err("The pairing code has six digits.".to_string())
+        Err("@bad-code".to_string())
     }
 }
 
@@ -148,29 +146,29 @@ fn pair_result(text: &str) -> Result<(), String> {
         return Ok(());
     }
     if lower.contains("unknown command") {
-        return Err("The adb on this computer is too old to pair over Wi-Fi. Install Android platform-tools 30 or newer.".to_string());
+        return Err("@adb-too-old".to_string());
     }
     if lower.contains("wrong password") || lower.contains("pairing code") {
-        return Err("The device refused the code. Codes expire when you leave that screen, so open it again and use the new one.".to_string());
+        return Err("@pair-refused".to_string());
     }
     if no_answer(&lower) {
-        return Err("The device did not answer. Check the address, and use the port shown next to the pairing code.".to_string());
+        return Err("@pair-silent".to_string());
     }
-    Err(format!("Pairing did not work: {}", last_line(text)))
+    Err(format!("@pair-failed|{}", last_line(text)))
 }
 
 fn connect_result(text: &str) -> Result<(), String> {
     let lower = text.to_ascii_lowercase();
     if lower.contains("failed to authenticate") || lower.contains("unauthorized") {
-        return Err("The device does not trust this computer yet. Pair it first.".to_string());
+        return Err("@connect-untrusted".to_string());
     }
     if no_answer(&lower) {
-        return Err("The device did not answer. Check that Wireless debugging is on and use the port from its main screen.".to_string());
+        return Err("@connect-silent".to_string());
     }
     if lower.contains("connected to") {
         return Ok(());
     }
-    Err(format!("The connection did not work: {}", last_line(text)))
+    Err(format!("@connect-failed|{}", last_line(text)))
 }
 
 fn log_result(action: &str, result: &Result<(), String>) {
@@ -242,20 +240,20 @@ mod tests {
     fn adb_text_decides_the_result() {
         assert!(pair_result("Successfully paired to 192.168.1.20:37123 [guid=adb-X]").is_ok());
         assert!(pair_result("Failed: Wrong password or connection was dropped.").is_err());
-        assert!(pair_result("adb: unknown command pair").unwrap_err().contains("too old"));
+        assert_eq!(pair_result("adb: unknown command pair").unwrap_err(), "@adb-too-old");
         assert!(connect_result("connected to 192.168.1.20:41234").is_ok());
         assert!(connect_result("already connected to 192.168.1.20:41234").is_ok());
         assert!(connect_result("failed to connect to '192.168.1.20:41234': Connection refused").is_err());
-        assert!(connect_result("failed to authenticate to 192.168.1.20:41234").unwrap_err().contains("Pair it first"));
+        assert_eq!(connect_result("failed to authenticate to 192.168.1.20:41234").unwrap_err(), "@connect-untrusted");
         assert!(connect_result("").is_err());
     }
 
     #[test]
     fn install_failures_say_what_to_do() {
         let text = "Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]";
-        assert!(explain_install_failure(text).contains("Uninstall it on the device"));
-        assert!(explain_install_failure("Failure [INSTALL_FAILED_USER_RESTRICTED]").contains("Install via USB"));
-        assert!(explain_install_failure("adb: device offline\n").contains("adb: device offline"));
+        assert_eq!(explain_install_failure(text), "@install-signature");
+        assert_eq!(explain_install_failure("Failure [INSTALL_FAILED_USER_RESTRICTED]"), "@install-blocked");
+        assert_eq!(explain_install_failure("adb: device offline\n"), "@install-failed|adb: device offline");
     }
 
     #[test]

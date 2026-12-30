@@ -4,6 +4,7 @@ import type { HostProbeBrief } from "../types";
 import type { createEvdiSetup } from "../managers/evdiSetup";
 import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
+import { languageChoice, setLanguage, t, type LanguageChoice } from "../i18n";
 
 type EvdiSetup = ReturnType<typeof createEvdiSetup>;
 
@@ -12,20 +13,20 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
   const install = () => props.setup.install();
   return (
     <section class="setting">
-      <h3>Virtual display driver (EVDI)</h3>
-      <p class="hint">Adds displays without asking each time. You need it to use several devices at once.</p>
-      <Show when={!props.setup.checking() || doctor()} fallback={<p role="status">Checking.</p>}>
+      <h3>{t("driver.title")}</h3>
+      <p class="hint">{t("driver.what")}</p>
+      <Show when={!props.setup.checking() || doctor()} fallback={<p role="status">{t("driver.checking")}</p>}>
         <p class={doctor()?.ok ? "notice ok" : "notice warn"} role="status">
-          {doctor()?.ok ? "Ready to use." : doctor()?.message ?? "Not checked yet."}
+          {doctor()?.ok ? t("driver.ready") : doctor()?.message ?? t("driver.notChecked")}
         </p>
       </Show>
       <Show when={doctor() && !doctor()?.ok}>
         <Show when={doctor()?.installHint}><p class="hint">{doctor()?.installHint}</p></Show>
         <Show when={(doctor()?.missingDeps.length ?? 0) > 0}>
-          <p class="hint">Missing: {doctor()?.missingDeps.join(", ")}</p>
+          <p class="hint">{t("driver.missing", { list: doctor()?.missingDeps.join(", ") ?? "" })}</p>
         </Show>
         <Show when={props.streamsActive}>
-          <p class="notice warn">Stop all devices before you install the driver.</p>
+          <p class="notice warn">{t("driver.stopFirst")}</p>
         </Show>
       </Show>
       <Show when={install()}>
@@ -33,12 +34,12 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
           <div role="status">
             <p class={`notice ${status().done ? (status().success ? "ok" : "bad") : ""}`}>
               <Show when={status().running}><Loader2 size={16} class="spinning" /> </Show>
-              {status().done && status().success ? "Installed." : status().message}
+              {status().done && status().success ? t("driver.installed") : status().message}
             </p>
-            <Show when={status().running}><p class="hint">Your system may ask for an administrator password.</p></Show>
+            <Show when={status().running}><p class="hint">{t("driver.password")}</p></Show>
             <Show when={status().logs.length > 0}>
               <details open={status().done && !status().success}>
-                <summary>Installer output</summary>
+                <summary>{t("driver.output")}</summary>
                 <pre class="log">{status().logs.join("\n")}</pre>
               </details>
             </Show>
@@ -51,11 +52,11 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
             class="btn primary" onClick={() => void props.setup.runInstall()}
             disabled={props.setup.installing() || !doctor()?.actionable || props.streamsActive}
           >
-            Install driver
+            {t("driver.install")}
           </button>
         </Show>
         <button class="btn quiet" disabled={props.setup.checking() || props.setup.installing()} onClick={() => void props.setup.check()}>
-          Check again
+          {t("driver.checkAgain")}
         </button>
       </div>
     </section>
@@ -88,8 +89,8 @@ function KeyboardChoice(props: { readonly keyboard: ScreenKeyboard }) {
       <label class="choice">
         <input type="checkbox" checked={on()} onChange={(e) => void change(e.currentTarget)} />
         <span>
-          <strong>Show the on-screen keyboard</strong>
-          <small>GNOME opens it when you select a text field. This is GNOME's own setting, so it stays on without a device too.</small>
+          <strong>{t("touch.keyboard")}</strong>
+          <small>{t("touch.keyboardWhat")}</small>
         </span>
       </label>
       <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
@@ -117,26 +118,23 @@ function TouchSection(props: {
   }
   return (
     <section class="setting">
-      <h3>Touch</h3>
-      <p class="hint">Lets you use this computer from the device, when it extends the desktop or mirrors a screen. You can switch it off for each device in its Options.</p>
+      <h3>{t("touch.title")}</h3>
+      <p class="hint">{t("touch.what")}</p>
       <Show when={props.state === "ready"}>
-        <p class="notice ok" role="status">Ready to use.</p>
+        <p class="notice ok" role="status">{t("driver.ready")}</p>
         <KeyboardChoice keyboard={props.keyboard} />
       </Show>
       <Show when={props.state === "unsupported"}>
-        <p class="notice" role="status">Touch works only on the GNOME desktop for now.</p>
+        <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
       <Show when={props.state === "setup"}>
-        <p class="notice warn">
-          This needs a permission for your whole user account. Afterwards every program that you run can imitate
-          a keyboard and a mouse, not only this one. Steam sets the same permission.
-        </p>
+        <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
-        <Show when={busy()}><p class="hint" role="status">Your system asks for an administrator password.</p></Show>
+        <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
         <div class="row">
           <button class="btn primary" disabled={busy()} onClick={() => void allow()}>
             <Show when={busy()}><Loader2 size={16} class="spinning" /></Show>
-            Allow touch
+            {t("touch.allow")}
           </button>
         </div>
       </Show>
@@ -158,14 +156,14 @@ export function SettingsDialog(props: {
   readonly onClose: () => void;
 }) {
   onMount(() => { if (!props.setup.installing()) void props.setup.check(); });
-  const methods = () => props.probe.availableBackends.filter(isSupportedCaptureMode).map(captureLabel).join(", ") || "none";
+  const methods = () => props.probe.availableBackends.filter(isSupportedCaptureMode).map(captureLabel).join(", ") || t("capture.none");
   const desktop = () => `${props.probe.desktop}, ${props.probe.session}`;
   // Closing while the installer runs would hide its result.
   const close = () => { if (!props.setup.installing()) props.onClose(); };
   return (
-    <AccessibleDialog label="Settings" onClose={close}>
+    <AccessibleDialog label={t("settings.title")} onClose={close}>
       <div class="dialog">
-        <h2>Settings</h2>
+        <h2>{t("settings.title")}</h2>
         {/* The first button stops the service, so the body takes the focus instead. */}
         <div class="dialog-body" tabindex="-1" data-initial-focus>
           <Show when={props.error}><p class="notice bad" role="alert">{props.error}</p></Show>
@@ -173,18 +171,33 @@ export function SettingsDialog(props: {
           <EvdiSection setup={props.setup} streamsActive={props.streamsActive} />
           <Show when={props.probe.reachable}><TouchSection state={props.probe.touch} keyboard={props.keyboard} onAllow={props.onAllowTouch} /></Show>
           <section class="setting">
-            <h3>About this computer</h3>
+            <h3>{t("settings.language")}</h3>
+            <div class="fields">
+              <label>
+                <select
+                  id="language" aria-label={t("settings.language")} value={languageChoice()}
+                  onChange={(e) => setLanguage(e.currentTarget.value as LanguageChoice)}
+                >
+                  <option value="auto">{t("settings.languageSystem")}</option>
+                  <option value="en">English</option>
+                  <option value="pl">Polski</option>
+                </select>
+              </label>
+            </div>
+          </section>
+          <section class="setting">
+            <h3>{t("settings.about")}</h3>
             <dl>
-              <dt>Desktop</dt><dd>{props.probe.reachable ? desktop() : "unknown, the service is off"}</dd>
-              <dt>Ways to capture</dt><dd>{props.probe.reachable ? methods() : "unknown, the service is off"}</dd>
-              <dt>Expected app version</dt><dd>{props.panelVersion || "unknown"}</dd>
-              <dt>Service version</dt><dd>{props.serviceVersion || "unknown"}</dd>
-              <dt>Last change seen</dt><dd>{props.updatedAt}</dd>
+              <dt>{t("settings.desktop")}</dt><dd>{props.probe.reachable ? desktop() : t("settings.serviceOff")}</dd>
+              <dt>{t("settings.capture")}</dt><dd>{props.probe.reachable ? methods() : t("settings.serviceOff")}</dd>
+              <dt>{t("settings.appVersion")}</dt><dd>{props.panelVersion || t("settings.unknown")}</dd>
+              <dt>{t("settings.serviceVersion")}</dt><dd>{props.serviceVersion || t("settings.unknown")}</dd>
+              <dt>{t("settings.lastChange")}</dt><dd>{props.updatedAt}</dd>
             </dl>
           </section>
         </div>
         <div class="dialog-actions">
-          <button class="btn" onClick={close} disabled={props.setup.installing()}>Close</button>
+          <button class="btn" onClick={close} disabled={props.setup.installing()}>{t("settings.close")}</button>
         </div>
       </div>
     </AccessibleDialog>

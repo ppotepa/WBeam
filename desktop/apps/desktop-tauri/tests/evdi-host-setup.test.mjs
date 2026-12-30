@@ -10,7 +10,7 @@ const client = readFileSync(new URL("../src/managers/hostApiManager.ts", import.
 test("driver setup is reachable and blocked while streams run", () => {
   const app = read("../src/App.tsx");
   const settings = read("../src/components/SettingsDialog.tsx");
-  assert.match(app, /aria-label="Settings"/);
+  assert.match(app, /aria-label=\{t\("app\.settings"\)\}/);
   assert.match(app, /streamsActive=\{streamsActive\(\)\}/);
   assert.match(settings, /disabled=\{props\.setup\.installing\(\) \|\| !doctor\(\)\?\.actionable \|\| props\.streamsActive\}/);
 });

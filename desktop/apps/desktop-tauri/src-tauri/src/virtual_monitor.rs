@@ -43,7 +43,7 @@ impl Default for VirtualDepsInstallState {
             running: false,
             done: false,
             success: false,
-            message: "idle".to_string(),
+            message: String::new(),
             logs: VecDeque::new(),
         }
     }
@@ -75,7 +75,7 @@ pub(crate) fn virtual_deps_reset_running() {
     state.running = true;
     state.done = false;
     state.success = false;
-    state.message = "Starting installation...".to_string();
+    state.message = "@installer-running".to_string();
     state.logs.clear();
 }
 
@@ -124,10 +124,7 @@ pub(crate) fn run_virtual_install_job() {
         c
     } else {
         virtual_deps_push_log("[virtual-deps] ERROR: pkexec not available and user is not root");
-        virtual_deps_finish(
-            false,
-            "Root privileges required. Install polkit/pkexec or run as root.".to_string(),
-        );
+        virtual_deps_finish(false, "@installer-no-root".to_string());
         return;
     };
 
@@ -139,7 +136,7 @@ pub(crate) fn run_virtual_install_job() {
     let mut child = match child_spawn {
         Ok(c) => c,
         Err(e) => {
-            virtual_deps_finish(false, format!("Failed to start installer: {e}"));
+            virtual_deps_finish(false, format!("@installer-failed|{e}"));
             return;
         }
     };
@@ -166,7 +163,7 @@ pub(crate) fn run_virtual_install_job() {
     let status = match child.wait() {
         Ok(s) => s,
         Err(e) => {
-            virtual_deps_finish(false, format!("Installer wait failed: {e}"));
+            virtual_deps_finish(false, format!("@installer-failed|{e}"));
             return;
         }
     };
@@ -178,16 +175,13 @@ pub(crate) fn run_virtual_install_job() {
     }
 
     if status.success() {
-        virtual_deps_finish(true, "Dependencies installed successfully.".to_string());
+        virtual_deps_finish(true, "@installer-done".to_string());
     } else {
         let code = status
             .code()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "signal".to_string());
-        virtual_deps_finish(
-            false,
-            format!("Dependency installation failed (exit: {code})."),
-        );
+        virtual_deps_finish(false, format!("@installer-failed|exit {code}"));
     }
 }
 
@@ -215,11 +209,11 @@ pub(crate) async fn evdi_deps_check() -> Result<VirtualDoctor, String> {
         let install_hint = response.get("install_cmd").and_then(Value::as_str)
             .unwrap_or("Install EVDI with kernel headers matching your running kernel.").to_string();
         let message = if ok {
-            "EVDI dependencies are present.".to_string()
+            String::new()
         } else if missing_deps.is_empty() {
-            "EVDI prerequisite check failed. Inspect logs and installed runtime files.".to_string()
+            "@driver-check".to_string()
         } else {
-            format!("Missing EVDI prerequisites: {}", missing_deps.join(", "))
+            "@driver-incomplete".to_string()
         };
         Ok(VirtualDoctor {
             ok, message, actionable: !ok && !missing_deps.is_empty(),

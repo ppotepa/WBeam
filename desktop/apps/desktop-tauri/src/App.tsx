@@ -13,6 +13,7 @@ import { OptionsDialog } from "./components/OptionsDialog";
 import { ServiceControls } from "./components/ServiceControls";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { WirelessDialog } from "./components/WirelessDialog";
+import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
@@ -22,7 +23,7 @@ import { createPollingLoop } from "./managers/pollingLoop";
 import { createSessionLauncher } from "./managers/sessionLauncher";
 import { createSessionManager } from "./managers/sessionManager";
 import {
-  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, touchProblem, type SessionOptions,
+  isDefaultOptions, loadSessionOptions, resolveUseBackend, saveSessionOptions, startHint, type SessionOptions,
 } from "./managers/sessionOptions";
 import type { DeviceBasic, SessionUse } from "./types";
 
@@ -35,7 +36,7 @@ export default function App() {
   const evdi = createEvdiSetup(api, {
     onInstalled: () => void session.refreshSnapshot({ silent: true, forceDevices: true }),
   });
-  const [hostName, setHostName] = createSignal("this computer");
+  const [hostName, setHostName] = createSignal("");
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [wirelessOpen, setWirelessOpen] = createSignal(false);
   const [optionsFor, setOptionsFor] = createSignal<string | null>(null);
@@ -92,16 +93,6 @@ export default function App() {
     });
   }
 
-  function startHint(device: DeviceBasic, extendBackend: SupportedCaptureBackend | null): string {
-    const hints: string[] = [];
-    if (extendBackend === "wayland_portal") hints.push("Your desktop asks for permission before it starts.");
-    if (extendBackend === null && canExtend()) hints.push("The way of extending chosen in Options can't add a display here.");
-    const touch = optionsOf(device.serial).touch && !touchProblem(device, session.hostProbe());
-    if (touch && extendBackend === "evdi") hints.push("Touching the device controls this computer.");
-    else if (touch && canMirror()) hints.push("When you mirror, touching the device controls this computer.");
-    return hints.join(" ");
-  }
-
   function saveOptions(serial: string, next: SessionOptions): void {
     const key = optionsKey(serial);
     setOptions((prev) => ({ ...prev, [key]: next }));
@@ -124,7 +115,7 @@ export default function App() {
       const result = await launcher.startAll(optionsOf);
       if (result.reason) setStartAllNote(result.reason);
       else if (result.failed + result.skipped > 0) {
-        setStartAllNote(`${result.started} started, ${result.failed} failed, ${result.skipped} skipped. The cards below show why.`);
+        setStartAllNote(t("app.startAllResult", { started: result.started, failed: result.failed, skipped: result.skipped }));
       }
     } finally {
       setStartingAll(false);
@@ -136,6 +127,9 @@ export default function App() {
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     return answer;
   }
+
+  // Screen readers choose their voice by this.
+  createEffect(() => { document.documentElement.lang = language(); });
 
   onMount(() => {
     let disposed = false;
@@ -182,15 +176,15 @@ export default function App() {
       <header class="app-head">
         <div>
           <h1>{APP_NAME}</h1>
-          <p>Android devices as displays for {hostName()}</p>
+          <p>{hostName() ? t("app.subtitle", { host: hostName() }) : t("app.subtitleUnknown")}</p>
         </div>
         <button
           class="btn quiet icon" onClick={() => void session.refreshSnapshot()} disabled={session.refreshing()}
-          aria-label="Refresh" title="Refresh"
+          aria-label={t("app.refresh")} title={t("app.refresh")}
         >
           <RefreshCw size={18} class={session.refreshing() ? "spinning" : ""} />
         </button>
-        <button class="btn quiet icon" onClick={() => setSettingsOpen(true)} aria-label="Settings" title="Settings">
+        <button class="btn quiet icon" onClick={() => setSettingsOpen(true)} aria-label={t("app.settings")} title={t("app.settings")}>
           <Settings size={18} />
         </button>
       </header>
@@ -201,28 +195,28 @@ export default function App() {
         </Show>
         <Show when={session.refreshError()}>
           <div class="notice warn" role="status">
-            <strong>The list below may be out of date</strong>
+            <strong>{t("app.listStale")}</strong>
             <p>{session.refreshError()}</p>
           </div>
         </Show>
 
         <Show
           when={!session.loading()}
-          fallback={<p class="loading" role="status"><Loader2 size={18} class="spinning" /> Looking for devices</p>}
+          fallback={<p class="loading" role="status"><Loader2 size={18} class="spinning" /> {t("app.looking")}</p>}
         >
           <Show when={!session.service().active}>
             <section class="setup" aria-labelledby="service-title">
               <h2 id="service-title">
-                {session.service().installed ? `${APP_NAME} is switched off` : `Set up ${APP_NAME} on this computer`}
+                {t(session.service().installed ? "app.switchedOff" : "app.setUp")}
               </h2>
               <Show
                 when={session.service().available}
-                fallback={<p>This session has no systemd user services, so the {APP_NAME} service can't run here.</p>}
+                fallback={<p>{t("app.noSystemd")}</p>}
               >
-                <p>A background service sends your screen to your devices. It runs only for your user account.</p>
+                <p>{t("app.serviceWhat")}</p>
                 <button class="btn primary wide" disabled={session.serviceBusy()} onClick={() => void turnServiceOn()}>
                   <Show when={session.serviceBusy()} fallback={<Power size={17} />}><Loader2 size={17} class="spinning" /></Show>
-                  {session.service().installed ? "Turn on" : "Install and turn on"}
+                  {t(session.service().installed ? "app.turnOn" : "app.installAndTurnOn")}
                 </button>
               </Show>
             </section>
@@ -230,25 +224,21 @@ export default function App() {
 
           <Show when={upgradeAvailable()}>
             <section class="setup" aria-labelledby="upgrade-title">
-              <h2 id="upgrade-title">The service needs an update</h2>
-              <p>It is from a different version ({session.daemonVersion()}) than this app ({session.hostVersion()}). Updating stops all pictures for a moment.</p>
+              <h2 id="upgrade-title">{t("app.upgradeTitle")}</h2>
+              <p>{t("app.upgradeText", { service: session.daemonVersion(), panel: session.hostVersion() })}</p>
               <button class="btn primary wide" disabled={session.serviceBusy()} onClick={() => void session.upgradeService()}>
                 <Show when={session.serviceBusy()}><Loader2 size={17} class="spinning" /></Show>
-                Update service
+                {t("app.upgrade")}
               </button>
             </section>
           </Show>
 
           <Show when={session.service().active && session.hostProbe().reachable && !canExtend()}>
             <section class="setup" aria-labelledby="capture-title">
-              <h2 id="capture-title">Set up the virtual display</h2>
-              <p>
-                {canMirror()
-                  ? `This desktop can only mirror a screen. To add one, ${APP_NAME} needs its display driver (EVDI).`
-                  : `This desktop session can't share its screen, so ${APP_NAME} needs its display driver (EVDI).`}
-              </p>
+              <h2 id="capture-title">{t("app.captureTitle")}</h2>
+              <p>{t(canMirror() ? "app.captureMirrorOnly" : "app.captureNone")}</p>
               <button class="btn primary wide" onClick={() => setSettingsOpen(true)}>
-                <MonitorUp size={17} /> Set up the driver
+                <MonitorUp size={17} /> {t("app.captureSetUp")}
               </button>
             </section>
           </Show>
@@ -262,17 +252,17 @@ export default function App() {
             <Show when={eligible().length > 1}>
               <Show
                 when={!manyBlocked()}
-                fallback={<p class="hint">To use several devices at once, set up the virtual display driver in Settings.</p>}
+                fallback={<p class="hint">{t("app.manyBlocked")}</p>}
               >
                 <button class="btn wide" disabled={startingAll()} onClick={() => void extendToAll()}>
                   <Show when={startingAll()} fallback={<MonitorUp size={17} />}><Loader2 size={17} class="spinning" /></Show>
-                  Extend to {eligible().length} devices at once
+                  {t("app.extendAll", { count: eligible().length })}
                 </button>
               </Show>
             </Show>
             <Show when={startAllNote()}><p class="notice warn" role="status">{startAllNote()}</p></Show>
 
-            <ul class="devices" aria-label="Connected devices">
+            <ul class="devices" aria-label={t("app.devices")}>
               <For each={serials()}>
                 {(serial) => (
                   <Show when={findDevice(serial)}>
@@ -286,7 +276,7 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
-                          startHint={startHint(device(), extendBackend())}
+                          startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
                           onInstall={() => void session.installApp(device())}
                           onStart={start}
@@ -299,7 +289,7 @@ export default function App() {
                 )}
               </For>
             </ul>
-            <button class="btn quiet add" onClick={() => setWirelessOpen(true)}><Plus size={17} /> Add a device over Wi-Fi</button>
+            <button class="btn quiet add" onClick={() => setWirelessOpen(true)}><Plus size={17} /> {t("app.addWireless")}</button>
           </Show>
         </Show>
       </div>

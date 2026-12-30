@@ -832,9 +832,8 @@ pub(crate) fn daemon_stream_state_and_port(
 fn wait_for_device_ready(serial: &str, stream_port: u16) -> Result<(), String> {
     for attempt in 1..=20 {
         let state_txt = adb_cmd(&["-s", serial, "get-state"]).map_err(|e| {
-            let msg = format!("adb get-state failed: {e}");
-            crate::connect_log(serial, stream_port, &msg);
-            msg
+            crate::connect_log(serial, stream_port, &format!("adb get-state failed: {e}"));
+            "@device-not-ready".to_string()
         })?;
         crate::connect_log(
             serial,
@@ -846,9 +845,8 @@ fn wait_for_device_ready(serial: &str, stream_port: u16) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(150));
     }
-    let msg = "ADB device is not ready after 3s. Reconnect USB / authorize device.".to_string();
-    crate::connect_log(serial, stream_port, &msg);
-    Err(msg)
+    crate::connect_log(serial, stream_port, "ADB device is not ready after 3s");
+    Err("@device-not-ready".to_string())
 }
 
 fn log_reverse_result(serial: &str, stream_port: u16, success_msg: String, failure_msg: String, result: Result<String, String>) {
@@ -918,9 +916,8 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Opt
     );
 
     adb_cmd(&["start-server"]).map_err(|e| {
-        let msg = format!("adb start-server failed: {e}");
-        crate::connect_log(serial, stream_port, &msg);
-        msg
+        crate::connect_log(serial, stream_port, &format!("adb start-server failed: {e}"));
+        format!("@adb|{e}")
     })?;
     crate::connect_log(serial, stream_port, "adb start-server ok");
 
@@ -1014,25 +1011,21 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, touch_key: Opt
                 ),
             );
         } else {
-            let msg = "ADB reverse failed. Run full redeploy or check USB transport permissions."
-                .to_string();
-            crate::connect_log(serial, stream_port, &msg);
-            return Err(msg);
+            crate::connect_log(serial, stream_port, "ADB reverse failed");
+            return Err("@no-tunnel".to_string());
         }
     }
 
     // Without the tunnel the app refuses to send touches anyway.
     let touch_key = touch_key.filter(|_| rev_stream_primary.is_ok());
     let launch = launch_app(serial, stream_port, touch_key, true).map_err(|e| {
-        let msg = format!("adb launch failed: {e}");
-        crate::connect_log(serial, stream_port, &msg);
-        msg
+        crate::connect_log(serial, stream_port, &format!("adb launch failed: {e}"));
+        format!("@launch-failed|{e}")
     })?;
     crate::connect_log(serial, stream_port, &format!("adb am start out='{launch}'"));
     if launch.trim().is_empty() {
-        let msg = "Failed to launch Android app via adb.".to_string();
-        crate::connect_log(serial, stream_port, &msg);
-        return Err(msg);
+        crate::connect_log(serial, stream_port, "am start printed nothing");
+        return Err("@launch-failed|".to_string());
     }
 
     crate::connect_log(serial, stream_port, "prepare_connect ok");
@@ -1176,7 +1169,7 @@ pub(crate) async fn list_devices_basic() -> DevicesBasicResponse {
             daemon_apk_version: String::new(),
             devices: Vec::new(),
             unready_devices: Vec::new(),
-            error: Some(format!("Device scan worker failed: {err}")),
+            error: Some(format!("@adb|{err}")),
         },
     }
 }
@@ -1218,7 +1211,7 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
                 daemon_apk_version,
                 devices: Vec::new(),
                 unready_devices: Vec::new(),
-                error: Some(err),
+                error: Some(format!("@adb|{err}")),
             };
         }
     };

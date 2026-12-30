@@ -1,5 +1,6 @@
 import { Show, createSignal } from "solid-js";
 import type { ServiceStatus } from "../types";
+import { t } from "../i18n";
 
 // Only the actions that make sense in the current state are shown.
 export function ServiceControls(props: {
@@ -14,43 +15,43 @@ export function ServiceControls(props: {
 }) {
   const [confirmRemove, setConfirmRemove] = createSignal(false);
   const state = () => {
-    if (!props.service.available) return "Can't be managed here: systemd user services are not available.";
-    if (!props.service.installed) return "Not installed.";
-    return props.service.active ? "On. It starts with your session." : "Installed, but switched off.";
+    if (!props.service.available) return t("service.unavailable");
+    if (!props.service.installed) return t("service.missing");
+    return t(props.service.active ? "service.on" : "service.off");
   };
   return (
     <section class="setting">
-      <h3>Background service</h3>
+      <h3>{t("service.title")}</h3>
       <p>{state()}</p>
       <Show when={props.service.available}>
         <div class="row">
           <Show when={!props.service.installed}>
-            <button class="btn" disabled={props.busy} onClick={() => void props.onInstall()}>Install and start</button>
+            <button class="btn" disabled={props.busy} onClick={() => void props.onInstall()}>{t("service.install")}</button>
           </Show>
           <Show when={props.upgradeAvailable}>
-            <button class="btn primary" disabled={props.busy} onClick={() => void props.onUpgrade()}>Update</button>
+            <button class="btn primary" disabled={props.busy} onClick={() => void props.onUpgrade()}>{t("service.update")}</button>
           </Show>
           <Show when={props.service.installed && !props.service.active}>
-            <button class="btn" disabled={props.busy} onClick={() => void props.onStart()}>Start</button>
+            <button class="btn" disabled={props.busy} onClick={() => void props.onStart()}>{t("service.start")}</button>
           </Show>
           <Show when={props.service.active}>
-            <button class="btn" disabled={props.busy} onClick={() => void props.onStop()}>Stop</button>
+            <button class="btn" disabled={props.busy} onClick={() => void props.onStop()}>{t("service.stop")}</button>
           </Show>
           <Show when={props.service.installed && !confirmRemove()}>
-            <button class="btn quiet" disabled={props.busy} onClick={() => setConfirmRemove(true)}>Remove</button>
+            <button class="btn quiet" disabled={props.busy} onClick={() => setConfirmRemove(true)}>{t("service.remove")}</button>
           </Show>
         </div>
         <Show when={confirmRemove() && props.service.installed}>
           <div class="notice warn" role="alert">
-            <p>Remove the service? All pictures stop, and devices can't connect until you install it again.</p>
+            <p>{t("service.removeAsk")}</p>
             <div class="row">
               <button
                 class="btn danger" disabled={props.busy}
                 onClick={() => { setConfirmRemove(false); void props.onUninstall(); }}
               >
-                Remove
+                {t("service.remove")}
               </button>
-              <button class="btn" onClick={() => setConfirmRemove(false)}>Keep</button>
+              <button class="btn" onClick={() => setConfirmRemove(false)}>{t("service.keep")}</button>
             </div>
           </div>
         </Show>

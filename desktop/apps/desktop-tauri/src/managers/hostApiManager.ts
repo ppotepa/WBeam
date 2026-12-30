@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { say, t, type Key } from "../i18n";
 import type {
   ConnectSessionConfig,
   DeviceBasic,
@@ -12,29 +13,27 @@ import type {
 
 type ApiOperation = "device" | "service" | "driver" | "list" | "touch";
 
-const TIMEOUT_TEXT: Record<ApiOperation, string> = {
-  device: "The device did not answer in time. Wake and unlock it, then try again.",
-  service: "The background service did not answer in time. Open Settings and start it again.",
-  driver: "Checking the display driver took too long. Try again.",
-  list: "Reading the device list took too long. It is tried again automatically.",
-  touch: "Changing the touch setting took too long. Try again.",
+const TIMEOUT_TEXT: Record<ApiOperation, Key> = {
+  device: "error.timeoutDevice",
+  service: "error.timeoutService",
+  driver: "error.timeoutDriver",
+  list: "error.timeoutList",
+  touch: "error.timeoutTouch",
 };
-
-const UNREACHABLE_TEXT = "The background service does not answer. Open Settings and start it.";
 
 function normalizeApiError(err: unknown, operation: ApiOperation): string {
   const text = formatUnknownError(err);
   // curl errors come from the background service, even when they say "timed out".
   if (text.includes("curl")) {
     console.warn(text);
-    return UNREACHABLE_TEXT;
+    return t("error.unreachable");
   }
   const lower = text.toLowerCase();
   if (lower.includes("timeout") || lower.includes("timed out")) {
     console.warn(text);
-    return TIMEOUT_TEXT[operation];
+    return t(TIMEOUT_TEXT[operation]);
   }
-  return text;
+  return say(text);
 }
 
 function formatUnknownError(err: unknown): string {
@@ -71,8 +70,10 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 function rethrowOwnTimeout(err: unknown): never {
   if (err instanceof PanelTimeoutError) {
     console.warn(err.message);
-    throw new Error(TIMEOUT_TEXT.device);
+    throw new Error(t(TIMEOUT_TEXT.device));
   }
+  const text = formatUnknownError(err);
+  if (say(text) !== text) throw new Error(say(text));
   throw err;
 }
 
@@ -99,7 +100,8 @@ export class HostApiManager {
 
   async getDevices(): Promise<DevicesBasicResponse> {
     try {
-      return await withTimeout(invoke<DevicesBasicResponse>("list_devices_basic"), 3500, "list_devices_basic");
+      const response = await withTimeout(invoke<DevicesBasicResponse>("list_devices_basic"), 3500, "list_devices_basic");
+      return response.error ? { ...response, error: say(response.error) } : response;
     } catch (err) {
       throw new Error(normalizeApiError(err, "list"));
     }
@@ -165,7 +167,8 @@ export class HostApiManager {
 
   async getEvdiDepsDoctor(): Promise<VirtualDoctor> {
     try {
-      return await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
+      const doctor = await withTimeout(invoke<VirtualDoctor>("evdi_deps_check"), 5000, "evdi_deps_check");
+      return { ...doctor, message: say(doctor.message) };
     } catch (err) {
       throw new Error(normalizeApiError(err, "driver"));
     }
@@ -185,11 +188,12 @@ export class HostApiManager {
 
   async getVirtualDepsInstallStatus(): Promise<VirtualDepsInstallStatus> {
     try {
-      return await withTimeout(
+      const status = await withTimeout(
         invoke<VirtualDepsInstallStatus>("virtual_install_deps_status"),
         2500,
         "virtual_install_deps_status",
       );
+      return { ...status, message: say(status.message) };
     } catch (err) {
       throw new Error(normalizeApiError(err, "driver"));
     }

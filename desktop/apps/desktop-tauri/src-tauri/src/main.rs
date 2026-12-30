@@ -66,7 +66,7 @@ impl DeviceActionGuard {
         let mut active = DEVICE_ACTIONS.get_or_init(|| Mutex::new(HashSet::new()))
             .lock().map_err(|_| "device action lock poisoned".to_string())?;
         if !active.insert(serial.to_string()) {
-            return Err(format!("Device {serial} already has an action in progress"));
+            return Err("@busy".to_string());
         }
         Ok(Self { serial: serial.to_string() })
     }
@@ -556,11 +556,7 @@ fn daemon_post_action(
         .map_err(|e| format!("curl failed: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Host API unreachable. Verify desktop service is running.".to_string()
-        } else {
-            stderr
-        });
+        return Err(if stderr.is_empty() { "@service-unreachable".to_string() } else { stderr });
     }
 
     let body = String::from_utf8_lossy(&output.stdout).to_string();
@@ -577,15 +573,19 @@ fn daemon_post_action(
         ),
     );
     if !status_code.starts_with('2') {
-        let trimmed = payload.trim();
-        if trimmed.is_empty() {
-            return Err(format!(
-                "daemon action failed: {action} (http={status_code})"
-            ));
-        }
-        return Err(trimmed.to_string());
+        return Err(refusal(payload, status_code));
     }
     Ok(payload.trim().to_string())
+}
+
+/// What the service said about a refused request, or its status code.
+fn refusal(payload: &str, status_code: &str) -> String {
+    let answer: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    ["error", "last_error"]
+        .iter()
+        .find_map(|key| answer.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("@service-failed|{status_code}"))
 }
 
 #[tauri::command]
@@ -719,15 +719,15 @@ fn resolve_supported_capture_backend(
     probe: &HostProbeBrief,
 ) -> Result<&'static str, String> {
     if !probe.reachable || !probe.supported {
-        return Err("Host is unavailable or the current session is unsupported".to_string());
+        return Err("@session-unsupported".to_string());
     }
     let available = |backend: &str| probe.available_backends.iter().any(|v| v == backend);
     let requested = requested.unwrap_or("auto").trim().to_ascii_lowercase();
     match requested.as_str() {
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
-        "evdi" => Err("EVDI is not available on this host. Check the kernel module and permissions.".to_string()),
-        "wayland_portal" => Err("Wayland Portal is not available on this host session.".to_string()),
+        "evdi" => Err("@driver-missing".to_string()),
+        "wayland_portal" => Err("@portal-missing".to_string()),
         "" | "auto" => {
             if probe.capture_mode == "wayland_portal" && available("wayland_portal") {
                 return Ok("wayland_portal");
@@ -738,9 +738,9 @@ fn resolve_supported_capture_backend(
             if available("wayland_portal") {
                 return Ok("wayland_portal");
             }
-            Err("Neither EVDI nor Wayland Portal is available.".to_string())
+            Err("@no-capture".to_string())
         }
-        _ => Err("Unsupported capture backend. Select EVDI or Wayland Portal.".to_string()),
+        _ => Err("@no-capture".to_string()),
     }
 }
 

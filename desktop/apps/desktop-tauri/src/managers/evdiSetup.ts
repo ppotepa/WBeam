@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { t } from "../i18n";
 import type { VirtualDepsInstallStatus, VirtualDoctor } from "../types";
 import type { HostApiManager } from "./hostApiManager";
 
@@ -30,9 +31,9 @@ export function createEvdiSetup(api: Api, hooks: { onInstalled: () => void }) {
     } catch (err) {
       if (id !== checkId) return;
       setDoctor({
-        ok: false, message: `The check failed: ${message(err)}`, actionable: false,
+        ok: false, message: t("driver.checkFailed", { detail: message(err) }), actionable: false,
         hostBackend: "evdi", resolver: "evdi_kernel", missingDeps: [],
-        installHint: "Check the installed EVDI diagnostic scripts and logs.",
+        installHint: t("driver.checkFailedHint"),
       });
     } finally {
       if (id === checkId) setChecking(false);
@@ -56,7 +57,7 @@ export function createEvdiSetup(api: Api, hooks: { onInstalled: () => void }) {
       status = await api.getVirtualDepsInstallStatus();
     } catch (err) {
       // The installer may still be running, so its result is not known.
-      if (current === generation) finish(false, `Lost contact with the installer, so its result is unknown: ${message(err)}`);
+      if (current === generation) finish(false, t("driver.lostInstaller", { detail: message(err) }));
       return;
     }
     // Answers that belong to an earlier attempt are ignored.
@@ -77,11 +78,11 @@ export function createEvdiSetup(api: Api, hooks: { onInstalled: () => void }) {
     if (installing()) return;
     stopPolling();
     const current = generation;
-    setInstall({ running: true, done: false, success: false, message: "Starting the installer.", logs: [] });
+    setInstall({ running: true, done: false, success: false, message: t("driver.startingInstaller"), logs: [] });
     try {
       await api.startVirtualDepsInstall();
     } catch (err) {
-      if (current === generation) finish(false, `The installer did not start: ${message(err)}`);
+      if (current === generation) finish(false, t("driver.installerNotStarted", { detail: message(err) }));
       return;
     }
     if (current === generation) await poll(current);

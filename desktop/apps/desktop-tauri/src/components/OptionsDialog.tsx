@@ -8,10 +8,11 @@ import {
 } from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
+import { t, type Key } from "../i18n";
 
-const QUALITY: readonly { id: QualityMode; label: string; hint: string }[] = [
-  { id: "adaptive", label: "Automatic", hint: "Adjusts to the connection and the device." },
-  { id: "manual", label: "Fixed", hint: "Always uses the values you set." },
+const QUALITY: readonly { id: QualityMode; label: Key; hint: Key }[] = [
+  { id: "adaptive", label: "options.auto", hint: "options.autoHint" },
+  { id: "manual", label: "options.fixed", hint: "options.fixedHint" },
 ];
 
 export function OptionsDialog(props: {
@@ -29,33 +30,31 @@ export function OptionsDialog(props: {
   const touchHint = () => {
     const problem = touchProblem(props.device, props.probe);
     if (problem) return problem;
-    if (isWirelessSerial(props.device.serial)) {
-      return "Over Wi-Fi use it only in a network you trust: another device there could pose as this one. A cable is safe anywhere.";
-    }
-    if (backend() !== "evdi") return "Works when you mirror a screen. To extend the desktop with touch, use the display driver (EVDI).";
-    return "Tap to click, slide to scroll, tap with two fingers for the right button. To select or move something, tap, then press again and drag. Whoever holds the device can use this computer.";
+    if (isWirelessSerial(props.device.serial)) return t("options.touchWifi");
+    if (backend() !== "evdi") return t("options.touchMirrorOnly");
+    return t("options.touchHint");
   };
   const mainScreenHint = () => {
-    if (props.probe.touch === "unsupported") return "Works only on the GNOME desktop for now.";
-    if (backend() !== "evdi") return "Works only when the display driver (EVDI) extends the desktop.";
-    return "Moves the top bar and the app menu to the device while it is connected. Without them you only see the windows that you drag there.";
+    if (props.probe.touch === "unsupported") return t("options.mainGnomeOnly");
+    if (backend() !== "evdi") return t("options.mainNeedsDriver");
+    return t("options.mainHint");
   };
   const sizeLabel = (id: string, label: string) => {
     const size = sizeForPreset(props.device, id)?.replace("x", " × ");
-    if (id === "device_max") return size ? `Match the device (${size})` : "Match the device";
-    if (id === "device_current") return size ? `Current device setting (${size})` : "Current device setting";
+    if (id === "device_max") return size ? t("options.sizeDeviceWith", { size }) : t("options.sizeDevice");
+    if (id === "device_current") return size ? t("options.sizeCurrentWith", { size }) : t("options.sizeCurrent");
     return size ?? label;
   };
 
   return (
-    <AccessibleDialog label={`Options for ${props.device.model}`} onClose={props.onClose}>
+    <AccessibleDialog label={t("options.title", { name: props.device.model })} onClose={props.onClose}>
       <form class="dialog" onSubmit={(event) => { event.preventDefault(); props.onSave(options()); }}>
-        <h2>Options for {props.device.model}</h2>
+        <h2>{t("options.title", { name: props.device.model })}</h2>
         <div class="dialog-body">
-          <Show when={props.inUse}><p class="notice" role="status">Changes apply the next time you start.</p></Show>
+          <Show when={props.inUse}><p class="notice" role="status">{t("options.nextStart")}</p></Show>
 
           <fieldset>
-            <legend>Picture quality</legend>
+            <legend>{t("options.quality")}</legend>
             <For each={QUALITY}>
               {(item) => (
                 <label class="choice">
@@ -63,19 +62,19 @@ export function OptionsDialog(props: {
                     type="radio" name="quality" value={item.id} checked={options().quality === item.id}
                     onChange={() => patch({ quality: item.id })}
                   />
-                  <span><strong>{item.label}</strong><small>{item.hint}</small></span>
+                  <span><strong>{t(item.label)}</strong><small>{t(item.hint)}</small></span>
                 </label>
               )}
             </For>
             <Show when={options().quality === "manual"}>
               <div class="fields two">
                 <label>
-                  <span>Frame rate: {options().fps} fps</span>
+                  <span>{t("options.frameRate", { fps: options().fps })}</span>
                   <input id="fps" type="range" min="24" max="120" value={options().fps}
                     onInput={(e) => patch({ fps: Number(e.currentTarget.value) })} />
                 </label>
                 <label>
-                  <span>Data rate limit: {options().mbps} Mbps</span>
+                  <span>{t("options.dataRate", { mbps: options().mbps })}</span>
                   <input id="mbps" type="range" min="1" max="200" value={options().mbps}
                     onInput={(e) => patch({ mbps: Number(e.currentTarget.value) })} />
                 </label>
@@ -85,61 +84,61 @@ export function OptionsDialog(props: {
 
           <div class="fields">
             <label>
-              <span>Picture size</span>
+              <span>{t("options.size")}</span>
               <select id="size" value={options().sizeId} onChange={(e) => patch({ sizeId: e.currentTarget.value })}>
                 <For each={SIZE_PRESETS}>{(item) => <option value={item.id}>{sizeLabel(item.id, item.label)}</option>}</For>
               </select>
-              <small>A smaller picture needs less data but is less sharp. How large text looks is set in your desktop's display settings.</small>
+              <small>{t("options.sizeHint")}</small>
             </label>
             <label>
-              <span>Video format</span>
+              <span>{t("options.codec")}</span>
               <select id="codec" value={options().codec} onChange={(e) => patch({ codec: e.currentTarget.value as ConnectEncoderMode })}>
                 <For each={encoderOptions.options}>{(item) => <option value={item.id}>{item.label}</option>}</For>
               </select>
-              <small>H.264 works on every device. H.265 needs less data but not every device can play it.</small>
+              <small>{t("options.codecHint")}</small>
             </label>
             <label>
-              <span>Extend desktop using</span>
+              <span>{t("options.backend")}</span>
               <select id="backend" value={options().backend} onChange={(e) => patch({ backend: e.currentTarget.value as CaptureBackend })}>
-                <option value="auto">Automatic</option>
+                <option value="auto">{t("options.auto")}</option>
                 <option value="evdi" disabled={!usable("evdi")}>{captureLabel("evdi")}</option>
                 <option value="wayland_portal" disabled={!usable("wayland_portal")}>{captureLabel("wayland_portal")}</option>
               </select>
               <small>
                 {backend()
-                  ? `${options().backend === "auto" ? `Now: ${captureLabel(backend() ?? "")}. ` : ""}${backend() === "evdi" ? "Starts without asking." : "Your desktop asks for permission."}`
-                  : "This can't add a display on this computer."}
+                  ? `${options().backend === "auto" ? `${t("options.backendNow", { label: captureLabel(backend() ?? "") })} ` : ""}${t(backend() === "evdi" ? "options.backendSilent" : "options.backendAsks")}`
+                  : t("options.backendNone")}
               </small>
             </label>
           </div>
 
           <fieldset>
-            <legend>Extended display</legend>
+            <legend>{t("options.extended")}</legend>
             <label class="choice">
               <input type="checkbox" checked={options().mainScreen} onChange={(e) => patch({ mainScreen: e.currentTarget.checked })} />
               <span>
-                <strong>Make it the main screen</strong>
+                <strong>{t("options.main")}</strong>
                 <small>{mainScreenHint()}</small>
               </span>
             </label>
           </fieldset>
 
           <fieldset>
-            <legend>Touch</legend>
+            <legend>{t("options.touch")}</legend>
             <label class="choice">
               <input type="checkbox" checked={options().touch} onChange={(e) => patch({ touch: e.currentTarget.checked })} />
               <span>
-                <strong>Touch controls this computer</strong>
+                <strong>{t("options.touchLabel")}</strong>
                 <small>{touchHint()}</small>
               </span>
             </label>
           </fieldset>
         </div>
         <div class="dialog-actions">
-          <button class="btn quiet" type="button" onClick={() => setOptions({ ...DEFAULT_SESSION_OPTIONS })}>Reset</button>
+          <button class="btn quiet" type="button" onClick={() => setOptions({ ...DEFAULT_SESSION_OPTIONS })}>{t("options.reset")}</button>
           <span class="spacer" />
-          <button class="btn" type="button" onClick={() => props.onClose()}>Cancel</button>
-          <button class="btn primary" type="submit">Save</button>
+          <button class="btn" type="button" onClick={() => props.onClose()}>{t("options.cancel")}</button>
+          <button class="btn primary" type="submit">{t("options.save")}</button>
         </div>
       </form>
     </AccessibleDialog>

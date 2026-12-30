@@ -35,9 +35,9 @@ test("a running stream shows measured values only", () => {
   const live = { streamState: "STREAMING" };
   const result = view({ stats: stats(), use: "extend" }, live);
   assert.equal(result.title, "Extra display is on");
-  assert.equal(result.detail, "2560 × 1600, 60 fps, 14.2 Mbps");
+  assert.equal(result.detail, "2560 × 1600, 60 fps, 14.2 Mbit/s");
   assert.equal(view({ stats: stats(), use: "mirror" }, live).title, "Mirroring a screen");
-  assert.doesNotMatch(view({ stats: stats({ bitrateEstimated: true }) }, live).detail, /Mbps/);
+  assert.doesNotMatch(view({ stats: stats({ bitrateEstimated: true }) }, live).detail, /Mbit/);
   assert.match(view({ stats: stats({ latencyMs: 38.4 }) }, live).detail, /38 ms delay/);
 });
 

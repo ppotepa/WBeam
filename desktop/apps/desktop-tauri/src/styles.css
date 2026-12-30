@@ -120,8 +120,8 @@ h3 { font-size: 15px; font-weight: 650; }
 .guide-method[open] { padding-bottom: 16px; }
 .guide-method summary { display: flex; align-items: center; gap: 10px; min-height: 48px; font-weight: 650; cursor: pointer; list-style: none; }
 .guide-method summary::-webkit-details-marker { display: none; }
-.guide-method summary::after { content: "Show"; margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
-.guide-method[open] summary::after { content: "Hide"; }
+.guide-method summary::after { content: attr(data-show); margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
+.guide-method[open] summary::after { content: attr(data-hide); }
 .guide-method ol { padding-left: 22px; display: grid; gap: 8px; }
 .guide-method .btn { margin-top: 14px; }
 

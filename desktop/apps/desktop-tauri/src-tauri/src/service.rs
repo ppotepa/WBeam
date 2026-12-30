@@ -15,7 +15,7 @@ struct ServiceActionGuard;
 impl ServiceActionGuard {
     fn acquire() -> Result<Self, String> {
         SERVICE_ACTION_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "Another service action is already in progress".to_string())?;
+            .map_err(|_| "@service-busy".to_string())?;
         Ok(Self)
     }
 }
@@ -39,13 +39,13 @@ pub(crate) struct ServiceStatus {
 pub(crate) fn service_ready_for_device_actions() -> Result<(), String> {
     let svc = service_status_blocking();
     if !svc.available {
-        return Err("Desktop service control is unavailable on this host.".to_string());
+        return Err("@no-systemd".to_string());
     }
     if !svc.installed {
-        return Err("Desktop service is not installed.".to_string());
+        return Err("@service-missing".to_string());
     }
     if !svc.active {
-        return Err("Desktop service is not running.".to_string());
+        return Err("@service-off".to_string());
     }
     Ok(())
 }
@@ -173,7 +173,7 @@ pub(crate) fn ensure_systemctl() -> Result<(), String> {
     if command_exists("systemctl") {
         Ok(())
     } else {
-        Err("systemctl is not available on this host".to_string())
+        Err("@no-systemd".to_string())
     }
 }
 
@@ -440,16 +440,16 @@ fn service_install_blocking() -> Result<ServiceStatus, String> {
     ensure_systemctl()?;
     let unit_path = unit_file_path();
     if let Some(parent) = unit_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create unit dir: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("@service-files|{e}"))?;
     }
 
     let previous = match fs::read_to_string(&unit_path) {
         Ok(contents) => contents,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("cannot read existing unit before reinstall: {err}")),
+        Err(err) => return Err(format!("@service-files|{err}")),
     };
     fs::write(&unit_path, service_unit_content(&previous))
-        .map_err(|e| format!("cannot write unit file: {e}"))?;
+        .map_err(|e| format!("@service-files|{e}"))?;
 
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", SERVICE_NAME])?;
@@ -473,7 +473,7 @@ fn service_uninstall_blocking() -> Result<ServiceStatus, String> {
     let _ = systemctl_user(&["disable", SERVICE_NAME]);
     let unit_path = unit_file_path();
     if unit_path.exists() {
-        fs::remove_file(&unit_path).map_err(|e| format!("cannot remove unit file: {e}"))?;
+        fs::remove_file(&unit_path).map_err(|e| format!("@service-files|{e}"))?;
     }
     systemctl_user(&["daemon-reload"])?;
     Ok(service_status_blocking())
@@ -496,13 +496,13 @@ fn service_start_blocking() -> Result<ServiceStatus, String> {
     let unit_path = unit_file_path();
     if !unit_path.exists() {
         crate::ui_service_log("service_start", "error", "service is not installed");
-        return Err("service is not installed".to_string());
+        return Err("@service-missing".to_string());
     }
     let current = fs::read_to_string(&unit_path)
-        .map_err(|e| format!("cannot read service unit before starting: {e}"))?;
+        .map_err(|e| format!("@service-files|{e}"))?;
     let expected = service_unit_content(&current);
     if current != expected {
-        fs::write(&unit_path, expected).map_err(|e| format!("cannot rewrite unit file: {e}"))?;
+        fs::write(&unit_path, expected).map_err(|e| format!("@service-files|{e}"))?;
         systemctl_user(&["daemon-reload"])?;
     }
     // Do not search for or kill a same-named process to free its port/lock.

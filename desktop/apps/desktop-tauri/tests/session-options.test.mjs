@@ -5,7 +5,7 @@ import { loadModule } from "./load-module.mjs";
 
 const {
   DEFAULT_SESSION_OPTIONS: defaults, buildSessionConfig, isDefaultOptions, landscapeSize, loadSessionOptions,
-  resolveUseBackend, saveSessionOptions, sizeForPreset, touchProblem,
+  resolveUseBackend, saveSessionOptions, sizeForPreset, startHint, touchProblem,
 } = await loadModule("../src/managers/sessionOptions.ts");
 
 function memory(initial) {
@@ -105,6 +105,14 @@ test("the reason why touch can't work is named", () => {
   assert.match(problem({ serial: "192.168.1.20:5555" }), /not encrypted/);
   assert.match(problem({}, probe(undefined, undefined, { touch: "setup" })), /permission/);
   assert.match(problem({}, probe(undefined, undefined, { touch: "unsupported" })), /GNOME/);
+});
+
+test("the hint under the buttons says what a start will do", () => {
+  const ready = probe(undefined, undefined, { touch: "ready" });
+  const hint = (backend, over = {}) => startHint(device({ serial: "TESTPAD1" }), { ...defaults, ...over }, backend, ready);
+  assert.match(hint("evdi"), /Touching the device controls/);
+  assert.match(hint("wayland_portal"), /asks for permission.*When you mirror/);
+  assert.equal(hint("evdi", { touch: false }), "");
 });
 
 test("sizes are landscape, even and within limits", () => {

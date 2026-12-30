@@ -2,6 +2,7 @@ import { Show, createSignal } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
 import { AccessibleDialog } from "./AccessibleDialog";
 import { isPairingCode, isWirelessAddress } from "../managers/wirelessForm";
+import { t } from "../i18n";
 
 export function WirelessDialog(props: {
   readonly onPair: (address: string, code: string) => Promise<string>;
@@ -47,23 +48,23 @@ export function WirelessDialog(props: {
   }
 
   return (
-    <AccessibleDialog label="Connect over Wi-Fi" onClose={() => { if (!busy()) props.onClose(); }}>
+    <AccessibleDialog label={t("wifi.title")} onClose={() => { if (!busy()) props.onClose(); }}>
       <section class="dialog">
-        <h2>Connect over Wi-Fi</h2>
+        <h2>{t("wifi.title")}</h2>
         <div class="dialog-body">
           <form onSubmit={pair}>
-            <h3>1. Pair, only the first time</h3>
-            <p class="hint">On the device, open Wireless debugging and tap “Pair device with pairing code”.</p>
+            <h3>{t("wifi.pairTitle")}</h3>
+            <p class="hint">{t("wifi.pairHint")}</p>
             <div class="fields two">
               <label>
-                <span>IP address and port</span>
+                <span>{t("wifi.address")}</span>
                 <input
                   id="pair-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:37123"
                   value={pairAddress()} onInput={(e) => setPairAddress(e.currentTarget.value)}
                 />
               </label>
               <label>
-                <span>Pairing code</span>
+                <span>{t("wifi.code")}</span>
                 <input
                   id="pair-code" inputmode="numeric" autocomplete="off" maxlength={6} placeholder="123456"
                   value={code()} onInput={(e) => setCode(e.currentTarget.value)}
@@ -71,19 +72,19 @@ export function WirelessDialog(props: {
               </label>
             </div>
             <Show when={error()?.step === "pair"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
-            <Show when={paired()}><p class="notice ok" role="status">Paired. Now connect.</p></Show>
+            <Show when={paired()}><p class="notice ok" role="status">{t("wifi.paired")}</p></Show>
             <button class="btn" type="submit" disabled={!!busy() || !isWirelessAddress(pairAddress()) || !isPairingCode(code())}>
               <Show when={busy() === "pair"}><Loader2 size={16} class="spinning" /></Show>
-              Pair
+              {t("wifi.pair")}
             </button>
           </form>
 
           <form id="wireless-connect" onSubmit={connect}>
-            <h3>2. Connect</h3>
-            <p class="hint">Use the address from the main Wireless debugging screen. Its port differs from the pairing one.</p>
+            <h3>{t("wifi.connectTitle")}</h3>
+            <p class="hint">{t("wifi.connectHint")}</p>
             <div class="fields">
               <label>
-                <span>IP address and port</span>
+                <span>{t("wifi.address")}</span>
                 <input
                   ref={connectInput} id="connect-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:41234"
                   value={address()} onInput={(e) => setAddress(e.currentTarget.value)}
@@ -94,10 +95,10 @@ export function WirelessDialog(props: {
           </form>
         </div>
         <div class="dialog-actions">
-          <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>Close</button>
+          <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>{t("wifi.close")}</button>
           <button class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !isWirelessAddress(address())}>
             <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
-            Connect
+            {t("wifi.connect")}
           </button>
         </div>
       </section>
