@@ -16,12 +16,14 @@ tracing = { workspace = true, optional = true }
 rand = "0.8"
 bytes = "1"
 libc = "0.2"
-wbtp-core = { path = "../../../../shared/protocol/rust/crates/wbtp-core" }
-# Wayland spoken in Rust, without libwayland: KDE's probe, and the clipboard of
-# KDE and wlroots desktops.
+# Wayland spoken in Rust, without libwayland: KDE's display and input, and the
+# clipboard of KDE and of the desktops that are built on wlroots.
+wayland-backend = "0.3"
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-scanner = "0.31"
+wbtp-core = { path = "../../../../shared/protocol/rust/crates/wbtp-core" }
 
 [features]
 # Empty: libevdi is loaded at run time. Kept until no build script names it.

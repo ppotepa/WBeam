@@ -93,8 +93,8 @@ impl Remote {
         let _ = self.0.send(call);
     }
 
-    #[cfg(test)]
-    pub(crate) fn recorded() -> (Self, mpsc::UnboundedReceiver<Call>) {
+    /// The calls arrive at the receiver, whatever desktop passes them on.
+    pub(crate) fn channel() -> (Self, mpsc::UnboundedReceiver<Call>) {
         let (sender, receiver) = mpsc::unbounded_channel();
         (Self(sender), receiver)
     }

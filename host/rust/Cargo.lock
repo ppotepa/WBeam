@@ -2495,9 +2495,11 @@ dependencies = [
  "rand",
  "tokio",
  "tracing",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "wbtp-core",
 ]
 

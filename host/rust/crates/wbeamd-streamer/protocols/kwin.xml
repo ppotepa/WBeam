@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="kwin">
+  <!--
+    The parts of KDE's protocols that we use: names and signatures in the order
+    of plasma-wayland-protocols, which is what the wire format counts.
+  -->
+  <interface name="zkde_screencast_unstable_v1" version="6">
+    <request name="stream_output">
+      <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="pointer" type="uint"/>
+    </request>
+    <request name="stream_window">
+      <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>
+      <arg name="window_uuid" type="string"/>
+      <arg name="pointer" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+    <request name="stream_virtual_output" since="2">
+      <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>
+      <arg name="name" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="scale" type="fixed"/>
+      <arg name="pointer" type="uint"/>
+    </request>
+    <request name="stream_region" since="3">
+      <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="scale" type="fixed"/>
+      <arg name="pointer" type="uint"/>
+    </request>
+    <request name="stream_virtual_output_with_description" since="4">
+      <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>
+      <arg name="name" type="string"/>
+      <arg name="description" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="scale" type="fixed"/>
+      <arg name="pointer" type="uint"/>
+    </request>
+  </interface>
+  <interface name="zkde_screencast_stream_unstable_v1" version="6">
+    <request name="close" type="destructor"/>
+    <event name="closed"/>
+    <event name="created">
+      <arg name="node" type="uint"/>
+    </event>
+    <event name="failed">
+      <arg name="error" type="string"/>
+    </event>
+    <event name="serial" since="6">
+      <arg name="object_serial_hi" type="uint"/>
+      <arg name="object_serial_low" type="uint"/>
+    </event>
+  </interface>
+  <interface name="org_kde_kwin_fake_input" version="6">
+    <request name="authenticate">
+      <arg name="application" type="string"/>
+      <arg name="reason" type="string"/>
+    </request>
+    <request name="pointer_motion">
+      <arg name="delta_x" type="fixed"/>
+      <arg name="delta_y" type="fixed"/>
+    </request>
+    <request name="button">
+      <arg name="button" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+    <request name="axis">
+      <arg name="axis" type="uint"/>
+      <arg name="value" type="fixed"/>
+    </request>
+    <request name="touch_down" since="2">
+      <arg name="id" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+    <request name="touch_motion" since="2">
+      <arg name="id" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+    <request name="touch_up" since="2">
+      <arg name="id" type="uint"/>
+    </request>
+    <request name="touch_cancel" since="2"/>
+    <request name="touch_frame" since="2"/>
+    <request name="pointer_motion_absolute" since="3">
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+    <request name="keyboard_key" since="4">
+      <arg name="button" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor" since="5"/>
+    <request name="keyboard_keysym" since="6">
+      <arg name="keysym" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+  </interface>
+  <interface name="kde_output_order_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="output">
+      <arg name="output_name" type="string"/>
+    </event>
+    <event name="done"/>
+  </interface>
+</protocol>

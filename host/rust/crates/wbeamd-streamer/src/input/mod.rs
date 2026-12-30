@@ -134,12 +134,13 @@ impl TouchInput {
         })
     }
 
-    /// Input through GNOME's own session. `size` is that of the picture, and
-    /// `shown` gives the display once GNOME shows it.
-    pub(crate) fn through_gnome(
+    /// Input through the desktop's own session. `size` is that of the picture,
+    /// and `shown` gives the display once GNOME shows it.
+    pub(crate) fn through_session(
         port: u16, size: (u32, u32), picture: Picture, remote: &Remote, placement: SharedPlacement,
-        viewed: Viewed, display_id: u32, shown: Receiver<Monitor>,
+        viewed: Viewed, display_id: u32, shown: Option<Receiver<Monitor>>,
     ) -> Self {
+        // A screen that GNOME mirrors counts in its own pixels.
         let mirror = matches!(picture, Picture::Mirrored { .. });
         let sink = || {
             let placement = Arc::clone(&placement);
@@ -150,7 +151,7 @@ impl TouchInput {
         controls.keyboard = Some(sink());
         controls.typist = Some(sink());
         let controls = Arc::new(Mutex::new(controls));
-        if uinput::may_create() {
+        if let Some(shown) = shown.filter(|_| uinput::may_create()) {
             add_tablet(Arc::clone(&controls), display_id, size, shown);
         }
         Self {
