@@ -8,14 +8,20 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.RoundedCorner;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.SessionIdentity;
@@ -91,12 +97,8 @@ public class MainActivity extends AppCompatActivity {
         ClientMetricsReporter metricsReporter = new ClientMetricsReporter(telemetryExecutor);
         statusPoller = createStatusPoller();
         streamCoordinator = createStreamCoordinator(metricsReporter);
-        // The computer makes its picture as large as this, also after a turn or a split screen.
-        findViewById(R.id.rootLayout).addOnLayoutChangeListener(
-                (root, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                        streamCoordinator.setViewSize(right - left, bottom - top));
+        keepClearOfCutouts();
         refreshConnectionScreen();
-        statusPoller.start();
     }
 
     @Override
@@ -122,17 +124,31 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // Polling goes on while the app is visible, also next to another one in split screen.
+    @Override
+    protected void onStart() {
+        super.onStart();
+        statusPoller.start();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        statusPoller.start();
+        statusPoller.start(); // at once, also after a launch for another session
         immersiveModeController.enforceImmersiveModeIfNeeded();
     }
 
     @Override
-    protected void onPause() {
+    protected void onStop() {
         statusPoller.stop();
-        super.onPause();
+        super.onStop();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean inMultiWindow) {
+        super.onMultiWindowModeChanged(inMultiWindow);
+        // The bars to keep clear of depend on it.
+        ViewCompat.requestApplyInsets(findViewById(R.id.rootLayout));
     }
 
     @Override
@@ -219,7 +235,8 @@ public class MainActivity extends AppCompatActivity {
                 findViewById(R.id.liveHandle),
                 uiHandler,
                 this::liveBarText,
-                this::disconnect
+                this::disconnect,
+                () -> getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
         );
         TextView version = findViewById(R.id.startupBuildVersion);
         version.setText("Version " + BuildConfig.WBEAM_BUILD_REV);
@@ -248,6 +265,37 @@ public class MainActivity extends AppCompatActivity {
                 surface = null;
             }
         });
+    }
+
+    /**
+     * Keeps everything out from under a camera cutout and, next to another app, under the system
+     * bars; what is outside stays black.
+     */
+    private void keepClearOfCutouts() {
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.rootLayout), (root, insets) -> {
+            int covering = WindowInsetsCompat.Type.displayCutout();
+            // Only in split screen are the bars there to stay. Older Android reports their size
+            // also while they are hidden.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
+                covering |= WindowInsetsCompat.Type.systemBars();
+            }
+            Insets safe = insets.getInsets(covering);
+            root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            streamCoordinator.onSafeAreaChanged(cornerRadii(insets.toWindowInsets()));
+            return insets;
+        });
+    }
+
+    private static int[] cornerRadii(WindowInsets insets) {
+        int[] radii = new int[4];
+        if (insets != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // In the order of RoundedCorner.POSITION_TOP_LEFT and the others.
+            for (int position = 0; position < radii.length; position++) {
+                RoundedCorner corner = insets.getRoundedCorner(position);
+                radii[position] = corner == null ? 0 : corner.getRadius();
+            }
+        }
+        return radii;
     }
 
     private boolean onPreviewTouch(View picture, MotionEvent event) {

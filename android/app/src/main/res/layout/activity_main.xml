@@ -51,16 +51,19 @@
             app:backgroundTint="#B91C1C" />
     </LinearLayout>
 
-    <!-- Opens the live bar while touches on the picture go to the computer. -->
+    <!-- Opens the live bar while touches on the picture go to the computer. The handle is drawn
+         near the top edge; the rest of its 48 dp is there for the finger. -->
     <ImageButton
         android:id="@+id/liveHandle"
         android:layout_width="96dp"
-        android:layout_height="24dp"
+        android:layout_height="48dp"
         android:layout_gravity="top|center_horizontal"
         android:alpha="0.4"
         android:background="@null"
         android:contentDescription="@string/live_handle"
-        android:padding="0dp"
+        android:paddingBottom="32dp"
+        android:paddingTop="8dp"
+        android:scaleType="center"
         android:src="@drawable/live_handle"
         android:visibility="gone" />
 

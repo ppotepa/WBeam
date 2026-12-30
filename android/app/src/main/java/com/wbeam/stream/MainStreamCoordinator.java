@@ -32,7 +32,7 @@ public final class MainStreamCoordinator {
 
     public MainStreamCoordinator(SurfaceView previewSurface, Listener listener) {
         this.previewSurface = previewSurface;
-        this.frameFitter = new VideoFrameFitter(previewSurface);
+        this.frameFitter = new VideoFrameFitter(previewSurface, this::setViewSize);
         this.listener = listener;
     }
 
@@ -67,8 +67,13 @@ public final class MainStreamCoordinator {
         }
     }
 
-    /** The pixels that the picture can fill now; the computer is told about each change. */
-    public void setViewSize(int width, int height) {
+    /** The screen's safe area changed; {@code cornerRadii} as for {@link VideoFrameFitter}. */
+    public void onSafeAreaChanged(int[] cornerRadii) {
+        frameFitter.onSafeAreaChanged(cornerRadii);
+    }
+
+    /** The computer is told about each change of the pixels that the picture can fill. */
+    private void setViewSize(int width, int height) {
         viewWidth = width;
         viewHeight = height;
         if (player != null) {
