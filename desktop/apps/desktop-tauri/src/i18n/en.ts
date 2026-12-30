@@ -261,7 +261,9 @@ export const en = {
   "release.title": "New versions",
   "release.tell": "Tell me about new versions",
   "release.tellWhat": "Once a day {app} asks GitHub for the newest release. Nothing about you is sent.",
-  "release.newer": "Version {version} is out: github.com/ppotepa/WBeam/releases",
+  "release.newer": "Version {version} is out.",
+  "release.open": "Open the download page",
+  "release.withSystem": "Update it with your system, like your other programs.",
 
   "report.title": "Report a problem",
   "report.what": "Saves one text file with versions and logs to your Downloads. Names, addresses and serial numbers are replaced. Nothing is sent.",

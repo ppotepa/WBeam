@@ -31,7 +31,7 @@ import {
 } from "./managers/sessionOptions";
 import { createStreamWatch } from "./managers/streamWatch";
 import { forgetDevice, loadKnownDevices, rememberDevices, type KnownDevice } from "./managers/wifiMemory";
-import type { DeviceBasic, SessionUse } from "./types";
+import type { DeviceBasic, NewRelease, SessionUse } from "./types";
 
 const POLL_MS = 1200;
 
@@ -54,7 +54,7 @@ export default function App() {
   const files = createFileTransfers(api);
   const [known, setKnown] = createSignal(loadKnownDevices());
   const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
-  const [newRelease, setNewRelease] = createSignal("");
+  const [newRelease, setNewRelease] = createSignal<NewRelease | null>(null);
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -206,7 +206,7 @@ export default function App() {
   // native side asks GitHub only once a day.
   createEffect(() => {
     settingsOpen();
-    if (!releaseCheck()) setNewRelease("");
+    if (!releaseCheck()) setNewRelease(null);
     else void api.newerRelease().then(setNewRelease);
   });
 
@@ -460,7 +460,7 @@ export default function App() {
           streamsActive={streamsActive()}
           driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== null}
           onReport={writeReport}
-          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases }}
+          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases, open: () => void api.openReleasePage() }}
           background={{
             on: background(),
             keepRunning,

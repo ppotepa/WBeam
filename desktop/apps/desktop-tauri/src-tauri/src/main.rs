@@ -1429,6 +1429,7 @@ fn main() {
             files::pick_files,
             report::write_problem_report,
             release::newer_release,
+            release::open_release_page,
             adb_pair_device,
             adb_connect_device,
             adb_disconnect_device,

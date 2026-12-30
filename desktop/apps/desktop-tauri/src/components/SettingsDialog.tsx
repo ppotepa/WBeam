@@ -1,6 +1,6 @@
 import { Show, createSignal, onMount, type JSX } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
-import type { HostProbeBrief } from "../types";
+import type { HostProbeBrief, NewRelease } from "../types";
 import { ownBackend } from "../managers/backendPolicy";
 import type { createEvdiSetup } from "../managers/evdiSetup";
 import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
@@ -153,8 +153,9 @@ function BackgroundSection(props: { readonly background: Background }) {
 
 export type Releases = {
   readonly on: boolean;
-  // The version of a newer release, or nothing.
-  readonly newer: string;
+  // A newer release, if there is one.
+  readonly newer: NewRelease | null;
+  readonly open: () => void;
   readonly tell: (on: boolean) => void;
 };
 
@@ -167,7 +168,18 @@ function ReleaseSection(props: { readonly releases: Releases }) {
         <span><strong>{t("release.tell")}</strong><small>{t("release.tellWhat")}</small></span>
       </label>
       <Show when={props.releases.newer}>
-        <p class="notice path" role="status">{t("release.newer", { version: props.releases.newer })}</p>
+        {(newer) => (
+          <div class="notice" role="status">
+            <p>{t("release.newer", { version: newer().version })}</p>
+            <Show when={newer().fromPackages} fallback={(
+              <div class="row">
+                <button class="btn" type="button" onClick={() => props.releases.open()}>{t("release.open")}</button>
+              </div>
+            )}>
+              <p>{t("release.withSystem")}</p>
+            </Show>
+          </div>
+        )}
       </Show>
     </section>
   );

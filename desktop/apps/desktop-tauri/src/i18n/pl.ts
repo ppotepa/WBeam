@@ -266,7 +266,9 @@ export const pl: Catalogue = {
   "release.title": "Nowe wersje",
   "release.tell": "Informuj o nowych wersjach",
   "release.tellWhat": "Raz dziennie {app} pyta GitHuba o najnowsze wydanie. Nic o Tobie nie jest wysyłane.",
-  "release.newer": "Jest wersja {version}: github.com/ppotepa/WBeam/releases",
+  "release.newer": "Jest wersja {version}.",
+  "release.open": "Otwórz stronę pobierania",
+  "release.withSystem": "Zaktualizuj ją razem z systemem, jak inne programy.",
 
   "report.title": "Zgłoś problem",
   "report.what": "Zapisuje w Pobranych jeden plik tekstowy z wersjami i dziennikami. Nazwy, adresy i numery seryjne są zastąpione. Nic nie jest wysyłane.",

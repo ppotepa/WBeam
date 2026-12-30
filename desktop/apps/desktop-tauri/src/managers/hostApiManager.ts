@@ -9,7 +9,7 @@ import type {
   ServiceStatus,
   StreamStats,
   VirtualDepsInstallStatus,
-  VirtualDoctor, PairingQr, Transfer, WirelessService,
+  VirtualDoctor, NewRelease, PairingQr, Transfer, WirelessService,
 } from "../types";
 import type { FileDrag } from "./fileTransfer";
 
@@ -296,9 +296,12 @@ export class HostApiManager {
   }
 
   // The answer can wait for GitHub; without one there is nothing to say.
-  async newerRelease(): Promise<string> {
-    return await withTimeout(invoke<string | null>("newer_release"), 15_000, "newer_release")
-      .catch(() => null) ?? "";
+  async newerRelease(): Promise<NewRelease | null> {
+    return withTimeout(invoke<NewRelease | null>("newer_release"), 15_000, "newer_release").catch(() => null);
+  }
+
+  async openReleasePage(): Promise<void> {
+    await invoke("open_release_page").catch((err: unknown) => console.warn(err));
   }
 
   async writeProblemReport(details: string, hide: string[]): Promise<string> {

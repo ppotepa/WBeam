@@ -135,3 +135,5 @@ export type Transfer = {
   arrived: string[];
   error: string;
 };
+
+export type NewRelease = { version: string; fromPackages: boolean };
