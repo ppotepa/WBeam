@@ -6,7 +6,7 @@ const { createSessionManager } = await loadModule("../src/managers/sessionManage
 
 const device = { serial: "usb-1", deviceClass: "Phone", streamState: "IDLE" };
 const service = { available: true, installed: true, active: true, enabled: true, summary: "running" };
-const probe = { reachable: true, supported: true, os: "linux", session: "wayland", desktop: "gnome", captureMode: "wayland_portal", availableBackends: ["wayland_portal"], evdiAvailable: false };
+const probe = { reachable: true, supported: true, session: "wayland", desktop: "gnome", captureMode: "wayland_portal", availableBackends: ["wayland_portal"] };
 function api(overrides = {}) {
   return {
     getServiceStatus: async () => service,
@@ -170,7 +170,7 @@ test("stale probe rejection must not reset a newer supported backend", async () 
   let notifyFirst;
   const firstStarted = new Promise((resolve) => { notifyFirst = resolve; });
   const stale = new Promise((_resolve, reject) => { rejectOld = reject; });
-  const latest = { ...probe, captureMode: "evdi", availableBackends: ["evdi"], evdiAvailable: true };
+  const latest = { ...probe, captureMode: "evdi", availableBackends: ["evdi"] };
   let reads = 0;
   const session = createSessionManager(api({
     getHostProbe: async () => {

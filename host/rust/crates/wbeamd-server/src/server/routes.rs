@@ -21,26 +21,14 @@ use crate::*;
 
 pub(crate) fn build_router(app_state: AppState) -> Router {
     Router::new()
+        // The app asks these three without "/v1".
         .route("/status", get(get_status))
-        .route("/host-probe", get(get_host_probe))
         .route("/health", get(get_health))
-        .route("/presets", get(get_presets))
-        .route("/metrics", get(get_metrics))
-        .route("/speedtest", get(get_speedtest))
-        .route("/virtual/probe", get(get_virtual_probe))
-        .route("/virtual/doctor", get(get_virtual_doctor))
-        .route("/start", post(post_start))
         .route("/stop", post(post_stop))
-        .route("/apply", post(post_apply))
-        .route("/client-metrics", post(post_client_metrics))
         .route("/v1/status", get(get_status))
         .route("/v1/host-probe", get(get_host_probe))
         .route("/v1/health", get(get_health))
-        .route("/v1/presets", get(get_presets))
         .route("/v1/metrics", get(get_metrics))
-        .route("/v1/speedtest", get(get_speedtest))
-        .route("/v1/virtual/probe", get(get_virtual_probe))
-        .route("/v1/virtual/doctor", get(get_virtual_doctor))
         .route("/v1/start", post(post_start))
         .route("/v1/stop", post(post_stop))
         .route("/v1/apply", post(post_apply))
@@ -162,11 +150,10 @@ async fn is_own_session(state: &AppState, uri: &Uri, sent: &str) -> bool {
     if state.access.session_key(port).map(|key| api_token(&key)).as_deref() != Some(sent) {
         return false;
     }
-    // The serial picks the session, so it has to be the one on this port.
-    match state.sessions.find_session(Some(serial), Some(port)).await {
-        Some(core) => core.stream_port() == port,
-        None => true,
-    }
+    // The serial picks the session, so it has to be the one on this port. A key
+    // is over with its session, also while its file is still there.
+    let session = state.sessions.find_session(Some(serial), Some(port)).await;
+    session.is_some_and(|core| core.stream_port() == port)
 }
 
 async fn refuse_web_pages(request: Request, next: Next) -> Response {
@@ -287,13 +274,13 @@ mod tests {
 
         let close = "Connection: close\r\n\r\n";
         let plain = format!(
-            "GET /v1/presets HTTP/1.1\r\nHost: {address}\r\n\
+            "GET /v1/metrics HTTP/1.1\r\nHost: {address}\r\n\
              Authorization: Bearer {}\r\n{close}",
             "a".repeat(32)
         );
         assert_eq!(status_line(address, &plain).await, "HTTP/1.1 200 OK");
 
-        for path in ["/v1/presets", "/presets", "/v1/stop", "/no-such-route"] {
+        for path in ["/v1/metrics", "/status", "/v1/stop", "/no-such-route"] {
             // OPTIONS: a browser asks it first, and it stops nothing.
             let page = format!(
                 "OPTIONS {path} HTTP/1.1\r\nHost: {address}\r\n\

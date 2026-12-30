@@ -316,6 +316,7 @@ pub(crate) fn pairing_qr() -> Result<PairingQr, String> {
 /// through adb's input, because every user of this computer can read the
 /// arguments of a process.
 fn pair(adb: &Path, address: &str, secret: &str) -> Result<(), String> {
+    crate::adb_server_is_ours()?;
     let failed = |e: std::io::Error| format!("@pair-failed|{e}");
     let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
     std::io::Write::write_all(&mut ours, format!("{secret}\n").as_bytes()).map_err(failed)?;

@@ -153,12 +153,6 @@ pub struct BaseResponse {
     pub control_port: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct ValidValues {
-    pub encoder: Vec<String>,
-    pub cursor_mode: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameBudgetMs {
     pub capture: f64,
@@ -347,31 +341,6 @@ pub struct Monitor {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct VirtualDisplayProbeResponse {
-    #[serde(flatten)]
-    pub base: BaseResponse,
-    pub ok: bool,
-    pub host_backend: String,
-    pub virtual_supported: bool,
-    pub resolver: String,
-    pub missing_deps: Vec<String>,
-    pub install_hint: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct VirtualDisplayDoctorResponse {
-    #[serde(flatten)]
-    pub base: BaseResponse,
-    pub ok: bool,
-    pub message: String,
-    pub actionable: bool,
-    pub host_backend: String,
-    pub resolver: String,
-    pub missing_deps: Vec<String>,
-    pub install_hint: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct HealthResponse {
     #[serde(flatten)]
     pub base: BaseResponse,
@@ -379,15 +348,6 @@ pub struct HealthResponse {
     pub service: String,
     pub build_revision: String,
     pub stream_process_alive: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct PresetsResponse {
-    #[serde(flatten)]
-    pub base: BaseResponse,
-    pub ok: bool,
-    pub presets: BTreeMap<String, ActiveConfig>,
-    pub valid: ValidValues,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -578,16 +538,6 @@ fn parse_and_clamp_size(size: &str) -> Result<(u32, u32), ValidationError> {
         h -= 1;
     }
     Ok((w, h))
-}
-
-pub fn valid_values() -> ValidValues {
-    ValidValues {
-        encoder: VALID_ENCODERS.iter().map(|v| (*v).to_string()).collect(),
-        cursor_mode: VALID_CURSOR_MODES
-            .iter()
-            .map(|v| (*v).to_string())
-            .collect(),
-    }
 }
 
 #[cfg(test)]

@@ -730,7 +730,9 @@ fi
         let after = desktop.dir.join("after");
         let (later, gone) = (listing(moved), listing(&[LAPTOP]));
         let user = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            // Long after the display is arranged, also on a busy computer: each look
+            // at the desktop starts a program.
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
             std::fs::write(&after, later).unwrap();
             tokio::time::sleep(Duration::from_millis(600)).await;
             std::fs::write(&after, gone).unwrap();

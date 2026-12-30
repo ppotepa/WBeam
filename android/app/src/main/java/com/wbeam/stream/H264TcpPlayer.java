@@ -30,7 +30,8 @@ public final class H264TcpPlayer {
     private static final String TAG = "WBeamH264Player";
 
     // ── Network ───────────────────────────────────────────────────────────────
-    private static final String HOST = resolveHost();
+    /** This device itself: adb or the cable forwards the port to the computer. */
+    private static final String HOST = "127.0.0.1";
 
     // ── State strings ─────────────────────────────────────────────────────────
     private static final String STATE_CONNECTING = "connecting";
@@ -41,7 +42,7 @@ public final class H264TcpPlayer {
     /** Final state: the info text is the codec name and no further status follows. */
     public  static final String STATE_UNSUPPORTED_CODEC = "unsupported-codec";
 
-    // 2 MB: headroom for bursty IDR frames at 25 Mbps+ over USB tether
+    // 2 MB: headroom for bursty IDR frames at 25 Mbps and more
     private static final int  SOCKET_RECV_BUFFER_SIZE = 2 * 1024 * 1024;
     private static final int  FRAME_PAYLOAD_INITIAL_CAP = 8 * 1024 * 1024;
     /** Used only when the HELLO names no size or rate. */
@@ -100,18 +101,6 @@ public final class H264TcpPlayer {
         this.statusListener = statusListener;
     }
 
-    private static String resolveHost() {
-        String configured = BuildConfig.WBEAM_STREAM_HOST;
-        if (configured == null || configured.trim().isEmpty()) {
-            configured = BuildConfig.WBEAM_HOST;
-        }
-        if (configured == null) {
-            return "127.0.0.1";
-        }
-        String trimmed = configured.trim();
-        return trimmed.isEmpty() ? "127.0.0.1" : trimmed;
-    }
-
     // ── Public API ────────────────────────────────────────────────────────────
 
     public void start() {
@@ -156,10 +145,6 @@ public final class H264TcpPlayer {
         return lastPresentAtMs;
     }
 
-    private static boolean isLoopback(String host) {
-        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host);
-    }
-
     // ── Main loop ─────────────────────────────────────────────────────────────
 
     private void runLoop() {
@@ -195,8 +180,7 @@ public final class H264TcpPlayer {
                 video.width, video.height, video.fps));
         startMessages(input, hello.flags, hello.sessionId);
         statusListener.onVideoSize(video.width, video.height);
-        // Not over the network, where nothing protects the connection.
-        boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0 && isLoopback(HOST);
+        boolean clipboard = (hello.flags & HELLO_CLIPBOARD) != 0;
         clipboardShared = clipboard;
         boolean audio = (hello.flags & HELLO_AUDIO) != 0;
         AuxSink aux = new AuxSink() {
@@ -384,8 +368,7 @@ public final class H264TcpPlayer {
             sender = next;
             next.view(viewWidth, viewHeight);
         }
-        // No input over the network, where nothing protects the connection.
-        inputAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
+        inputAllowed = (helloFlags & HELLO_INPUT) != 0;
     }
 
     /** The pixels that the picture can fill now. */

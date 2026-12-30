@@ -4,11 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use clap::Parser;
-use serde::Deserialize;
 use tracing::{error, info, warn};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -18,9 +17,7 @@ use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 mod server;
 use server::kscreen_layout::{Arrange, Before, Kscreen};
 use server::routes::{build_router, ApiAccess};
-use server::runtime_utils::{
-    core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
-};
+use server::runtime_utils::{core_error_response, shutdown_signal, workspace_root_from_manifest};
 use server::session_registry::{SessionQuery, SessionRegistry};
 use server::usb;
 
@@ -365,19 +362,6 @@ async fn get_health(
     Json(core.health().await)
 }
 
-async fn get_presets(
-    State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
-) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state
-        .sessions
-        .resolve_core_readonly(serial, query.stream_port)
-        .await
-        .unwrap_or_else(|| state.sessions.default_core());
-    Json(core.presets().await)
-}
-
 async fn get_metrics(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
@@ -391,52 +375,6 @@ async fn get_metrics(
     let payload =
         serde_json::to_value(core.metrics().await).unwrap_or_else(|_| serde_json::json!({}));
     Json(payload)
-}
-
-#[derive(Debug, Deserialize)]
-struct SpeedtestQuery {
-    mb: Option<u32>,
-}
-
-async fn get_speedtest(Query(query): Query<SpeedtestQuery>) -> impl IntoResponse {
-    let mb = query.mb.unwrap_or(64).clamp(1, 256);
-    let total = (mb as usize) * 1024 * 1024;
-    let mut payload = vec![0u8; total];
-    fill_pseudorandom(&mut payload);
-    (
-        [
-            (header::CONTENT_TYPE, "application/octet-stream"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::PRAGMA, "no-cache"),
-        ],
-        payload,
-    )
-}
-
-async fn get_virtual_probe(
-    State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
-) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state
-        .sessions
-        .resolve_core_readonly(serial, query.stream_port)
-        .await
-        .unwrap_or_else(|| state.sessions.default_core());
-    Json(core.virtual_probe().await)
-}
-
-async fn get_virtual_doctor(
-    State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
-) -> impl IntoResponse {
-    let serial = query.serial.as_deref();
-    let core = state
-        .sessions
-        .resolve_core_readonly(serial, query.stream_port)
-        .await
-        .unwrap_or_else(|| state.sessions.default_core());
-    Json(core.virtual_doctor().await)
 }
 
 /// Wait briefly for a transition that runs in its own task, so that neither a

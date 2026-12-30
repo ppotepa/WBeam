@@ -24,29 +24,17 @@ def wbeamBuildRevisionRaw = (project.findProperty("WBEAM_BUILD_REV") ?: System.g
 def wbeamBuildRevision = wbeamBuildRevisionRaw.isEmpty()
     ? "${wbeamVersionBase}.${resolveGitShortRev()}"
     : wbeamBuildRevisionRaw
-def wbeamHostRaw = (project.findProperty("WBEAM_HOST") ?: System.getenv("WBEAM_HOST") ?: "127.0.0.1").toString().trim()
-def wbeamHost = wbeamHostRaw.isEmpty() ? "127.0.0.1" : wbeamHostRaw.replace("\"", "")
-def wbeamApiHostRaw = (project.findProperty("WBEAM_API_HOST") ?: System.getenv("WBEAM_API_HOST") ?: wbeamHost).toString().trim()
-def wbeamApiHost = wbeamApiHostRaw.isEmpty() ? wbeamHost : wbeamApiHostRaw.replace("\"", "")
-def wbeamStreamHostRaw = (project.findProperty("WBEAM_STREAM_HOST") ?: System.getenv("WBEAM_STREAM_HOST") ?: wbeamHost).toString().trim()
-def wbeamStreamHost = wbeamStreamHostRaw.isEmpty() ? wbeamHost : wbeamStreamHostRaw.replace("\"", "")
 def wbeamAndroidSerialRaw = (project.findProperty("WBEAM_ANDROID_SERIAL") ?: System.getenv("WBEAM_ANDROID_SERIAL") ?: "").toString().trim()
 def wbeamAndroidSerial = wbeamAndroidSerialRaw.replace("\"", "")
 def wbeamControlPortRaw = (project.findProperty("WBEAM_CONTROL_PORT") ?: System.getenv("WBEAM_CONTROL_PORT") ?: "5001").toString().trim()
 def wbeamControlPort = Integer.parseInt(wbeamControlPortRaw)
 def wbeamStreamPortRaw = (project.findProperty("WBEAM_STREAM_PORT") ?: System.getenv("WBEAM_STREAM_PORT") ?: "5000").toString().trim()
 def wbeamStreamPort = Integer.parseInt(wbeamStreamPortRaw)
-def wbeamAppIdSuffixRaw = (project.findProperty("WBEAM_APP_ID_SUFFIX") ?: System.getenv("WBEAM_ANDROID_APP_ID_SUFFIX") ?: "").toString().trim()
-def wbeamAppIdSuffix = wbeamAppIdSuffixRaw.isEmpty()
-    ? ""
-    : (wbeamAppIdSuffixRaw.startsWith(".") ? wbeamAppIdSuffixRaw : ".${wbeamAppIdSuffixRaw}")
 def wbeamBranding = new groovy.json.JsonSlurper().parse(rootProject.file("../config/branding.json"))
-def wbeamDefaultAppName = wbeamBranding.displayName?.toString()?.trim()
-if (!wbeamDefaultAppName) {
+def wbeamAppName = wbeamBranding.displayName?.toString()?.trim()
+if (!wbeamAppName) {
     throw new GradleException("config/branding.json must specify displayName")
 }
-def wbeamAppNameRaw = (project.findProperty("WBEAM_APP_NAME") ?: System.getenv("WBEAM_ANDROID_APP_NAME") ?: wbeamDefaultAppName).toString().trim()
-def wbeamAppName = wbeamAppNameRaw.isEmpty() ? wbeamDefaultAppName : wbeamAppNameRaw.replace("\"", "")
 
 // Debug remains independent; release requires protected keystore variables.
 def versionCodeInput = (project.findProperty("WBEAM_VERSION_CODE") ?: System.getenv("WBEAM_VERSION_CODE") ?: "1").toString()
@@ -80,17 +68,14 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.wbeam${wbeamAppIdSuffix}"
-        // One build for every device. The WBEAM_MIN_SDK that the scripts still pass changes nothing.
+        applicationId "com.wbeam"
+        // One build for every device.
         minSdk = 21
         targetSdk = 35
         versionCode = wbeamVersionCode
         versionName = wbeamBuildRevision
         resValue "string", "app_name", "\"${wbeamAppName}\""
         buildConfigField "String", "WBEAM_BUILD_REV", "\"${wbeamBuildRevision}\""
-        buildConfigField "String", "WBEAM_HOST", "\"${wbeamHost}\""
-        buildConfigField "String", "WBEAM_API_HOST", "\"${wbeamApiHost}\""
-        buildConfigField "String", "WBEAM_STREAM_HOST", "\"${wbeamStreamHost}\""
         buildConfigField "String", "WBEAM_ANDROID_SERIAL", "\"${wbeamAndroidSerial}\""
         buildConfigField "int", "WBEAM_CONTROL_PORT", "${wbeamControlPort}"
         buildConfigField "int", "WBEAM_STREAM_PORT", "${wbeamStreamPort}"

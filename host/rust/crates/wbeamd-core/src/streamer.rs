@@ -109,7 +109,6 @@ impl DaemonCore {
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
-        cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
         infra::session_env::SessionEnv::read().hand_to(cmd.as_std_mut());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

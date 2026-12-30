@@ -78,6 +78,15 @@ test("a device with the app gets its ports once each time it appears", () => {
   assert.equal(ports([live], no), 0);
 });
 
+test("a device that comes back over another connection gets its ports there too", () => {
+  const { look } = watcher();
+  const no = () => false;
+  look([idle], no);
+  // The cable is pulled and the same device goes on over Wi-Fi.
+  const [again] = look([{ ...idle, serial: "192.168.1.20:41234" }], no).prepare;
+  assert.equal(again?.serial, "192.168.1.20:41234");
+});
+
 test("a device starts by itself only if asked to, and mirrors only where the desktop does not ask", () => {
   const portal = probe("wayland_portal", ["wayland_portal"]);
   assert.equal(startsByItself({ autoStart: true, lastUse: "extend" }, portal), true);
