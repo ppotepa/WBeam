@@ -6,8 +6,8 @@
     <string name="screen_not_found_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”. Urządzenie połączy się samo. Jeśli nie, sprawdź kabel lub debugowanie bezprzewodowe.</string>
     <string name="screen_versions_title">Aplikacja i komputer mają różne wersje</string>
     <string name="screen_versions_text">Zaktualizuj aplikację z programu %1$s na komputerze.</string>
-    <string name="screen_versions_cable_text">Najnowsza aplikacja jest na stronie wydań. Zainstaluj ją na tym urządzeniu, a na komputerze najnowszy %1$s.</string>
-    <string name="screen_releases">Otwórz stronę wydań</string>
+    <string name="screen_versions_cable_text">Najnowsza aplikacja jest na stronie pobierania. Zainstaluj ją na tym urządzeniu, a na komputerze najnowszy %1$s.</string>
+    <string name="screen_releases">Otwórz stronę pobierania</string>
     <string name="screen_idle_title">Połączono: %2$s</string>
     <string name="screen_idle_text">Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen”.</string>
     <string name="screen_starting_title">Uruchamiam obraz</string>
