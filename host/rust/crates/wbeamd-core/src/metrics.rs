@@ -257,6 +257,7 @@ impl DaemonCore {
         metrics.adaptive_reason = match reason {
             Some(reason) if kbps < before => reason,
             Some(reason) => format!("a lower rate did not help: {reason}"),
+            None if kbps < before => "the delay rose after a step up".to_string(),
             None => "no problem for a while".to_string(),
         };
         metrics.adaptive_events = metrics.adaptive_events.saturating_add(1);
