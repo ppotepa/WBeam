@@ -252,6 +252,7 @@ fn keep_default(
     // PipeWire brings a default back when it is restarted: ours, then.
     let mut taken = memory.exists() && default::is_default(settings, node);
     let mut users_choice = !taken && default::chosen_since(settings, memory, start);
+    let mut noted = taken;
     let mut seen = Instant::now();
     loop {
         let stopping = !matches!(
@@ -260,9 +261,12 @@ fn keep_default(
         );
         if connected() && !stopping {
             seen = Instant::now();
+            // The note is gone: the stream of another device had the sound after
+            // us, has left and put the old default back. It is our turn again.
+            taken &= !noted || memory.exists();
             if !taken && !users_choice {
                 match default::take(settings, memory, node, start) {
-                    Ok(()) => taken = true,
+                    Ok(()) => (taken, noted) = (true, memory.exists()),
                     Err(err) => {
                         report(err);
                         users_choice = true;
@@ -669,6 +673,48 @@ mod tests {
         assert_eq!(default_after("a"), HEADSET);
         // A stream that the user starts anew takes the sound again.
         assert!(default_after("b").contains("wbeam-sink-1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sound_returns_to_a_device_when_the_other_one_leaves() {
+        use std::cell::{Cell, RefCell};
+
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("wbeam-second-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let memory = dir.join("default-sink");
+        let settings = Fake(RefCell::new(Some("{ \"name\": \"speakers\" }".into())));
+        let (stop, stopped) = mpsc::channel();
+        let stop = RefCell::new(Some(stop));
+        let (looks, last) = (Cell::new(0), RefCell::new(None));
+        let connected = || {
+            looks.set(looks.get() + 1);
+            match looks.get() {
+                // A second device takes the sound and leaves again.
+                2 => {
+                    default::take(&settings, &memory, "wbeam-sink-2", "a").unwrap();
+                    default::give_back(&settings, &memory, "wbeam-sink-2").unwrap();
+                }
+                4 => {
+                    *last.borrow_mut() = settings.get().unwrap();
+                    stop.borrow_mut().take();
+                }
+                _ => {}
+            }
+            true
+        };
+        keep_default(&settings, &memory, "wbeam-sink-1", "a", &connected, &stopped);
+        assert!(last.into_inner().unwrap().contains("wbeam-sink-1"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
