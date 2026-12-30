@@ -208,6 +208,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
+    if args.probe_kde {
+        println!("kde={}", if capture::kde_available() { "yes" } else { "no" });
+        return Ok(());
+    }
     // Fail before capture consent/setup if the socket is unavailable.
     let listener = transport::listen(args.port)
         .with_context(|| format!("bind video listener at 127.0.0.1:{}", args.port))?;

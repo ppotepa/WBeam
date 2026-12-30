@@ -32,6 +32,9 @@ pub enum WaylandSourceType {
     about = "Host screencast (Wayland Portal/EVDI) -> WBTP framed sender"
 )]
 pub struct Args {
+    /// Print whether KDE lets this program add a display (kde=yes or kde=no).
+    #[arg(long)]
+    pub probe_kde: bool,
     /// The video is served on this port of 127.0.0.1.
     #[arg(long, default_value_t = 5000)]
     pub port: u16,
