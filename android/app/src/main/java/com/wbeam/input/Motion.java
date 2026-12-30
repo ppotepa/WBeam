@@ -26,6 +26,9 @@ final class Motion {
     final float[] tilt;
     /** Where the pen points, radians clockwise from up. */
     final float[] orientation;
+    /** Wheel steps, away from the user and to the right positive. */
+    float vscroll;
+    float hscroll;
 
     Motion(int action, int actionIndex, long timeMs, int count) {
         this.action = action;
@@ -53,6 +56,8 @@ final class Motion {
             motion.flags = event.getFlags();
             motion.buttons = event.getButtonState();
             motion.source = event.getSource();
+            motion.vscroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            motion.hscroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
             for (int i = 0; i < motion.count; i++) {
                 motion.id[i] = event.getPointerId(i);
                 motion.tool[i] = event.getToolType(i);

@@ -7,6 +7,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
 import android.view.Surface;
@@ -230,6 +232,20 @@ public class MainActivity extends AppCompatActivity {
         daemon.service = UNKNOWN_VALUE;
         daemon.buildRevision = UNKNOWN_VALUE;
         refreshConnectionScreen();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // Some devices turn the right button of a mouse into Back, which would leave the app.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && localVideo.isShowing()
+                && (event.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            PictureInput input = input();
+            if (input != null) {
+                input.backButton(event.getAction() == KeyEvent.ACTION_DOWN);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     // ── Views ──────────────────────────────────────────────────────────────────

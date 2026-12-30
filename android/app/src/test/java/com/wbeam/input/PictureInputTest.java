@@ -9,6 +9,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -66,6 +67,11 @@ public class PictureInputTest {
                 return "touch " + (message.length - 7) / 5;
             case ClientMessages.TYPE_CANCEL:
                 return "cancel";
+            case ClientMessages.TYPE_MOUSE:
+                ByteBuffer mouse = ByteBuffer.wrap(message, 3, 9);
+                int x = mouse.getShort() & 0xFFFF;
+                mouse.getShort();
+                return "mouse @" + x + " b" + mouse.get() + " w" + mouse.getShort() + "," + mouse.getShort();
             case ClientMessages.TYPE_PEN:
                 return "pen " + message[7] + " @" + (((message[8] & 0xFF) << 8) | (message[9] & 0xFF));
             default:
@@ -151,6 +157,55 @@ public class PictureInputTest {
         apply(motion(MotionEvent.ACTION_UP, 8, 20, FINGER));
         apply(motion(MotionEvent.ACTION_DOWN, 20, 40, FINGER));
         assertEquals("[touch 1, touch 2, cancel, touch 1]", sent().toString());
+    }
+
+    private static Motion mouse(int action, float x, int buttons) {
+        Motion motion = motion(action, 0, x, MotionEvent.TOOL_TYPE_MOUSE);
+        motion.buttons = buttons;
+        return motion;
+    }
+
+    @Test public void theMousePointsClicksAndKeepsEveryClick() {
+        apply(mouse(MotionEvent.ACTION_HOVER_MOVE, 10, 0));
+        apply(mouse(MotionEvent.ACTION_HOVER_MOVE, 11, 0));
+        apply(mouse(MotionEvent.ACTION_HOVER_MOVE, 12, 0));
+        apply(mouse(MotionEvent.ACTION_HOVER_EXIT, 12, 0));
+        apply(mouse(MotionEvent.ACTION_DOWN, 12, MotionEvent.BUTTON_SECONDARY));
+        apply(mouse(MotionEvent.ACTION_BUTTON_PRESS, 12, MotionEvent.BUTTON_SECONDARY));
+        apply(mouse(MotionEvent.ACTION_UP, 12, 0));
+        apply(mouse(MotionEvent.ACTION_DOWN, 12, MotionEvent.BUTTON_TERTIARY));
+        apply(mouse(MotionEvent.ACTION_UP, 12, 0));
+        // Movements may be merged, so the first and the last of them arrive.
+        assertEquals("[mouse @10 b0 w0,0, mouse @12 b0 w0,0, mouse @12 b2 w0,0, "
+                + "mouse @12 b0 w0,0, mouse @12 b4 w0,0, mouse @12 b0 w0,0]", sent().toString());
+    }
+
+    @Test public void partsOfAWheelStepAddUp() {
+        Motion down = mouse(MotionEvent.ACTION_SCROLL, 0, 0);
+        down.vscroll = -0.004f;
+        for (int i = 0; i < 5; i++) {
+            apply(down);
+        }
+        Motion rightAndUp = mouse(MotionEvent.ACTION_SCROLL, 0, 0);
+        rightAndUp.vscroll = 2f;
+        rightAndUp.hscroll = 0.5f;
+        apply(rightAndUp);
+        // The first message says where the pointer is. 5 times 0.48 is 2.4: two units are sent.
+        assertEquals("[mouse @0 b0 w0,0, mouse @0 b0 w1,0, mouse @0 b0 w1,0, mouse @0 b0 w-239,60]",
+                sent().toString());
+    }
+
+    @Test public void aRightButtonThatArrivesAsBackIsARightClick() {
+        apply(mouse(MotionEvent.ACTION_HOVER_MOVE, 30, 0));
+        input.backButton(true);
+        input.backButton(false);
+        assertEquals("[mouse @30 b0 w0,0, mouse @30 b2 w0,0, mouse @30 b0 w0,0]", sent().toString());
+    }
+
+    @Test public void losingTheFocusLetsGoOfTheMouseButton() {
+        apply(mouse(MotionEvent.ACTION_DOWN, 5, MotionEvent.BUTTON_PRIMARY));
+        input.releaseAll();
+        assertEquals("[mouse @5 b1 w0,0, mouse @5 b0 w0,0]", sent().toString());
     }
 
     @Test public void losingTheFocusLetsGoOfFingersAndPen() {

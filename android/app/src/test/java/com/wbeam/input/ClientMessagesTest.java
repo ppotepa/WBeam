@@ -30,6 +30,13 @@ public class ClientMessagesTest {
     }
 
     @Test
+    public void theMouseIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("0600091122334405ff8800f0ad0bba7f901fef30936a41be79962ab4",
+                hex(ClientMessages.seal(KEY, SESSION, 4,
+                        ClientMessages.mouse(0x1122, 0x3344, 5, -120, 240))));
+    }
+
+    @Test
     public void theBytesAreThoseTheComputerExpects() throws Exception {
         // The same bytes are in the test of wire.rs.
         byte[] two = ClientMessages.start(0x70a0b0c0dL, 2);

@@ -1,5 +1,6 @@
 package com.wbeam.input;
 
+import android.view.InputDevice;
 import android.view.MotionEvent;
 
 /**
@@ -14,6 +15,9 @@ public final class PictureInput {
     static final long PEN_GONE_AFTER_MS = 100L;
     private static final int POSITION_MAX = 65_535;
     private static final double MAX_TILT = Math.toRadians(89);
+    private static final int WHEEL_STEP = 120;
+    private static final int MOUSE_BUTTONS = MotionEvent.BUTTON_PRIMARY
+            | MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY;
 
     private final MessageSender sender;
     private boolean fingersDown;
@@ -27,6 +31,18 @@ public final class PictureInput {
     private long penLeftAtMs;
     private int penX;
     private int penY;
+    private int mouseX;
+    private int mouseY;
+    private int mouseButtons;
+    /** A click of a touchpad that names no button. */
+    private boolean tap;
+    /** The right button, where Android reports it as the Back key. */
+    private boolean backButton;
+    /** Parts of a wheel step that have not added up to a message. */
+    private float wheelY;
+    private float wheelX;
+    /** The buttons the computer was last told about. */
+    private int toldButtons;
 
     PictureInput(MessageSender sender) {
         this.sender = sender;
@@ -42,6 +58,10 @@ public final class PictureInput {
     }
 
     boolean apply(Motion motion, int width, int height) {
+        if (isMouse(motion)) {
+            mouse(motion, width, height);
+            return true;
+        }
         boolean hover = motion.action == MotionEvent.ACTION_HOVER_ENTER
                 || motion.action == MotionEvent.ACTION_HOVER_MOVE
                 || motion.action == MotionEvent.ACTION_HOVER_EXIT;
@@ -62,6 +82,12 @@ public final class PictureInput {
         return touch || pen >= 0;
     }
 
+    /** The right button of a mouse that Android passes on as the Back key. */
+    public void backButton(boolean down) {
+        backButton = down;
+        sendMouse(false);
+    }
+
     /** Lets go of everything, when the app loses the focus. */
     public void releaseAll() {
         if (fingersDown) {
@@ -69,12 +95,65 @@ public final class PictureInput {
             fingersDown = false;
         }
         fingersWithdrawn = true;
+        mouseButtons = 0;
+        tap = false;
+        backButton = false;
+        sendMouse(false);
         penNear = false;
         penDown = false;
         if (penTold) {
             sender.offer(leftMessage(nowMs()));
             penTold = false;
         }
+    }
+
+    private static boolean isMouse(Motion motion) {
+        return motion.count > 0 && (motion.tool[0] == MotionEvent.TOOL_TYPE_MOUSE
+                || (motion.source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                || (motion.source & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD);
+    }
+
+    private void mouse(Motion motion, int width, int height) {
+        int action = motion.action;
+        // Leaving the picture changes nothing; it also comes before each press.
+        if (action == MotionEvent.ACTION_HOVER_EXIT) {
+            return;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            tap = (motion.buttons & MOUSE_BUTTONS) == 0;
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            tap = false;
+        }
+        mouseButtons = action == MotionEvent.ACTION_CANCEL ? 0 : motion.buttons & MOUSE_BUTTONS;
+        if (action == MotionEvent.ACTION_SCROLL) {
+            wheelY -= motion.vscroll * WHEEL_STEP;
+            wheelX += motion.hscroll * WHEEL_STEP;
+        }
+        int x = ClientMessages.position(motion.x[0], width);
+        int y = ClientMessages.position(motion.y[0], height);
+        boolean moved = x != mouseX || y != mouseY;
+        mouseX = x;
+        mouseY = y;
+        sendMouse(moved);
+    }
+
+    private void sendMouse(boolean moved) {
+        int buttons = mouseButtons
+                | (tap ? MotionEvent.BUTTON_PRIMARY : 0)
+                | (backButton ? MotionEvent.BUTTON_SECONDARY : 0);
+        int stepsY = wholeSteps(wheelY);
+        int stepsX = wholeSteps(wheelX);
+        if (!moved && buttons == toldButtons && stepsY == 0 && stepsX == 0) {
+            return;
+        }
+        wheelY -= stepsY;
+        wheelX -= stepsX;
+        toldButtons = buttons;
+        sender.offer(ClientMessages.mouse(mouseX, mouseY, buttons, stepsY, stepsX));
+    }
+
+    private static int wholeSteps(float wheel) {
+        return (int) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, wheel));
     }
 
     private void pen(Motion motion, int i, boolean hover, boolean button, int width, int height) {

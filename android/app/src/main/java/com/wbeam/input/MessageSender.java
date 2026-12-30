@@ -27,7 +27,8 @@ public final class MessageSender {
     /** What has a position: each kind is merged and repeated on its own. */
     private static final int FINGERS = 0;
     private static final int PEN = 1;
-    private static final int KINDS = 2;
+    private static final int MOUSE = 2;
+    private static final int KINDS = 3;
 
     private final OutputStream out;
     private final String key;
@@ -64,7 +65,7 @@ public final class MessageSender {
         return picture;
     }
 
-    /** A message about fingers or pen. */
+    /** A message about fingers, pen or mouse. */
     synchronized boolean offer(byte[] message) {
         if (closed) {
             return false;
@@ -174,7 +175,7 @@ public final class MessageSender {
                 long left = sentAtMs[kind] + REPEAT_MS - nowMs;
                 if (left <= 0) {
                     sentAtMs[kind] = nowMs;
-                    return ClientMessages.at(nowMs, last);
+                    return ClientMessages.again(nowMs, last);
                 }
                 sleepMs = sleepMs == 0L ? left : Math.min(sleepMs, left);
             }
@@ -207,15 +208,22 @@ public final class MessageSender {
                 return FINGERS;
             case ClientMessages.TYPE_PEN:
                 return PEN;
+            case ClientMessages.TYPE_MOUSE:
+                return MOUSE;
             default:
                 return -1;
         }
     }
 
     private static boolean holds(byte[] message) {
-        return message[0] == ClientMessages.TYPE_PEN
-                ? ClientMessages.penFlags(message) != 0
-                : ClientMessages.anyFinger(message);
+        switch (message[0]) {
+            case ClientMessages.TYPE_PEN:
+                return ClientMessages.penFlags(message) != 0;
+            case ClientMessages.TYPE_MOUSE:
+                return ClientMessages.mouseButtons(message) != 0;
+            default:
+                return ClientMessages.anyFinger(message);
+        }
     }
 
     /** The clock of {@link android.view.MotionEvent#getEventTime()}. */

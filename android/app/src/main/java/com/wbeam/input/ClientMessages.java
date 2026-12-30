@@ -22,6 +22,7 @@ final class ClientMessages {
     static final int TYPE_TOUCH = 1;
     static final int TYPE_CANCEL = 2;
     static final int TYPE_PEN = 3;
+    static final int TYPE_MOUSE = 6;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
     /** The version of the video connection that AUTH names. */
@@ -89,6 +90,33 @@ final class ClientMessages {
                 .array();
     }
 
+    /** Buttons as MotionEvent has them; a wheel step is 120, down and right positive. */
+    static byte[] mouse(int x, int y, int buttons, int wheelY, int wheelX) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 9)
+                .put((byte) TYPE_MOUSE).putShort((short) 9)
+                .putShort((short) x).putShort((short) y).put((byte) buttons)
+                .putShort((short) wheelY).putShort((short) wheelX)
+                .array();
+    }
+
+    static int mouseButtons(byte[] message) {
+        return message[PAYLOAD_AT + 4];
+    }
+
+    private static boolean turnsWheel(byte[] message) {
+        return (message[8] | message[9] | message[10] | message[11]) != 0;
+    }
+
+    /** What rests on the screen, to be sent again: the same now, without the wheel's steps. */
+    static byte[] again(long timeMs, byte[] message) {
+        if (message[0] != TYPE_MOUSE) {
+            return at(timeMs, message);
+        }
+        byte[] out = message.clone();
+        out[8] = out[9] = out[10] = out[11] = 0;
+        return out;
+    }
+
     static int penFlags(byte[] message) {
         return message[HEADER_LENGTH] & 0xFF;
     }
@@ -137,6 +165,9 @@ final class ClientMessages {
     static boolean onlyMoved(byte[] before, byte[] after) {
         if (before[0] != after[0]) {
             return false;
+        }
+        if (before[0] == TYPE_MOUSE) {
+            return mouseButtons(before) == mouseButtons(after) && !turnsWheel(before) && !turnsWheel(after);
         }
         if (before[0] == TYPE_PEN) {
             return penFlags(before) == penFlags(after) && (penFlags(after) & PEN_DOWN) == 0;
