@@ -139,7 +139,7 @@ export function OptionsDialog(props: {
               <label>
                 <span>{t("options.backend")}</span>
                 <select id="backend" onChange={(e) => patch({ backend: e.currentTarget.value as CaptureBackend })}>
-                  <option value="auto" selected={chosen() === "auto"}>{t("options.auto")}</option>
+                  <option value="auto" selected={chosen() === "auto"}>{t("options.backendAuto")}</option>
                   <For each={ways()}>{(id) => <option value={id} selected={chosen() === id}>{captureLabel(id)}</option>}</For>
                 </select>
                 <small>
