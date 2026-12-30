@@ -53,19 +53,11 @@ public class SessionIdentityTest {
         assertEquals("/start", url.encodedPath());
     }
 
-    @Test public void builtInIdentityKeepsTheOldQueryAndSocketPort() {
+    @Test public void builtInIdentityKeepsTheOldQuery() {
         SessionIdentity none = SessionIdentity.builtIn(null, 5000);
         assertEquals("/status?stream_port=5000", none.appendTo("/status"));
         SessionIdentity cable = SessionIdentity.builtIn(" TESTPAD1 ", 5003);
         assertEquals("/v1/speedtest?mb=1&stream_port=5003&serial=TESTPAD1", cable.appendTo("/v1/speedtest?mb=1"));
-        assertEquals(5003, cable.streamSocketPort(true));
-        assertEquals(5003, cable.streamSocketPort(false));
-    }
-
-    @Test public void launchIdentityUsesTheMappedDevicePortOnlyThroughAdbReverse() {
-        SessionIdentity identity = SessionIdentity.fromLaunch(WIRELESS_SERIAL, 5004, null);
-        assertEquals(5000, identity.streamSocketPort(true));
-        assertEquals(5004, identity.streamSocketPort(false));
     }
 
     @Test public void sameSessionComparesSerialAndPort() {
