@@ -5,11 +5,15 @@
 #                                       pipewire and python3-gi (gtk3)
 # ROOT is /usr/lib/waybeam or a checkout with built programs. KDE also needs a
 # render device; without a graphics card "modprobe vgem" on the computer makes one.
+# WBEAM_TEST_LINK=none|10mbit|gaps measures the data rate instead, see measure_rate.sh
+# (the container needs --cap-add NET_ADMIN, iproute and iproute-tc).
+# WBEAM_TEST_RELAY=PORT puts a program that buffers like adb between the two.
 set -Eeuo pipefail
 trap 'echo "[picture][FAIL] line $LINENO" >&2; tail -n ${WBEAM_TEST_LINES:-25} /tmp/picture/{service,shell,window}.log ~/.local/state/wbeam/logs/* >&2 2>/dev/null || true' ERR
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(realpath "${1:?the directory of WayBeam}")"
 desktop="${2:-gnome}"
+link="${WBEAM_TEST_LINK:-}"
 
 if [[ "$(id -u)" == 0 ]]; then
   # GNOME asks for a system bus, and takes this directory as a sign of systemd-logind.
@@ -20,7 +24,15 @@ if [[ "$(id -u)" == 0 ]]; then
       > /usr/share/applications/waybeam-streamer.desktop
   fi
   id tester >/dev/null 2>&1 || useradd -m tester
-  exec setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester bash "$0" "$@"
+  keep=()
+  if [[ -n "$link" ]]; then
+    # Full packets of a real network, and only what leaves the stream's port is slowed.
+    ip link set dev lo mtu 1500 gso_max_size 1500 gso_max_segs 1
+    tc qdisc add dev lo root handle 1: prio bands 4 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
+    tc filter add dev lo parent 1: protocol ip u32 match ip sport "${WBEAM_TEST_RELAY:-5000}" 0xffff flowid 1:4
+    keep=(--inh-caps +net_admin --ambient-caps +net_admin)
+  fi
+  exec setpriv --reuid tester --regid tester --init-groups "${keep[@]}" env HOME=/home/tester bash "$0" "$@"
 fi
 if [[ "${WBEAM_TEST_BUS:-0}" == 0 ]]; then
   rm -rf /tmp/picture; mkdir -m 700 /tmp/picture
@@ -74,8 +86,11 @@ done
 # What was copied before the start stays on the computer.
 if [[ "$desktop" == gnome ]]; then python3 "$here/seat_keyboard.py" & sleep 1; fi
 timeout 10 wl-copy "copied before"
-ask -X POST "http://127.0.0.1:5001/v1/start?capture_backend=$desktop&display_mode=virtual_monitor" -H 'Content-Type: application/json' \
-  -d '{"encoder":"h264","size":"1600x1000","fps":60}' > $log/start.json || { cat $log/start.json; false; }
+session="serial=TESTPAD1&stream_port=5000"
+ask -X POST "http://127.0.0.1:5001/v1/start?$session&capture_backend=$desktop&display_mode=virtual_monitor" \
+  -H 'Content-Type: application/json' -d "{\"encoder\":\"h264\",\"size\":\"${WBEAM_TEST_SIZE:-1600x1000}\",\"fps\":60${WBEAM_TEST_BITRATE:+,\"bitrate_kbps\":$WBEAM_TEST_BITRATE}}" \
+  > $log/start.json || { cat $log/start.json; false; }
+if [[ -n "$link" ]]; then . "$here/measure_rate.sh"; exit 0; fi
 until_true eval '[[ "$(default_sink)" == speakers ]]'
 
 # Somebody without the key gets no picture and does not disturb the real app.
@@ -113,7 +128,7 @@ grep -q '^touch-end' $log/window.txt
 pasted="$(timeout 10 wl-paste --no-newline)"
 [[ "$pasted" == "from the device" ]] || { echo "[picture] the desktop pastes: $pasted" >&2; false; }
 
-ask -X POST http://127.0.0.1:5001/v1/stop > /dev/null
+ask -X POST "http://127.0.0.1:5001/v1/stop?$session" > /dev/null
 until_true eval '[[ "$(default_sink)" == speakers ]]'
 until_true eval '[[ "$(displays)" == 1 ]]'
 echo "[picture][PASS] $(. /etc/os-release && echo "$PRETTY_NAME"), $desktop"

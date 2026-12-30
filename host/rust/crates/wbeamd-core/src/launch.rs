@@ -87,6 +87,8 @@ pub struct LaunchRequest {
     pub(crate) capture_backend: Option<String>,
     /// Size named by /start; wins over the detected device size.
     pub(crate) explicit_size: Option<String>,
+    /// The screen to mirror, such as DP-1. `None` is the main one.
+    pub(crate) monitor: Option<String>,
 }
 
 impl Default for LaunchRequest {
@@ -95,6 +97,7 @@ impl Default for LaunchRequest {
             display_mode: "duplicate".to_string(),
             capture_backend: None,
             explicit_size: None,
+            monitor: None,
         }
     }
 }
@@ -115,6 +118,7 @@ impl LaunchRequest {
 pub struct StartOverrides {
     pub display_mode: Option<String>,
     pub capture_backend: Option<String>,
+    pub monitor: Option<String>,
 }
 
 impl StartOverrides {
@@ -133,6 +137,9 @@ impl StartOverrides {
         };
         let mut launch = current.clone();
         if let Some(mode) = given(&self.display_mode) {
+            // Who says what the device is for names the screen too, or means
+            // the main one.
+            launch.monitor = None;
             launch.display_mode = display_backends::normalize_requested_mode(Some(&mode))
                 .as_str()
                 .to_string();
@@ -140,6 +147,14 @@ impl StartOverrides {
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
                 DaemonCore::parse_capture_backend(&backend)?.map(str::to_string);
+        }
+        if let Some(monitor) = given(&self.monitor) {
+            // It becomes an argument of the streamer.
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            if monitor.len() > 64 || monitor.starts_with('-') || !monitor.bytes().all(plain) {
+                return Err(ValidationError::InvalidMonitor(monitor).into());
+            }
+            launch.monitor = Some(monitor);
         }
         Ok(launch)
     }
@@ -154,6 +169,7 @@ impl DaemonCore {
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
             "evdi" => Ok(Some("evdi")),
             "gnome" => Ok(Some("gnome")),
+            "kde" => Ok(Some("kde")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -179,23 +195,18 @@ impl DaemonCore {
     pub(crate) async fn ensure_start_supported(
         &self,
         capture_backend: &str,
-        mode: display_backends::DisplayMode,
     ) -> Result<(), CoreError> {
         // Never fall back silently: the *selected* backend has to be present.
         let host = self.host.get();
         let reason = if host.session == host_probe::SessionKind::X11 {
             host.unsupported_reason()
-        } else if !matches!(capture_backend, "gnome" | "evdi" | "wayland_portal")
+        } else if !matches!(capture_backend, "gnome" | "kde" | "evdi" | "wayland_portal")
             || !host.supports_capture_backend(capture_backend)
         {
             format!(
                 "The capture backend '{capture_backend}' is not available on this computer. \
                  Choose Automatic in the device's options and start again."
             )
-        } else if capture_backend == "gnome" && mode != display_backends::DisplayMode::VirtualMonitor {
-            "GNOME's own display can only extend the desktop. Choose Extend, or leave the \
-             capture backend on Automatic."
-                .to_string()
         } else {
             return Ok(());
         };
@@ -265,16 +276,17 @@ impl DaemonCore {
     /// or else the best one of this computer for the mode.
     pub(crate) fn resolve_start_capture_backend(&self, launch: &LaunchRequest) -> String {
         let host = self.host.get();
-        // GNOME's own display can only extend the desktop.
         let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
+        // A display of the desktop's own, without a question to the user.
+        let own = || ["gnome", "kde"].into_iter().find(|name| host.supports_capture_backend(name));
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
                 .flatten()
         };
         let setting = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
         known(launch.capture_backend.as_deref())
-            .or_else(|| known(setting.as_deref()).filter(|name| extends || *name != "gnome"))
-            .or_else(|| (extends && host.supports_capture_backend("gnome")).then_some("gnome"))
+            .or_else(|| known(setting.as_deref()))
+            .or_else(|| extends.then(own).flatten())
             .unwrap_or(host.capture_mode_name())
             .to_string()
     }
@@ -285,6 +297,7 @@ impl DaemonCore {
         a.display_mode == b.display_mode
             && a.explicit_size == b.explicit_size
             && self.resolve_start_capture_backend(a) == self.resolve_start_capture_backend(b)
+            && (a.mode().is_virtual() || a.monitor == b.monitor)
     }
 
     /// Turn a portrait size around before validation clamps its height.

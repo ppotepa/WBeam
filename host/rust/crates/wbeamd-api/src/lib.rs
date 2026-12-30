@@ -331,6 +331,19 @@ pub struct HostProbeResponse {
     /// Whether desktop screen sharing can add a display instead of only
     /// showing an existing one. `None` when the portal has not answered.
     pub portal_can_extend: Option<bool>,
+    /// The screens that the desktop can mirror without asking; `monitor=` of a
+    /// start takes a `connector` of these.
+    pub monitors: Vec<Monitor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Monitor {
+    /// Such as DP-1.
+    pub connector: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -411,8 +424,10 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, gnome, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, gnome, kde, evdi or wayland_portal")]
     InvalidCaptureBackend(String),
+    #[error("'{0}' is not the name of a screen. Choose one in the device's options and start again.")]
+    InvalidMonitor(String),
 }
 
 pub fn presets() -> BTreeMap<String, ActiveConfig> {

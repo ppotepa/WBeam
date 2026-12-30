@@ -1,6 +1,7 @@
 //! The reports of the client, the metrics, and the data rate that follows them.
 
 use super::*;
+use infra::sockets::waiting_bytes;
 
 impl DaemonCore {
     pub async fn metrics(&self) -> MetricsResponse {
@@ -200,6 +201,7 @@ impl DaemonCore {
         client: &ClientMetricsRequest,
         previous: Option<&ClientMetricsRequest>,
         now: Instant,
+        waiting: u64,
     ) {
         // The device counts its late frames from the start of its player.
         let late = previous.map_or(0, |previous| {
@@ -210,12 +212,14 @@ impl DaemonCore {
             .latency_at
             .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(6))
             .map(|_| inner.metrics.kpi.e2e_latency_ms_p95);
-        let problem = congestion(client, late, inner.metrics.transport_runtime.queue_drops, latency);
+        let drops = inner.metrics.transport_runtime.queue_drops;
         let Some(rate) = inner.rate.as_mut() else {
             inner.metrics.adaptive_action = "fixed".to_string();
             return;
         };
-        let changed = rate.report(problem.is_some(), now);
+        let before = rate.rate();
+        let (problem, reason) = congestion(client, late, drops, latency, waiting, before).unzip();
+        let changed = rate.report(problem, now);
         inner.metrics.adaptive_level = rate.level();
         let metrics = &mut inner.metrics;
         let events = match problem {
@@ -227,9 +231,13 @@ impl DaemonCore {
             metrics.adaptive_action = "hold".to_string();
             return;
         };
-        let action = if problem.is_some() { "degrade" } else { "recover" };
+        let action = if kbps < before { "degrade" } else { "recover" };
         metrics.adaptive_action = action.to_string();
-        metrics.adaptive_reason = problem.unwrap_or_else(|| "no problem for a while".to_string());
+        metrics.adaptive_reason = match reason {
+            Some(reason) if kbps < before => reason,
+            Some(reason) => format!("a lower rate did not help: {reason}"),
+            None => "no problem for a while".to_string(),
+        };
         metrics.adaptive_events = metrics.adaptive_events.saturating_add(1);
         info!(run_id = inner.run_id, kbps, action, reason = %metrics.adaptive_reason, "data rate changed");
         // What was measured led to this; only newer values count.
@@ -249,6 +257,7 @@ impl DaemonCore {
         mut client: ClientMetricsRequest,
     ) -> Result<ClientMetricsResponse, CoreError> {
         client.normalize_timing_measurements();
+        let waiting = waiting_bytes(self.stream_port);
         Self::log_client_metrics(&client);
         Self::fill_client_timestamp(&mut client);
 
@@ -280,7 +289,7 @@ impl DaemonCore {
             restart = Self::maybe_schedule_no_present_restart(&mut inner, &client, now);
             if !restart {
                 if can_adapt {
-                    Self::adapt(&mut inner, &client, previous_client.as_ref(), now);
+                    Self::adapt(&mut inner, &client, previous_client.as_ref(), now, waiting);
                 } else {
                     inner.metrics.adaptive_action = "hold-warmup".to_string();
                 }

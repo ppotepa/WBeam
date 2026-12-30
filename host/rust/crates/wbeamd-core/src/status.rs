@@ -32,6 +32,13 @@ impl DaemonCore {
 
     pub async fn host_probe(&self) -> HostProbeResponse {
         let host_probe = self.host.get();
+        let monitors = if host_probe.gnome_display {
+            monitors::of_gnome().await
+        } else if host_probe.kde_display {
+            monitors::of_kde(&crate::infra::host_probe::evdi_connectors()).await
+        } else {
+            Vec::new()
+        };
         let inner = self.inner.lock().await;
         let evdi_available = crate::infra::host_probe::HostProbe::evdi_device_available();
         let portal_can_extend = host_probe
@@ -56,6 +63,7 @@ impl DaemonCore {
                 .collect(),
             evdi_available,
             portal_can_extend,
+            monitors,
         }
     }
 

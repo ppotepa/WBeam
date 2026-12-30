@@ -23,6 +23,7 @@ fn gnome_wayland() -> HostFacts {
         display: None,
         wayland_display: None,
         gnome_display: false,
+        kde_display: false,
     }
 }
 
@@ -872,6 +873,7 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     let mirror = |backend: &str| StartOverrides {
         display_mode: Some("duplicate".to_string()),
         capture_backend: Some(backend.to_string()),
+        ..Default::default()
     };
     // It has nothing to mirror: that is still the portal's work.
     session.core.start_with(fps(30), mirror("auto")).await.unwrap();
@@ -880,8 +882,54 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
     assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
     assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
-    let refused = session.core.start_with(fps(30), mirror("gnome")).await;
-    assert!(refused.unwrap_err().to_string().contains("only extend"));
+    // Named for mirroring, GNOME shows the screen itself.
+    session.core.start_with(fps(30), mirror("gnome")).await.unwrap();
+    session.wait(3, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[2].starts_with("--capture-backend wayland-portal "), "{}", launches[2]);
+    assert!(launches[2].contains("--wayland-source-type monitor"), "{}", launches[2]);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn on_kde_that_allows_it_kde_itself_adds_and_mirrors_screens() {
+    let host = HostFacts {
+        desktop: DesktopFlavor::Kde,
+        kde_display: true,
+        ..gnome_wayland()
+    };
+    let session = Session::on(host, "kde-display", Some("1600x2560"), &streaming_stub());
+    session.plug("1600x2560", "device");
+    session.start_virtual(fps(30)).await;
+    session.wait(1, STATE_STREAMING).await;
+    let mirror = StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some("kde".to_string()),
+        monitor: Some("DP-2".to_string()),
+    };
+    session.core.start_with(fps(30), mirror).await.unwrap();
+    session.wait(2, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[0].starts_with("--capture-backend kde "), "{}", launches[0]);
+    assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
+    assert!(launches[1].contains("--wayland-source-type monitor"), "{}", launches[1]);
+    assert!(launches[1].ends_with("--monitor DP-2"), "{}", launches[1]);
+    // A start that names no screen means the main one.
+    let main = StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some("kde".to_string()),
+        monitor: None,
+    };
+    session.core.start_with(fps(30), main).await.unwrap();
+    session.wait(3, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(!launches[2].contains("--monitor"), "{}", launches[2]);
+    let option = StartOverrides {
+        monitor: Some("--port=1".to_string()),
+        ..Default::default()
+    };
+    let refused = session.core.start_with(fps(30), option).await;
+    assert!(refused.unwrap_err().to_string().contains("not the name of a screen"));
     session.core.stop().await.unwrap();
 }
 
@@ -1218,6 +1266,9 @@ impl tracing::Subscriber for Log {
 #[tokio::test]
 async fn what_repeats_every_second_is_not_logged_at_info() {
     let log = Log::default();
+    // With a single subscriber, a test thread without one can switch a log
+    // line off for all of them.
+    let _second = tracing::Dispatch::new(Log::default());
     let _capture = tracing::subscriber::set_default(log.clone());
     let body = format!(
         "{STARTED}\n\

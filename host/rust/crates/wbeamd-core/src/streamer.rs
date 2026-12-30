@@ -34,104 +34,6 @@ impl DaemonCore {
         )))
     }
 
-    fn streamer_binary_missing_evdi_feature(path: &Path) -> Result<bool, CoreError> {
-        let bytes = std::fs::read(path).map_err(|err| {
-            CoreError::Spawn(format!(
-                "failed to inspect streamer binary '{}': {err}",
-                path.display()
-            ))
-        })?;
-        Ok(contains_subslice(
-            &bytes,
-            EVDI_FEATURE_MISSING_MARKER.as_bytes(),
-        ))
-    }
-
-    fn summarize_command_output(output: &std::process::Output) -> String {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if !stderr.is_empty() {
-            return stderr;
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !stdout.is_empty() {
-            return stdout;
-        }
-        format!("exit status {:?}", output.status.code())
-    }
-
-    async fn rebuild_streamer_with_evdi_feature(&self, rust_streamer_bin: &Path) -> Result<(), CoreError> {
-        let manifest_path = self.root.join("host/rust/Cargo.toml");
-        if !manifest_path.exists() {
-            return Err(CoreError::Spawn(format!(
-                "capture_backend=evdi requested, but streamer '{}' lacks evdi support and manifest '{}' is missing for auto-rebuild",
-                rust_streamer_bin.display(),
-                manifest_path.display()
-            )));
-        }
-
-        info!(
-            streamer = %rust_streamer_bin.display(),
-            manifest = %manifest_path.display(),
-            "evdi backend requested with non-evdi streamer; rebuilding with evdi feature"
-        );
-        let output = Command::new("cargo")
-            .arg("build")
-            .arg("--release")
-            .arg("-p")
-            .arg("wbeamd-streamer")
-            .arg("--no-default-features")
-            .arg("--features")
-            .arg("evdi")
-            .arg("--manifest-path")
-            .arg(&manifest_path)
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|err| {
-                CoreError::Spawn(format!(
-                    "failed to run cargo for evdi streamer rebuild: {err}"
-                ))
-            })?;
-        if !output.status.success() {
-            return Err(CoreError::Spawn(format!(
-                "failed to rebuild evdi-enabled streamer: {}",
-                Self::summarize_command_output(&output)
-            )));
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn ensure_streamer_supports_capture_backend(
-        &self,
-        rust_streamer_bin: &Path,
-        capture_backend: &str,
-    ) -> Result<(), CoreError> {
-        if capture_backend != "evdi" {
-            return Ok(());
-        }
-        if !Self::streamer_binary_missing_evdi_feature(rust_streamer_bin)? {
-            return Ok(());
-        }
-
-        let default_streamer_bin = self.root.join("host/rust/target/release/wbeamd-streamer");
-        if rust_streamer_bin != default_streamer_bin {
-            return Err(CoreError::Spawn(format!(
-                "capture_backend=evdi requested, but streamer '{}' was built without evdi support. Rebuild that binary with `cargo build --release -p wbeamd-streamer --no-default-features --features evdi` or point WBEAM_RUST_STREAMER_BIN to an evdi-enabled binary.",
-                rust_streamer_bin.display()
-            )));
-        }
-
-        self.rebuild_streamer_with_evdi_feature(rust_streamer_bin)
-            .await?;
-        if Self::streamer_binary_missing_evdi_feature(rust_streamer_bin)? {
-            return Err(CoreError::Spawn(format!(
-                "capture_backend=evdi requested, but streamer '{}' still lacks evdi support after rebuild",
-                rust_streamer_bin.display()
-            )));
-        }
-        Ok(())
-    }
-
     /// File for the portal token that lets a restart skip the consent dialog.
     /// A token for a virtual display is useless for a monitor and vice versa.
     pub(crate) fn restore_token_file(&self, virtual_source: bool) -> PathBuf {
@@ -174,6 +76,7 @@ impl DaemonCore {
                 "wayland_portal" => "wayland-portal",
                 "evdi" => "evdi",
                 "gnome" => "gnome",
+                "kde" => "kde",
                 _ => "auto",
             })
             .arg("--port")
