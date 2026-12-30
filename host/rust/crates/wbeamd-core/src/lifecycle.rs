@@ -396,10 +396,15 @@ impl DaemonCore {
         // client timeout is short (~1.5s) and reverse may fail/lag on tethered links.
         self.spawn_reverse_refresh();
 
-        let (launch_size, dpi, wifi) = tokio::select! {
+        let ((launch_size, dpi, wifi), model) = tokio::select! {
             biased;
             _ = self.stop_requested(ticket) => return Err(CoreError::StartCancelled),
-            size = self.resolve_launch_size(&cfg, &launch, &capture_backend) => size,
+            found = async {
+                tokio::join!(
+                    self.resolve_launch_size(&cfg, &launch, &capture_backend),
+                    adb::device_model(self.target_serial.as_deref()),
+                )
+            } => found,
         };
 
         let mut cfg = cfg;
@@ -458,6 +463,9 @@ impl DaemonCore {
             wayland_virtual_source,
             &restore_token_file,
         );
+        if let Some(model) = model {
+            cmd.arg(format!("--device-name={model}"));
+        }
         if let Some(monitor) = launch.monitor.as_ref().filter(|_| !requested_mode.is_virtual()) {
             cmd.arg("--monitor").arg(monitor);
         }
