@@ -1,93 +1,173 @@
+//! Which GStreamer element encodes: hardware first, software as the last resort.
+//!
+//! An element that is installed may still not work (no driver, a second graphics
+//! card), so each candidate has to encode a test picture before it is chosen.
+
 use anyhow::Result;
 
-/// `present` tells whether a GStreamer element is installed.
-pub(super) fn pick_encoder(
-    requested: &str,
-    present: impl Fn(&str) -> bool,
-) -> Result<&'static str> {
-    let pick_h264 = || {
-        if present("nvh264enc") {
-            return Some("nvenc264");
-        }
-        if present("x264enc") {
-            return Some("x264");
-        }
-        if present("openh264enc") {
-            return Some("openh264");
-        }
-        None
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Nvenc,
+    Va,
+    Vulkan,
+    X264,
+    X265,
+    OpenH264,
+}
 
-    let pick_h265 = || {
-        if present("nvh265enc") {
-            return Some("nvenc265");
-        }
-        if present("x265enc") {
-            return Some("x265");
-        }
-        None
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoder {
+    pub kind: Kind,
+    pub hevc: bool,
+    /// The name of the element, such as `vah264lpenc` or `varenderD129h264enc`.
+    pub factory: String,
+}
 
-    match requested {
-        "h264" => {
-            if let Some(encoder) = pick_h264() {
-                return Ok(encoder);
-            }
-            anyhow::bail!("No supported H264 encoder found (nvh264enc/x264enc/openh264enc)");
+impl Encoder {
+    /// The pixel format that the element takes from the converter.
+    pub fn raw_format(&self) -> &'static str {
+        match self.kind {
+            Kind::Nvenc | Kind::Va | Kind::Vulkan => "NV12",
+            Kind::X264 | Kind::X265 | Kind::OpenH264 => "I420",
         }
-        "openh264" => {
-            if present("openh264enc") {
-                return Ok("openh264");
-            }
-            if let Some(encoder) = pick_h264() {
-                return Ok(encoder);
-            }
-            anyhow::bail!("No supported H264 encoder found (openh264enc/nvh264enc/x264enc)");
-        }
-        // Who chose H.265 gets it or learns why not. The daemon shows this text.
-        "h265" | "nvenc265" | "x265" => pick_h265().ok_or_else(|| {
-            anyhow::anyhow!("This computer has no H.265 encoder, so choose H.264 instead.")
-        }),
-        "auto" | "nvenc" => {
-            if let Some(encoder) = pick_h265() {
-                return Ok(encoder);
-            }
-            if let Some(encoder) = pick_h264() {
-                return Ok(encoder);
-            }
-            anyhow::bail!("No supported H265 or H264 encoder found (nvh265enc/x265enc/nvh264enc/x264enc/openh264enc)");
-        }
-        _ => anyhow::bail!("Unsupported encoder mode: {requested}"),
     }
+
+    /// An element that has to stand in front of the encoder.
+    pub fn upload(&self) -> Option<&'static str> {
+        (self.kind == Kind::Vulkan).then_some("vulkanupload")
+    }
+}
+
+/// `plain` is the element for the first card; `card` holds what stands before
+/// and after the number of another one, as in `varenderD129h264enc`.
+fn is_one_of(name: &str, plain: &str, card: &Option<(&str, String)>) -> bool {
+    let number = |(before, after): &(&str, String)| {
+        name.strip_prefix(before).and_then(|rest| rest.strip_suffix(after.as_str()))
+    };
+    name == plain
+        || card
+            .as_ref()
+            .and_then(number)
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// What could encode `requested` (`h264` or `h265`) among the installed
+/// elements, best first.
+pub(super) fn candidates(requested: &str, installed: &[String]) -> Result<Vec<Encoder>> {
+    let hevc = match requested {
+        "h264" => false,
+        "h265" => true,
+        _ => anyhow::bail!("Unsupported encoder mode: {requested}"),
+    };
+    let codec = if hevc { "h265" } else { "h264" };
+    let va = |end: &str| Some(("varenderD", format!("{codec}{end}")));
+    let mut order = vec![
+        (Kind::Nvenc, format!("nv{codec}enc"), None),
+        (Kind::Va, format!("va{codec}enc"), va("enc")),
+        (Kind::Va, format!("va{codec}lpenc"), va("lpenc")),
+    ];
+    if hevc {
+        order.push((Kind::X265, "x265enc".into(), None));
+    } else {
+        let vulkan = Some(("vulkanh264device", "enc".into()));
+        order.push((Kind::Vulkan, "vulkanh264enc".into(), vulkan));
+        order.push((Kind::X264, "x264enc".into(), None));
+        order.push((Kind::OpenH264, "openh264enc".into(), None));
+    }
+    let mut found = Vec::new();
+    for (kind, plain, card) in order {
+        let mut names: Vec<&String> =
+            installed.iter().filter(|name| is_one_of(name, &plain, &card)).collect();
+        names.sort_by_key(|name| (**name != plain, name.to_string()));
+        found.extend(names.into_iter().map(|name| Encoder { kind, hevc, factory: name.clone() }));
+    }
+    Ok(found)
+}
+
+/// The first candidate that works, and why those before it do not.
+pub(super) fn choose(
+    candidates: Vec<Encoder>,
+    mut try_out: impl FnMut(&Encoder) -> Result<(), String>,
+) -> (Option<Encoder>, Vec<(String, String)>) {
+    let mut refused = Vec::new();
+    for encoder in candidates {
+        match try_out(&encoder) {
+            Ok(()) => return (Some(encoder), refused),
+            Err(why) => refused.push((encoder.factory, why)),
+        }
+    }
+    (None, refused)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pick(requested: &str, installed: &[&str]) -> Result<&'static str> {
-        pick_encoder(requested, |name| installed.contains(&name))
+    const ALL: [&str; 16] = [
+        "openh264enc",
+        "x264enc",
+        "x265enc",
+        "vulkanh264enc",
+        "varenderD129h264enc",
+        "varenderD129h264lpenc",
+        "varenderD129h265enc",
+        "vah264lpenc",
+        "vah264enc",
+        "vah265enc",
+        "vaapih264enc",
+        "nvh264enc",
+        "nvh265enc",
+        "vajpegenc",
+        "vp8enc",
+        "vulkanh264device1enc",
+    ];
+
+    fn names(requested: &str, installed: &[&str]) -> Vec<String> {
+        let installed: Vec<String> = installed.iter().map(|name| name.to_string()).collect();
+        candidates(requested, &installed).unwrap().into_iter().map(|e| e.factory).collect()
     }
 
     #[test]
-    fn h265_without_an_encoder_says_what_to_do() {
-        let error = pick("h265", &["x264enc", "openh264enc"]).unwrap_err();
+    fn hardware_comes_first_and_software_last() {
         assert_eq!(
-            error.to_string(),
-            "This computer has no H.265 encoder, so choose H.264 instead."
+            names("h264", &ALL),
+            [
+                "nvh264enc",
+                "vah264enc",
+                "varenderD129h264enc",
+                "vah264lpenc",
+                "varenderD129h264lpenc",
+                "vulkanh264enc",
+                "vulkanh264device1enc",
+                "x264enc",
+                "openh264enc",
+            ]
         );
+        assert_eq!(
+            names("h265", &ALL),
+            ["nvh265enc", "vah265enc", "varenderD129h265enc", "x265enc"]
+        );
+        assert_eq!(names("h264", &["openh264enc"]), ["openh264enc"]);
+        assert!(names("h265", &["x264enc", "openh264enc"]).is_empty());
     }
 
     #[test]
-    fn h265_prefers_hardware_and_falls_back_to_software() {
-        assert_eq!(pick("h265", &["nvh265enc", "x265enc"]).unwrap(), "nvenc265");
-        assert_eq!(pick("h265", &["x264enc", "x265enc"]).unwrap(), "x265");
-    }
-
-    #[test]
-    fn auto_takes_what_is_there() {
-        assert_eq!(pick("auto", &["x264enc", "x265enc"]).unwrap(), "x265");
-        assert_eq!(pick("auto", &["x264enc"]).unwrap(), "x264");
-        assert!(pick("auto", &[]).is_err());
+    fn an_installed_encoder_that_does_not_work_gives_way_to_the_next() {
+        let installed = ["nvh264enc", "vah264enc", "vah264lpenc", "x264enc"].map(String::from);
+        let mut tried = Vec::new();
+        let (chosen, refused) = choose(candidates("h264", &installed).unwrap(), |encoder| {
+            tried.push(encoder.factory.clone());
+            match encoder.kind {
+                Kind::Nvenc => Err("no NVIDIA device".into()),
+                _ if encoder.factory == "vah264enc" => Err("no driver".into()),
+                _ => Ok(()),
+            }
+        });
+        let chosen = chosen.unwrap();
+        assert_eq!((chosen.factory.as_str(), chosen.raw_format()), ("vah264lpenc", "NV12"));
+        // Nothing is tried after the one that works.
+        assert_eq!(tried, ["nvh264enc", "vah264enc", "vah264lpenc"]);
+        let why: Vec<_> = refused.iter().map(|(name, why)| format!("{name}: {why}")).collect();
+        assert_eq!(why, ["nvh264enc: no NVIDIA device", "vah264enc: no driver"]);
     }
 }

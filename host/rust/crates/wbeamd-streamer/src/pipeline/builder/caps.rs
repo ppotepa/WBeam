@@ -10,7 +10,7 @@ pub(super) fn source_hint_caps() -> gst::Caps {
 
 pub(super) fn raw_caps(cfg: &ResolvedConfig, runtime: &PipelineRuntime) -> gst::Caps {
     let mut caps = gst::Caps::builder("video/x-raw")
-        .field("format", runtime.raw_format)
+        .field("format", runtime.encoder.raw_format())
         .field("width", cfg.width as i32)
         .field("height", cfg.height as i32)
         // The client shows square pixels. Without this, videoscale squashes a

@@ -1,17 +1,13 @@
-use anyhow::Result;
-
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
-use crate::encode::{backend_is_hevc, effective_gop, pick_encoder};
+use crate::encode::{effective_gop, Encoder};
 
 use super::super::profile::{buffer_profile, BufferProfile};
 
 pub(super) struct PipelineRuntime {
-    pub(super) encoder_name: &'static str,
-    pub(super) hevc: bool,
+    pub(super) encoder: Encoder,
     pub(super) profile: BufferProfile,
     pub(super) capture_backend_name: &'static str,
-    pub(super) raw_format: &'static str,
     pub(super) effective_drop_only: bool,
     pub(super) effective_gop: u32,
     pub(super) parse_mode: &'static str,
@@ -21,35 +17,22 @@ impl PipelineRuntime {
     pub(super) fn new(
         capture: &PreparedCapture,
         cfg: &ResolvedConfig,
+        encoder: Encoder,
         framed: bool,
-    ) -> Result<Self> {
-        let encoder_name = pick_encoder(&cfg.encoder)?;
-        let hevc = backend_is_hevc(encoder_name);
-        Ok(Self {
-            encoder_name,
-            hevc,
+    ) -> Self {
+        let hevc = encoder.hevc;
+        Self {
+            encoder,
             profile: pipeline_profile(capture, cfg),
             capture_backend_name: capture_backend_name(capture),
-            raw_format: raw_format(encoder_name),
             effective_drop_only: effective_drop_only(capture, cfg),
             effective_gop: effective_gop(cfg.fps, cfg.intra_only, cfg.h264_gop),
             parse_mode: parse_mode(hevc, framed),
-        })
-    }
-
-    pub(super) fn encoder_factory(&self) -> &'static str {
-        match self.encoder_name {
-            "nvenc264" => "nvh264enc",
-            "x264" => "x264enc",
-            "openh264" => "openh264enc",
-            "nvenc265" => "nvh265enc",
-            "x265" => "x265enc",
-            _ => "x265enc",
         }
     }
 
     pub(super) fn parse_factory(&self) -> &'static str {
-        if self.hevc {
+        if self.encoder.hevc {
             "h265parse"
         } else {
             "h264parse"
@@ -57,7 +40,7 @@ impl PipelineRuntime {
     }
 
     pub(super) fn sink_media_type(&self) -> &'static str {
-        if self.hevc {
+        if self.encoder.hevc {
             "video/x-h265"
         } else {
             "video/x-h264"
@@ -90,14 +73,6 @@ fn capture_backend_name(capture: &PreparedCapture) -> &'static str {
         #[cfg(feature = "evdi")]
         PreparedCapture::Evdi => "evdi",
         PreparedCapture::BenchmarkGame => "benchmark_game",
-    }
-}
-
-fn raw_format(encoder_name: &str) -> &'static str {
-    if encoder_name == "nvenc264" || encoder_name == "nvenc265" {
-        "NV12"
-    } else {
-        "I420"
     }
 }
 

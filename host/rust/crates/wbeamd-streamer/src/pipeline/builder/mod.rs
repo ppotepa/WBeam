@@ -19,7 +19,7 @@ use gstreamer_video as gst_video;
 
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
-use crate::encode::{configure_encoder, threads};
+use crate::encode::{configure_encoder, threads, Encoder};
 
 use super::profile::BufferProfile;
 use caps::{raw_caps, sink_caps, source_hint_caps};
@@ -34,6 +34,7 @@ struct PipelineElements {
     rate: Option<gst::Element>,
     caps1: gst::Element,
     q2: gst::Element,
+    upload: Option<gst::Element>,
     enc: gst::Element,
     parse: gst::Element,
     sink: gst::Element,
@@ -53,6 +54,9 @@ impl PipelineElements {
         }
         pipeline.add(&self.caps1)?;
         pipeline.add_many([&self.q2, &self.enc, &self.parse, &self.sink])?;
+        if let Some(upload) = &self.upload {
+            pipeline.add(upload)?;
+        }
         Ok(())
     }
 
@@ -81,7 +85,12 @@ impl PipelineElements {
     }
 
     fn link_output_chain(&self) -> Result<()> {
-        gst::Element::link_many([&self.caps1, &self.q2, &self.enc, &self.parse, &self.sink])?;
+        gst::Element::link_many([&self.caps1, &self.q2])?;
+        match &self.upload {
+            Some(upload) => gst::Element::link_many([&self.q2, upload, &self.enc])?,
+            None => self.q2.link(&self.enc)?,
+        }
+        gst::Element::link_many([&self.enc, &self.parse, &self.sink])?;
         Ok(())
     }
 }
@@ -130,8 +139,12 @@ fn create_pipeline_elements(
     q2.set_property("max-size-time", 0u64);
     q2.set_property_from_str("leaky", "downstream");
 
-    let enc_element = runtime.encoder_factory();
-    let enc = build_element(enc_element, "enc")?;
+    let upload = runtime
+        .encoder
+        .upload()
+        .map(|factory| build_element(factory, "upload"))
+        .transpose()?;
+    let enc = build_element(&runtime.encoder.factory, "enc")?;
     let parse = build_element(runtime.parse_factory(), "parse")?;
     let sink = build_element("appsink", "sink")?;
 
@@ -144,6 +157,7 @@ fn create_pipeline_elements(
         rate,
         caps1,
         q2,
+        upload,
         enc,
         parse,
         sink,
@@ -178,7 +192,7 @@ fn configure_encoder_path(
 ) {
     configure_encoder(
         &elements.enc,
-        runtime.encoder_name,
+        &runtime.encoder,
         cfg.bitrate_kbps,
         cfg.fps,
         &cfg.nv_preset,
@@ -279,8 +293,8 @@ fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     println!(
         "[wbeam] encoder-select requested={} backend={} raw_format={} fps={} bitrate={}kbps gop={} intra_only={}",
         cfg.encoder,
-        runtime.encoder_name,
-        runtime.raw_format,
+        runtime.encoder.factory,
+        runtime.encoder.raw_format(),
         cfg.fps,
         cfg.bitrate_kbps,
         runtime.effective_gop,
@@ -293,8 +307,8 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     println!(
         "[wbeam-effective] requested_encoder={} resolved_backend={} raw_format={} size={}x{} fps={} bitrate_kbps={} cursor_mode={:?} gop={} intra_only={} stream_mode={:?} queue_max_buffers={} queue_max_time_ms={} appsink_max_buffers={} appsink_sync={} capture_backend={} parse_mode={} timeout_pull_ms={} timeout_write_ms={} timeout_disconnect={} videorate_drop_only={} pipewire_keepalive_ms={} portal_queue_leaky={} portal_queue_time_ns={}",
         cfg.encoder,
-        runtime.encoder_name,
-        runtime.raw_format,
+        runtime.encoder.factory,
+        runtime.encoder.raw_format(),
         cfg.width,
         cfg.height,
         cfg.fps,
@@ -326,10 +340,11 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
 pub fn make_pipeline(
     capture: &PreparedCapture,
     cfg: &ResolvedConfig,
+    encoder: &Encoder,
     framed: bool,
 ) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>)> {
     let pipeline = gst::Pipeline::with_name("wbeam-capture-pipeline");
-    let runtime = PipelineRuntime::new(capture, cfg, framed)?;
+    let runtime = PipelineRuntime::new(capture, cfg, encoder.clone(), framed);
     let elements = create_pipeline_elements(capture, cfg, &runtime)?;
     let appsink = configure_pipeline_elements(&elements, cfg, &runtime, framed)?;
     log_effective_runtime(cfg, &runtime);
@@ -342,6 +357,7 @@ pub fn make_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode::{pick_encoder, Kind};
     use std::sync::Once;
 
     static GST_INIT: Once = Once::new();
@@ -363,13 +379,21 @@ mod tests {
         }
     }
 
+    fn software(kind: Kind) -> Encoder {
+        let factory = match kind {
+            Kind::X264 => "x264enc",
+            Kind::X265 => "x265enc",
+            Kind::OpenH264 => "openh264enc",
+            _ => "nvh264enc",
+        };
+        Encoder { kind, hevc: kind == Kind::X265, factory: factory.into() }
+    }
+
     fn test_runtime(hevc: bool, use_videorate: bool) -> PipelineRuntime {
         PipelineRuntime {
-            encoder_name: if hevc { "x265" } else { "x264" },
-            hevc,
+            encoder: software(if hevc { Kind::X265 } else { Kind::X264 }),
             profile: test_profile(use_videorate),
             capture_backend_name: "benchmark_game",
-            raw_format: "I420",
             effective_drop_only: false,
             effective_gop: 30,
             parse_mode: if hevc { "h265_au" } else { "h264_au" },
@@ -434,7 +458,13 @@ mod tests {
             ..test_config()
         };
         let capture = PreparedCapture::BenchmarkGame;
-        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, true).unwrap();
+        // Whatever encoder works here, chosen as at a start.
+        let Ok(encoder) = pick_encoder("h264", cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, "p4")
+        else {
+            eprintln!("skipped: no H.264 encoder is installed");
+            return;
+        };
+        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, &encoder, true).unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
         let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
@@ -552,33 +582,33 @@ mod tests {
 
     #[test]
     fn x264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request("x264enc", "x264", "h264parse");
+        assert_honours_every_keyframe_request(Kind::X264, false);
     }
 
     #[test]
     fn x265_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request("x265enc", "x265", "h265parse");
+        assert_honours_every_keyframe_request(Kind::X265, true);
     }
 
     #[test]
     fn openh264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request("openh264enc", "openh264", "h264parse");
+        assert_honours_every_keyframe_request(Kind::OpenH264, false);
     }
 
     #[test]
     fn nvenc_h264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request("nvh264enc", "nvenc264", "h264parse");
+        assert_honours_every_keyframe_request(Kind::Nvenc, false);
     }
 
     #[test]
     fn nvenc_h265_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request("nvh265enc", "nvenc265", "h265parse");
+        assert_honours_every_keyframe_request(Kind::Nvenc, true);
     }
 
-    fn assert_honours_every_keyframe_request(factory: &str, backend: &str, parser: &str) {
+    fn assert_honours_every_keyframe_request(kind: Kind, hevc: bool) {
         // The wake probe always asks for one with the first frame.
         let requests = [0, 2, 5, 6];
-        let Some(frames) = encode((factory, backend, parser), 600, &requests) else {
+        let Some(frames) = encode(kind, hevc, 600, &requests) else {
             return;
         };
         let keyframes: Vec<_> = (0..).zip(&frames).filter(|(_, (key, _))| *key).collect();
@@ -589,7 +619,7 @@ mod tests {
     #[test]
     fn every_h265_keyframe_can_start_a_decoder() {
         const VPS_SPS_PPS: [u8; 3] = [32, 33, 34];
-        let Some(frames) = encode(("x265enc", "x265", "h265parse"), 3, &[]) else {
+        let Some(frames) = encode(Kind::X265, true, 3, &[]) else {
             return;
         };
         let keyframes: Vec<_> = frames.iter().filter(|(key, _)| *key).collect();
@@ -607,18 +637,25 @@ mod tests {
     /// Encode eight frames, one per second as on a static screen, and request a
     /// keyframe before those in `requests`. None if the encoder is missing.
     fn encode(
-        (factory, backend, parser): (&str, &str, &str),
+        kind: Kind,
+        hevc: bool,
         gop: u32,
         requests: &[u64],
     ) -> Option<Vec<(bool, Vec<u8>)>> {
         init_gst();
+        let mut choice = software(kind);
+        if kind == Kind::Nvenc && hevc {
+            choice = Encoder { kind, hevc, factory: "nvh265enc".into() };
+        }
+        let factory = choice.factory.as_str();
+        let parser = if hevc { "h265parse" } else { "h264parse" };
         if gst::ElementFactory::find(factory).is_none() {
             eprintln!("skipped: {factory} is not installed");
             return None;
         }
         let src = build_element("appsrc", "src").unwrap();
         let encoder = build_element(factory, "enc").unwrap();
-        configure_encoder(&encoder, backend, 2_000, 60, "p4", false, gop);
+        configure_encoder(&encoder, &choice, 2_000, 60, "p4", false, gop);
         let parse = build_element(parser, "parse").unwrap();
         configure_parse(&parse);
         let sink = build_element("appsink", "sink").unwrap();
@@ -713,13 +750,8 @@ mod tests {
     }
 
     #[test]
-    fn runtime_resolves_encoder_and_parser_factories() {
-        let h265_runtime = test_runtime(true, true);
-        assert_eq!(h265_runtime.encoder_factory(), "x265enc");
-        assert_eq!(h265_runtime.parse_factory(), "h265parse");
-
-        let h264_runtime = test_runtime(false, true);
-        assert_eq!(h264_runtime.encoder_factory(), "x264enc");
-        assert_eq!(h264_runtime.parse_factory(), "h264parse");
+    fn the_parser_follows_the_codec() {
+        assert_eq!(test_runtime(true, true).parse_factory(), "h265parse");
+        assert_eq!(test_runtime(false, true).parse_factory(), "h264parse");
     }
 }

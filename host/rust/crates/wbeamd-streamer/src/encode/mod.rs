@@ -7,31 +7,57 @@ use std::time::Instant;
 
 use anyhow::Result;
 use gstreamer as gst;
+use gstreamer::prelude::*;
 
 mod budget;
 mod h264;
 mod h265;
+mod hardware;
 mod idle_credit;
+mod probe;
 mod props;
 mod selector;
 
-/// Returns `true` when the resolved concrete encoder backend emits HEVC/H.265.
-pub fn backend_is_hevc(encoder: &str) -> bool {
-    matches!(encoder, "nvenc265" | "x265")
-}
+pub use selector::{Encoder, Kind};
 
-/// Resolve concrete GStreamer encoder backend from requested mode.
-///
-/// `h264`   -> `nvenc264` if available, else `x264`, else `openh264`
-/// `h265`   -> `nvenc265` if available, else `x265`, else an error
-///
-/// Legacy aliases: `nvenc265` and `x265` map to `h265`; `auto` and `nvenc` do
-/// too, but take H.264 when there is no H.265 encoder.
-/// Legacy `openh264` maps to the H.264 encoder family.
-pub fn pick_encoder(requested: &str) -> Result<&'static str> {
-    selector::pick_encoder(requested, |name| {
-        gst::ElementFactory::find(name).is_some()
-    })
+/// The element that encodes `requested` (`h264` or `h265`) at this size: the
+/// first that encodes test pictures, hardware before software.
+pub fn pick_encoder(
+    requested: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    nv_preset: &str,
+) -> Result<Encoder> {
+    let installed: Vec<String> =
+        gst::ElementFactory::factories_with_type(gst::ElementFactoryType::VIDEO_ENCODER, gst::Rank::NONE)
+            .iter()
+            .map(|factory| factory.name().to_string())
+            .collect();
+    let picture = probe::Picture { width, height, fps };
+    let (chosen, refused) = selector::choose(selector::candidates(requested, &installed)?, |encoder| {
+        probe::try_out(encoder, &picture, |enc| {
+            configure_encoder(enc, encoder, bitrate_kbps, fps, nv_preset, false, 0)
+        })
+    });
+    for (factory, why) in &refused {
+        println!("[wbeam] encoder {factory} refused at {width}x{height}: {why}");
+    }
+    let Some(chosen) = chosen else {
+        // The daemon shows this text to the user.
+        if requested == "h265" {
+            anyhow::bail!("This computer has no H.265 encoder, so choose H.264 instead.");
+        }
+        anyhow::bail!(
+            "No H.264 encoder works on this computer at {width}x{height}. Install the GStreamer plugin for openh264 or x264, then start again."
+        );
+    };
+    println!(
+        "[wbeam] encoder {} chosen: the best that encoded test pictures at {width}x{height}",
+        chosen.factory
+    );
+    Ok(chosen)
 }
 
 /// When a buffer arrived, for the probes that hand out bits over time. PipeWire
@@ -69,7 +95,7 @@ pub fn effective_gop(fps: u32, intra_only: bool, h264_gop: u32) -> u32 {
 /// openh264enc does not shift its timestamps and keeps the interval.
 pub fn configure_encoder(
     enc: &gst::Element,
-    encoder: &str,
+    encoder: &Encoder,
     bitrate_kbps: u32,
     fps: u32,
     nv_preset: &str,
@@ -82,20 +108,17 @@ pub fn configure_encoder(
         println!("[wbeam] ALL-INTRA mode: gop=1, every frame is a full IDR");
     }
 
-    match encoder {
-        "nvenc264" | "x264" | "openh264" => {
-            h264::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop, fps)
-        }
-        "nvenc265" | "x265" => {
-            h265::configure(enc, encoder, bitrate_kbps, nv_preset, intra_only, gop)
-        }
-        _ => {}
+    match (encoder.kind, encoder.hevc) {
+        (Kind::Va, _) => hardware::configure_va(enc, bitrate_kbps, gop),
+        (Kind::Vulkan, _) => hardware::configure_vulkan(enc, bitrate_kbps, gop),
+        (_, false) => h264::configure(enc, encoder.kind, bitrate_kbps, nv_preset, intra_only, gop, fps),
+        (_, true) => h265::configure(enc, encoder.kind, bitrate_kbps, nv_preset, intra_only, gop),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{backend_is_hevc, effective_gop};
+    use super::effective_gop;
 
     #[test]
     fn effective_gop_prefers_intra_only() {
@@ -113,12 +136,4 @@ mod tests {
         assert_eq!(effective_gop(30, false, 0), 300);
     }
 
-    #[test]
-    fn backend_hevc_detection_uses_resolved_backend() {
-        assert!(backend_is_hevc("nvenc265"));
-        assert!(backend_is_hevc("x265"));
-        assert!(!backend_is_hevc("openh264"));
-        assert!(!backend_is_hevc("x264"));
-        assert!(!backend_is_hevc("nvenc264"));
-    }
 }

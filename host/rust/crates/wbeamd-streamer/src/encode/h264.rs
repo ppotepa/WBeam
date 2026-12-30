@@ -5,7 +5,7 @@ use gstreamer as gst;
 use super::budget;
 use super::idle_credit;
 use super::props::set;
-use super::threads;
+use super::{threads, Kind};
 
 /// How much of the bitrate one sudden change may use up at once. A full page of
 /// new text needs about 1.5 s worth at 10 Mbit/s to be sharp in its first frame.
@@ -23,14 +23,14 @@ fn x264_quality(bitrate_kbps: u32) -> u32 {
 
 pub(super) fn configure(
     enc: &gst::Element,
-    backend: &str,
+    kind: Kind,
     bitrate_kbps: u32,
     nv_preset: &str,
     intra_only: bool,
     gop: u32,
     fps: u32,
 ) {
-    if backend == "nvenc264" {
+    if kind == Kind::Nvenc {
         set(enc, "bitrate", bitrate_kbps);
         set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
         set(enc, "rc-mode", "vbr");
@@ -43,7 +43,7 @@ pub(super) fn configure(
         return;
     }
 
-    if backend == "openh264" {
+    if kind == Kind::OpenH264 {
         set(enc, "bitrate", bitrate_kbps * 1000);
         set(enc, "max-bitrate", bitrate_kbps * 1500);
         set(enc, "rate-control", "bitrate");
@@ -119,14 +119,14 @@ mod tests {
     /// The encoded frames of pictures shown at the given times, one `Vec` for
     /// each that the encoder did not leave out.
     fn frames(
-        backend: &str,
+        kind: Kind,
         bitrate_kbps: u32,
         pictures: impl IntoIterator<Item = (u64, Vec<u8>)>,
     ) -> Vec<Vec<u8>> {
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
-        let factory = format!("{backend}enc");
-        let (src, enc, sink) = (make("appsrc"), make(&factory), make("appsink"));
-        configure(&enc, backend, bitrate_kbps, "p2", false, 600, 60);
+        let factory = if kind == Kind::X264 { "x264enc" } else { "openh264enc" };
+        let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
+        configure(&enc, kind, bitrate_kbps, "p2", false, 600, 60);
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&src, &enc, &sink]).unwrap();
         gst::Element::link_many([&src, &enc, &sink]).unwrap();
@@ -162,7 +162,7 @@ mod tests {
         bitrate_kbps: u32,
         pictures: impl IntoIterator<Item = (u64, Vec<u8>)>,
     ) -> Vec<usize> {
-        frames("x264", bitrate_kbps, pictures).iter().map(Vec::len).collect()
+        frames(Kind::X264, bitrate_kbps, pictures).iter().map(Vec::len).collect()
     }
 
     /// The brightness of the last picture, as a device decodes the stream.
@@ -217,7 +217,7 @@ mod tests {
             return;
         }
         let moving = (0..180u64).map(|n| (n * 1_000 / 60, scrolled(1, n as usize * 8)));
-        let frames = frames("openh264", 4_000, moving);
+        let frames = frames(Kind::OpenH264, 4_000, moving);
         let total: usize = frames.iter().map(Vec::len).sum();
         let limit = 4_000_000 / 8 * 3;
         println!("{} frames, {total} bytes in 3 s, limit {limit}", frames.len());
@@ -233,7 +233,7 @@ mod tests {
         }
         let still = (0..5).map(|n| (n * 1_000, page(1)));
         let moving = (0..180).map(|n| (5_000 + n * 1_000 / 60, page(n as u32 + 2)));
-        let frames = frames("openh264", 2_000, still.chain(moving));
+        let frames = frames(Kind::OpenH264, 2_000, still.chain(moving));
         // Noise in every frame is far over any limit, so this is the worst case.
         println!("{} of 185 frames", frames.len());
         assert!((92..=100).contains(&frames.len()), "{} of 185 frames", frames.len());
@@ -247,7 +247,7 @@ mod tests {
         // A still page is repeated: every 50 ms at first, as EVDI does, then 100 ms.
         let times = (0..10u64).map(|n| n * 50).chain((1..11).map(|n| 450 + n * 100));
         let shown = times.map(|ms| (ms, page(1)));
-        let stream = frames("openh264", 4_000, shown);
+        let stream = frames(Kind::OpenH264, 4_000, shown);
         let first = error(&page(1), &last_picture(&stream[..1]));
         let last = error(&page(1), &last_picture(&stream));
         println!("error {first:.1} in the first frame, {last:.1} after {} frames", stream.len());

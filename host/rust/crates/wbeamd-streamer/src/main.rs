@@ -24,7 +24,7 @@ use gstreamer as gst;
 
 use capture::{prepare_capture, PreparedCapture};
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
-use encode::{backend_is_hevc, pick_encoder};
+use encode::pick_encoder;
 use input::{Picture, TouchInput};
 use pipeline::{make_pipeline, on_first_encoded_frame};
 use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC, HELLO_TOUCH};
@@ -142,16 +142,16 @@ async fn run() -> Result<()> {
         cfg.benchmark_game
     );
     // Before capture, which may ask the user to pick a screen.
-    let selected_encoder = pick_encoder(&cfg.encoder)?;
+    let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
     let capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
 
-    let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, args.framed)?;
+    let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
 
     let bus = pipeline.bus().context("pipeline bus")?;
 
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let codec_bits = if backend_is_hevc(selected_encoder) { HELLO_CODEC_HEVC } else { 0x00 };
+    let codec_bits = if encoder.hevc { HELLO_CODEC_HEVC } else { 0x00 };
     let touch = start_touch(listen_address, &cfg, &capture).await;
     let touch_bit = if touch.is_some() { HELLO_TOUCH } else { 0 };
     let codec_flags = codec_bits | hello_mode_bits(cfg.stream_mode) | touch_bit;
