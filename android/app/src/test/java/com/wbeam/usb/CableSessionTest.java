@@ -32,15 +32,18 @@ public class CableSessionTest {
     private int streamPort;
     private int controlPort;
 
-    private static int freePort() throws IOException {
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            return server.getLocalPort();
+    /** Both held while they are picked, so that they are never the same one. */
+    private void pickPorts() throws IOException {
+        InetAddress here = InetAddress.getByName("127.0.0.1");
+        try (ServerSocket first = new ServerSocket(0, 1, here);
+             ServerSocket second = new ServerSocket(0, 1, here)) {
+            streamPort = first.getLocalPort();
+            controlPort = second.getLocalPort();
         }
     }
 
     @Before public void aCable() throws IOException {
-        streamPort = freePort();
-        controlPort = freePort();
+        pickPorts();
         host = new FakeHost();
         cable = new CableSession(host.tunnel, new CableSession.Phone() {
             @Override public JSONObject hello() throws JSONException {
