@@ -81,9 +81,9 @@ public final class MainStreamCoordinator {
         }
     }
 
-    /** Takes the touches on the picture; null when they do not go to the computer. */
-    public MessageSender touchSender() {
-        return player == null ? null : player.touchSender();
+    /** Takes what is done on the picture; null when it does not go to the computer. */
+    public MessageSender inputSender() {
+        return player == null ? null : player.inputSender();
     }
 
     /** Elapsed-realtime of the newest frame shown on this device, 0 when there is none. */

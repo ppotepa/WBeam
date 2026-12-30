@@ -11,8 +11,8 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Messages to the computer, see wire.rs there: type u8, length u16, payload. A touch message
- * carries the time and every finger that is on the glass at that moment, so a merged one can't
- * leave a finger pressed.
+ * carries the time and every finger that is on the glass at that moment, and a pen message the
+ * whole state of the pen, so a merged one can't leave anything pressed.
  *
  * <p>Each is signed for one connection and one place in it. The key itself is never sent,
  * because another app could be answering on our port.
@@ -21,10 +21,18 @@ final class ClientMessages {
     static final int TYPE_AUTH = 0;
     static final int TYPE_TOUCH = 1;
     static final int TYPE_CANCEL = 2;
+    static final int TYPE_PEN = 3;
     static final int TYPE_VIEW = 8;
     static final int TYPE_SHOWN = 9;
     /** The version of the video connection that AUTH names. */
     private static final int VERSION = 3;
+
+    /** Pen flags; none of them means that the pen left. */
+    static final int PEN_NEAR = 1;
+    static final int PEN_DOWN = 2;
+    static final int PEN_ERASER = 4;
+    static final int PEN_FIRST_BUTTON = 8;
+    static final int PEN_SECOND_BUTTON = 16;
 
     static final int MAX_FINGERS = 10;
     /** The system took the fingers away, for a gesture of its own. That is no click. */
@@ -71,26 +79,18 @@ final class ClientMessages {
                 .array();
     }
 
-    /** The fingers that stay down after this event, on a picture of the given size. */
-    static byte[] fromEvent(MotionEvent event, int width, int height) {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_CANCEL) {
-            return CANCELLED;
-        }
-        long time = event.getEventTime();
-        if (action == MotionEvent.ACTION_UP) {
-            return start(time, 0);
-        }
-        int lifted = action == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1;
-        int count = Math.min(MAX_FINGERS, event.getPointerCount() - (lifted < 0 ? 0 : 1));
-        byte[] out = start(time, count);
-        for (int i = 0, n = 0; i < event.getPointerCount() && n < count; i++) {
-            if (i != lifted) {
-                putFinger(out, n++, event.getPointerId(i),
-                        position(event.getX(i), width), position(event.getY(i), height));
-            }
-        }
-        return out;
+    /** Positions as {@link #position}, pressure 0 to 65535, tilt in degrees. */
+    static byte[] pen(long timeMs, int flags, int x, int y, int pressure, int tiltX, int tiltY) {
+        return ByteBuffer.allocate(PAYLOAD_AT + 13)
+                .put((byte) TYPE_PEN).putShort((short) 13)
+                .putInt((int) timeMs).put((byte) flags)
+                .putShort((short) x).putShort((short) y).putShort((short) pressure)
+                .put((byte) tiltX).put((byte) tiltY)
+                .array();
+    }
+
+    static int penFlags(byte[] message) {
+        return message[HEADER_LENGTH] & 0xFF;
     }
 
     static byte[] start(long timeMs, int fingers) {
@@ -126,12 +126,22 @@ final class ClientMessages {
         return Math.round(part * POSITION_MAX);
     }
 
-    static boolean isTouch(byte[] message) {
-        return message[0] == TYPE_TOUCH || message[0] == TYPE_CANCEL;
-    }
-
     static boolean anyFinger(byte[] message) {
         return message[0] == TYPE_TOUCH && message.length > HEADER_LENGTH;
+    }
+
+    /**
+     * True when the second message only moves what the first one has on the screen. A pen that
+     * writes never just moves: each of its points is part of the line.
+     */
+    static boolean onlyMoved(byte[] before, byte[] after) {
+        if (before[0] != after[0]) {
+            return false;
+        }
+        if (before[0] == TYPE_PEN) {
+            return penFlags(before) == penFlags(after) && (penFlags(after) & PEN_DOWN) == 0;
+        }
+        return before[0] == TYPE_TOUCH && sameFingers(before, after);
     }
 
     /** True when only the time and the positions differ. */

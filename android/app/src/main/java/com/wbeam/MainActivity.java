@@ -29,6 +29,7 @@ import com.wbeam.api.SessionStore;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.input.ImmersiveModeController;
 import com.wbeam.input.MessageSender;
+import com.wbeam.input.PictureInput;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -81,7 +82,7 @@ public class MainActivity extends AppCompatActivity {
     private LiveBarController liveBar;
     private ImmersiveModeController immersiveModeController;
     /** Null while the finger on the picture is meant for the app itself. */
-    private MessageSender gestureTarget;
+    private PictureInput gestureTarget;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -160,6 +161,10 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && immersiveModeController != null) {
             immersiveModeController.enforceImmersiveModeIfNeeded();
+        }
+        PictureInput input = hasFocus || streamCoordinator == null ? null : input();
+        if (input != null) {
+            input.releaseAll();
         }
     }
 
@@ -252,6 +257,9 @@ public class MainActivity extends AppCompatActivity {
             previewSurface.setDefaultFocusHighlightEnabled(false);
         }
         previewSurface.setOnTouchListener(this::onPreviewTouch);
+        // A pen near the screen and a mouse without a button.
+        previewSurface.setOnHoverListener(this::onPreviewMotion);
+        previewSurface.setOnGenericMotionListener(this::onPreviewMotion);
         previewSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
@@ -305,7 +313,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean onPreviewTouch(View picture, MotionEvent event) {
         boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
         if (started) {
-            gestureTarget = localVideo.isShowing() ? streamCoordinator.touchSender() : null;
+            gestureTarget = input();
         }
         // The whole gesture goes to the connection where it began. Otherwise a picture that
         // stops for a moment could hide from the computer that the finger was lifted.
@@ -314,10 +322,21 @@ public class MainActivity extends AppCompatActivity {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
-            gestureTarget.touch(event, picture.getWidth(), picture.getHeight());
+            gestureTarget.motion(event, picture.getWidth(), picture.getHeight());
             return true;
         }
         return false;
+    }
+
+    private boolean onPreviewMotion(View picture, MotionEvent event) {
+        PictureInput input = input();
+        return input != null && input.motion(event, picture.getWidth(), picture.getHeight());
+    }
+
+    /** Takes what is done on the picture, null while that stays on this device. */
+    private PictureInput input() {
+        MessageSender sender = localVideo.isShowing() ? streamCoordinator.inputSender() : null;
+        return sender == null ? null : sender.picture();
     }
 
     private void onPreviewTapped() {
@@ -475,7 +494,7 @@ public class MainActivity extends AppCompatActivity {
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
         immersiveModeController.setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();
-        boolean touch = showing && streamCoordinator.touchSender() != null;
+        boolean touch = input() != null;
         liveBar.setTouchMode(touch);
         previewSurface.setContentDescription(
                 getString(touch ? R.string.live_picture_touch : R.string.live_picture));
@@ -562,7 +581,7 @@ public class MainActivity extends AppCompatActivity {
         String host = UNKNOWN_VALUE.equals(daemon.hostName)
                 ? getString(R.string.screen_unknown_host)
                 : daemon.hostName;
-        if (streamCoordinator.touchSender() != null) {
+        if (input() != null) {
             line = line + "\n" + getString(R.string.live_touch);
         }
         return getString(R.string.live_host, host) + "\n" + line;

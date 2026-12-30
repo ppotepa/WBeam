@@ -1,0 +1,226 @@
+package com.wbeam.input;
+
+import android.view.MotionEvent;
+
+/**
+ * Turns what happens on the picture into messages, for one connection. Call on the UI thread.
+ *
+ * <p>A hand that holds a pen rests on the screen, so fingers count for nothing while the pen is
+ * near and for a moment after.
+ */
+public final class PictureInput {
+    static final long FINGERS_AFTER_PEN_MS = 500L;
+    /** A pen that touches leaves the hovering state first; this long it may take to arrive. */
+    static final long PEN_GONE_AFTER_MS = 100L;
+    private static final int POSITION_MAX = 65_535;
+    private static final double MAX_TILT = Math.toRadians(89);
+
+    private final MessageSender sender;
+    private boolean fingersDown;
+    /** This gesture of the fingers counts for nothing more, until a new one begins. */
+    private boolean fingersWithdrawn;
+    private boolean penNear;
+    private boolean penDown;
+    /** The computer has been told of a pen and not yet that it left. */
+    private boolean penTold;
+    private boolean penHasLeft;
+    private long penLeftAtMs;
+    private int penX;
+    private int penY;
+
+    PictureInput(MessageSender sender) {
+        this.sender = sender;
+    }
+
+    /** @return false for what is none of the computer's business, as the fingers of a screen reader */
+    public boolean motion(MotionEvent event, int width, int height) {
+        boolean taken = false;
+        for (Motion motion : Motion.of(event)) {
+            taken |= apply(motion, width, height);
+        }
+        return taken;
+    }
+
+    boolean apply(Motion motion, int width, int height) {
+        boolean hover = motion.action == MotionEvent.ACTION_HOVER_ENTER
+                || motion.action == MotionEvent.ACTION_HOVER_MOVE
+                || motion.action == MotionEvent.ACTION_HOVER_EXIT;
+        boolean button = motion.action == MotionEvent.ACTION_BUTTON_PRESS
+                || motion.action == MotionEvent.ACTION_BUTTON_RELEASE;
+        boolean touch = !hover && !button && motion.action != MotionEvent.ACTION_SCROLL
+                && motion.action != MotionEvent.ACTION_OUTSIDE;
+        int pen = penPointer(motion);
+        if (touch && motion.action == MotionEvent.ACTION_DOWN) {
+            fingersWithdrawn = false;
+        }
+        if (pen >= 0 && (touch || hover || button)) {
+            pen(motion, pen, hover, button, width, height);
+        }
+        if (touch) {
+            fingers(motion, width, height);
+        }
+        return touch || pen >= 0;
+    }
+
+    /** Lets go of everything, when the app loses the focus. */
+    public void releaseAll() {
+        if (fingersDown) {
+            sender.offer(ClientMessages.CANCELLED);
+            fingersDown = false;
+        }
+        fingersWithdrawn = true;
+        penNear = false;
+        penDown = false;
+        if (penTold) {
+            sender.offer(leftMessage(nowMs()));
+            penTold = false;
+        }
+    }
+
+    private void pen(Motion motion, int i, boolean hover, boolean button, int width, int height) {
+        boolean lifted = (motion.action == MotionEvent.ACTION_UP
+                || motion.action == MotionEvent.ACTION_POINTER_UP) && motion.actionIndex == i;
+        if (motion.action == MotionEvent.ACTION_CANCEL
+                || lifted && (motion.flags & MotionEvent.FLAG_CANCELED) != 0) {
+            penGone(motion.timeMs, false);
+            return;
+        }
+        if (motion.action == MotionEvent.ACTION_HOVER_EXIT) {
+            penDown = false;
+            penGone(motion.timeMs, true);
+            return;
+        }
+        if (!button) {
+            penDown = !hover && !lifted;
+        }
+        if (!penNear) {
+            penNear = true;
+            if (fingersDown) {
+                sender.offer(ClientMessages.CANCELLED);
+                fingersDown = false;
+                fingersWithdrawn = true;
+            }
+        }
+        penX = ClientMessages.position(motion.x[i], width);
+        penY = ClientMessages.position(motion.y[i], height);
+        int flags = ClientMessages.PEN_NEAR;
+        if (penDown) {
+            flags |= ClientMessages.PEN_DOWN;
+        }
+        if (motion.tool[i] == MotionEvent.TOOL_TYPE_ERASER) {
+            flags |= ClientMessages.PEN_ERASER;
+        }
+        // Devices before Android 6 report the buttons of a pen as those of a mouse.
+        if ((motion.buttons & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_SECONDARY)) != 0) {
+            flags |= ClientMessages.PEN_FIRST_BUTTON;
+        }
+        if ((motion.buttons & (MotionEvent.BUTTON_STYLUS_SECONDARY | MotionEvent.BUTTON_TERTIARY)) != 0) {
+            flags |= ClientMessages.PEN_SECOND_BUTTON;
+        }
+        double tilt = Math.max(0, Math.min(MAX_TILT, motion.tilt[i]));
+        double direction = motion.orientation[i];
+        sender.offer(ClientMessages.pen(motion.timeMs, flags, penX, penY,
+                penDown ? Math.round(Math.max(0f, Math.min(1f, motion.pressure[i])) * POSITION_MAX) : 0,
+                degrees(-Math.sin(direction) * Math.tan(tilt)),
+                degrees(Math.cos(direction) * Math.tan(tilt))));
+        penTold = true;
+        if (lifted) {
+            // A pen that can hover reports so at once, which takes this back.
+            penNear = false;
+            leftAt(motion.timeMs);
+            sender.later(leftMessage(motion.timeMs), PEN_GONE_AFTER_MS);
+        }
+    }
+
+    private void penGone(long timeMs, boolean mayComeBack) {
+        if (penNear) {
+            leftAt(timeMs);
+        }
+        penNear = false;
+        penDown = false;
+        if (mayComeBack) {
+            sender.later(leftMessage(timeMs), PEN_GONE_AFTER_MS);
+        } else if (penTold) {
+            sender.offer(leftMessage(timeMs));
+            penTold = false;
+        }
+    }
+
+    private byte[] leftMessage(long timeMs) {
+        return ClientMessages.pen(timeMs, 0, penX, penY, 0, 0, 0);
+    }
+
+    private void leftAt(long timeMs) {
+        penHasLeft = true;
+        penLeftAtMs = timeMs;
+    }
+
+    private void fingers(Motion motion, int width, int height) {
+        int lifted = motion.action == MotionEvent.ACTION_UP
+                || motion.action == MotionEvent.ACTION_POINTER_UP ? motion.actionIndex : -1;
+        boolean any = false;
+        int staying = 0;
+        for (int i = 0; i < motion.count; i++) {
+            if (isFinger(motion.tool[i])) {
+                any = true;
+                staying += i == lifted ? 0 : 1;
+            }
+        }
+        if (!any) {
+            return;
+        }
+        boolean penHolds = penNear || penHasLeft && motion.timeMs - penLeftAtMs < FINGERS_AFTER_PEN_MS;
+        // A finger that Android withdraws, a palm for example, ends the whole gesture as
+        // cancelled. A finger that is merely missing counts as lifted, which would click.
+        boolean withdrawnNow = motion.action == MotionEvent.ACTION_CANCEL
+                || lifted >= 0 && isFinger(motion.tool[lifted])
+                && (motion.flags & MotionEvent.FLAG_CANCELED) != 0;
+        if (penHolds || withdrawnNow) {
+            if (fingersDown) {
+                sender.offer(ClientMessages.CANCELLED);
+                fingersDown = false;
+            }
+            fingersWithdrawn = true;
+        }
+        if (fingersWithdrawn) {
+            return;
+        }
+        int count = Math.min(ClientMessages.MAX_FINGERS, staying);
+        if (count == 0 && !fingersDown) {
+            return;
+        }
+        byte[] message = ClientMessages.start(motion.timeMs, count);
+        for (int i = 0, n = 0; i < motion.count && n < count; i++) {
+            if (i != lifted && isFinger(motion.tool[i])) {
+                ClientMessages.putFinger(message, n++, motion.id[i],
+                        ClientMessages.position(motion.x[i], width),
+                        ClientMessages.position(motion.y[i], height));
+            }
+        }
+        sender.offer(message);
+        fingersDown = count > 0;
+    }
+
+    private static boolean isFinger(int tool) {
+        return tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_UNKNOWN;
+    }
+
+    private static int penPointer(Motion motion) {
+        for (int i = 0; i < motion.count; i++) {
+            if (motion.tool[i] == MotionEvent.TOOL_TYPE_STYLUS || motion.tool[i] == MotionEvent.TOOL_TYPE_ERASER) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The angle whose tangent this is, in degrees. */
+    private static int degrees(double tangent) {
+        return (int) Math.round(Math.toDegrees(Math.atan(tangent)));
+    }
+
+    /** The clock of {@link MotionEvent#getEventTime()}. */
+    private static long nowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+}

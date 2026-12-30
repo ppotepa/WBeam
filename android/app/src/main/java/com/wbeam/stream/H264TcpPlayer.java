@@ -71,7 +71,7 @@ public final class H264TcpPlayer {
     private Thread           thread;
     private volatile Socket  socket;
     private volatile MessageSender sender;
-    private volatile boolean touchAllowed;
+    private volatile boolean inputAllowed;
     /** The size of the picture area, guarded by this. */
     private int              viewWidth;
     private int              viewHeight;
@@ -334,8 +334,8 @@ public final class H264TcpPlayer {
             sender = next;
             next.view(viewWidth, viewHeight);
         }
-        // Touches not over the network, where nothing protects the connection.
-        touchAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
+        // No input over the network, where nothing protects the connection.
+        inputAllowed = (helloFlags & HELLO_INPUT) != 0 && isLoopback(HOST);
         next.start();
     }
 
@@ -348,15 +348,15 @@ public final class H264TcpPlayer {
         }
     }
 
-    /** Takes the touches on the picture; null when they do not go to the computer. */
-    public MessageSender touchSender() {
-        return touchAllowed ? sender : null;
+    /** Takes what is done on the picture; null when it does not go to the computer. */
+    public MessageSender inputSender() {
+        return inputAllowed ? sender : null;
     }
 
     private void closeSocket() {
         MessageSender old = sender;
         sender = null;
-        touchAllowed = false;
+        inputAllowed = false;
         if (old != null) {
             old.close();
         }
