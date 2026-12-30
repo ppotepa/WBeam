@@ -1,8 +1,7 @@
 # Android Client
 
 The `:app` Gradle module provides the Android receiver (`com.wbeam` by default),
-MediaCodec video decoding, PNG rendering, connection diagnostics, HUD and
-telemetry. Session lifecycle and adaptation remain owned by the host daemon.
+MediaCodec video decoding, connection diagnostics and client metrics. Session lifecycle and adaptation remain owned by the host daemon.
 
 ## Build and Deploy
 
@@ -38,10 +37,10 @@ Under [`app/src/main/java/com/wbeam/`](app/src/main/java/com/wbeam/):
 
 | Package | Responsibility |
 |---|---|
-| `stream/` | WBTP parsing, H.264/H.265 MediaCodec loops, PNG rendering, reconnects |
+| `stream/` | WBTP parsing, H.264/H.265 MediaCodec decoding, reconnects |
 | `api/` | Host HTTP client and status polling |
 | `input/` | Touches sent to the computer, full-screen mode |
-| `telemetry/`, `hud/` | Metrics delivery and on-device presentation |
+| `telemetry/` | Client metrics for the computer |
 | `startup/`, `ui/` | Connection screen, bar over the picture, lifecycle and activity coordinators |
 
 See [wire and telemetry contracts](../docs/telemetry_schema.md).

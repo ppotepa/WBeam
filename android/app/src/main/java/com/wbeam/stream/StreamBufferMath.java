@@ -5,13 +5,6 @@ final class StreamBufferMath {
     private StreamBufferMath() {
     }
 
-    static int computeFrameBufferBudget(long frameUs, int minFrames, int maxFrames) {
-        long safeFrameUs = Math.max(1L, frameUs);
-        long fps = Math.max(1L, 1_000_000L / safeFrameUs);
-        long budget = (fps + 9L) / 10L;
-        return (int) Math.max(minFrames, Math.min(maxFrames, budget));
-    }
-
     static int computeSeqGapBudget(long frameUs, boolean isUltraMode) {
         long safeFrameUs = Math.max(1L, frameUs);
         long fps = Math.max(1L, 1_000_000L / safeFrameUs);

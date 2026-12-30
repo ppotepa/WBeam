@@ -15,9 +15,6 @@ final class StreamReconnectLoop {
 
     interface RuntimeState {
         boolean isRunning();
-        long getDroppedTotal();
-        long getTooLateTotal();
-        long getReconnects();
         long incrementReconnects();
         long getReconnectDelayMs();
         void setReconnectDelayMs(long reconnectDelayMs);
@@ -83,7 +80,7 @@ final class StreamReconnectLoop {
             } catch (UnsupportedCodecException e) {
                 Log.e(config.tag, "giving up: " + e.getMessage());
                 config.runtimeState.onUnsupportedCodec();
-                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported(), 0);
+                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported());
                 return;
             } catch (Exception e) {
                 handleStreamError(e);
@@ -100,12 +97,7 @@ final class StreamReconnectLoop {
 
     private void logConnectionAttempt() {
         config.statusListener.onStatus(config.stateConnecting,
-                "connecting to " + config.host + ":" + config.port, 0);
-        config.statusListener.onStats(
-                "fps in/out: - | drops: " + config.runtimeState.getDroppedTotal()
-                        + " | late: " + config.runtimeState.getTooLateTotal()
-                        + " | reconnects: " + config.runtimeState.getReconnects()
-        );
+                "connecting to " + config.host + ":" + config.port);
     }
 
     private void connectAndStream(MediaCodec[] codecHolder) throws Exception {
@@ -120,7 +112,7 @@ final class StreamReconnectLoop {
 
             // TCP connect is not equivalent to a decoded frame. The decoder
             // transitions to STREAMING only after actual frame presentation.
-            config.statusListener.onStatus(config.stateConnecting, "connected; awaiting first frame", 0);
+            config.statusListener.onStatus(config.stateConnecting, "connected; awaiting first frame");
             config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024), codecHolder);
         }
     }
@@ -131,20 +123,15 @@ final class StreamReconnectLoop {
             long reconnectDelayMs = Math.min(5000L, config.runtimeState.getReconnectDelayMs() + 400L);
             config.runtimeState.setReconnectDelayMs(reconnectDelayMs);
             String reason = e.getClass().getSimpleName() + ": " + e.getMessage();
-            
+
             if (H264TcpPlayer.isExpectedStreamClose(e)) {
                 Log.w(config.tag, "stream worker reconnect #" + reconnects
                         + " delay_ms=" + reconnectDelayMs + " reason=" + reason);
-                config.statusListener.onStatus(config.stateConnecting, "stream reconnecting: " + reason, 0);
+                config.statusListener.onStatus(config.stateConnecting, "stream reconnecting: " + reason);
             } else {
                 Log.e(config.tag, "stream worker failed", e);
-                config.statusListener.onStatus(config.stateError, "stream error: " + reason, 0);
+                config.statusListener.onStatus(config.stateError, "stream error: " + reason);
             }
-            config.statusListener.onStats(
-                    "fps in/out: - | drops: " + config.runtimeState.getDroppedTotal()
-                            + " | late: " + config.runtimeState.getTooLateTotal()
-                            + " | reconnects: " + config.runtimeState.getReconnects()
-            );
         }
     }
 

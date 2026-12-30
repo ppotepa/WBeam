@@ -35,7 +35,6 @@ final class FramedVideoDecodeLoop {
         void addDroppedTotal(long delta);
         long getTooLateTotal();
         void addTooLateTotal(long delta);
-        long getReconnects();
         long getSessionConnectId();
         long nextSampleSeq();
         void resetReconnectDelayMs();
@@ -50,7 +49,6 @@ final class FramedVideoDecodeLoop {
     private final int decodeWidth;
     private final int decodeHeight;
     private final int helloCodecHevc;
-    private final int helloCodecPng;
     private final int helloModeMask;
     private final int helloModeUltra;
     private final int helloModeQuality;
@@ -81,7 +79,6 @@ final class FramedVideoDecodeLoop {
             int decodeWidth,
             int decodeHeight,
             int helloCodecHevc,
-            int helloCodecPng,
             int helloModeMask,
             int helloModeUltra,
             int helloModeQuality,
@@ -105,7 +102,6 @@ final class FramedVideoDecodeLoop {
         this.decodeWidth = decodeWidth;
         this.decodeHeight = decodeHeight;
         this.helloCodecHevc = helloCodecHevc;
-        this.helloCodecPng = helloCodecPng;
         this.helloModeMask = helloModeMask;
         this.helloModeUltra = helloModeUltra;
         this.helloModeQuality = helloModeQuality;
@@ -134,7 +130,6 @@ final class FramedVideoDecodeLoop {
             Socket streamSocket,
             MediaCodec[] codecRef,
             int helloFlags,
-            long streamSessionId,
             byte[] hdrBuf,
             byte[] payloadBuf
     ) throws IOException {
@@ -144,10 +139,6 @@ final class FramedVideoDecodeLoop {
         long inFrames = 0L;
         long droppedSec = 0L;
         int maxPayloadSeen = 0;
-        long payloadGrowEvents = 0L;
-        long resyncSuccessSec = 0L;
-        long flushCountSec = 0L;
-        long recoveryUnlockSec = 0L;
         long waitGateDropsSec = 0L;
         int decodeNsBufN = 0;
         long lastLog = SystemClock.elapsedRealtime();
@@ -162,18 +153,10 @@ final class FramedVideoDecodeLoop {
         long nextAdaptiveUpdateAt = 64L;
         final long frameBudgetMs = Math.max(1L, frameUs / 1_000L);
 
-        final boolean isPng = (helloFlags & helloCodecPng) != 0;
-        final boolean isHevc = !isPng && (helloFlags & helloCodecHevc) != 0;
+        final boolean isHevc = (helloFlags & helloCodecHevc) != 0;
         final int streamMode = helloFlags & helloModeMask;
         final boolean isUltraMode = streamMode == helloModeUltra;
-        final String videoMime;
-        if (isPng) {
-            videoMime = "image/png";
-        } else if (isHevc) {
-            videoMime = "video/hevc";
-        } else {
-            videoMime = "video/avc";
-        }
+        final String videoMime = isHevc ? "video/hevc" : "video/avc";
         final String modeLabel;
         if (streamMode == helloModeUltra) {
             modeLabel = "ultra";
@@ -182,13 +165,6 @@ final class FramedVideoDecodeLoop {
         } else {
             modeLabel = "stable";
         }
-        Log.i(tag, String.format(Locale.US, "WBTP hello session=0x%016x codec=%s mode=%s",
-                streamSessionId, isPng ? "PNG" : (isHevc ? "HEVC" : "AVC"), modeLabel));
-
-        if (isPng) {
-            throw new IOException("WBTP PNG lane passed to video decode loop");
-        }
-
         final int seqGapBudget = StreamBufferMath.computeSeqGapBudget(frameUs, isUltraMode);
         // Late output is dropped in ultra mode only; input never is.
         final Decoder decoder = new Decoder(isUltraMode, Math.max(120L, frameBudgetMs * 4L));
@@ -239,8 +215,7 @@ final class FramedVideoDecodeLoop {
                 watchdog.onFlushed(checkMs);
                 decoder.pending = 0;
                 waitForKeyframe = true;
-                flushCountSec++;
-                statusListener.onStatus(stateConnecting, "decoder stalled: flushing", 0);
+                statusListener.onStatus(stateConnecting, "decoder stalled: flushing");
             }
 
             try {
@@ -259,9 +234,6 @@ final class FramedVideoDecodeLoop {
                     frameResyncScanLimit,
                     frameFlagKeyframe
             );
-            if (frameHeader.resynced) {
-                resyncSuccessSec++;
-            }
             boolean frameIsKey = frameHeader.frameIsKey;
             long seqU32 = frameHeader.seqU32;
             long ptsUs = arrivalClock.next(System.nanoTime() / 1_000L);
@@ -314,10 +286,7 @@ final class FramedVideoDecodeLoop {
                         "WBTP payload buffer grow "
                                 + SEP_SEQ + seqU32 + SEP_PAYLOAD + payloadLen + " mode=" + modeLabel + " "
                 );
-                if (grownPayloadBuf != payloadBuf) {
-                    payloadBuf = grownPayloadBuf;
-                    payloadGrowEvents++;
-                }
+                payloadBuf = grownPayloadBuf;
 
                 WbtpFrameIo.readFully(input, payloadBuf, payloadLen);
                 bytes += frameHeaderSize + payloadLen;
@@ -328,7 +297,6 @@ final class FramedVideoDecodeLoop {
                     ));
                     if (waitForKeyframe && isRecovery) {
                         waitForKeyframe = false;
-                        recoveryUnlockSec++;
                         Log.w(tag, "recovery-unlock: seq=" + seqU32 + " key=" + frameIsKey
                                 + SEP_PAYLOAD + payloadLen + SEP_QDECODE + decoder.pending);
                         if (!isHevc) {
@@ -395,18 +363,10 @@ final class FramedVideoDecodeLoop {
                 runtimeState.addTooLateTotal(decoder.tooLate);
                 if (watchdog.isShowing()) {
                     runtimeState.resetReconnectDelayMs();
-                    statusListener.onStatus(stateStreaming, STATUS_SHOWING, bytes);
+                    statusListener.onStatus(stateStreaming, STATUS_SHOWING);
                 } else {
-                    statusListener.onStatus(stateConnecting, "receiving video, no picture yet", bytes);
+                    statusListener.onStatus(stateConnecting, "receiving video, no picture yet");
                 }
-                statusListener.onStats(
-                        "fps in/out: " + inFrames + "/" + decoder.outFrames
-                                + " | drops: " + runtimeState.getDroppedTotal()
-                                + " | late: " + runtimeState.getTooLateTotal()
-                                + " | q(d/r): " + decoder.pending + "/" + (decoder.stats.renderedCount > 0 ? 1 : 0)
-                                + " | max_payload: " + (maxPayloadSeen / 1024) + "KB"
-                                + " | reconnects: " + runtimeState.getReconnects()
-                );
                 double decodeMsP50 = StreamBufferMath.percentileMs(decodeNsBuf, Math.min(decodeNsBufN, 128), 0.50, decodeNsScratch);
                 double decodeMsP95 = StreamBufferMath.percentileMs(decodeNsBuf, Math.min(decodeNsBufN, 128), 0.95, decodeNsScratch);
                 double renderMsP95 = decoder.stats.presentationMetrics.renderP95Ms();
@@ -426,27 +386,12 @@ final class FramedVideoDecodeLoop {
                         0, runtimeState.getDroppedTotal(), runtimeState.getTooLateTotal(),
                         (runtimeState.getSessionConnectId() << 32) | (runtimeState.nextSampleSeq() & 0xFFFFFFFFL)
                 ));
-                if (Log.isLoggable(tag, Log.DEBUG)) {
-                    Log.d(tag, String.format(Locale.US,
-                            "[decode/framed] in=%d out=%d drop=%d late=%d"
-                                    + " qD=%d/%d qR=%d dec_p95=%.1fms ren_p95=%.1fms"
-                                    + " maxPayload=%d grow=%d flush=%d unlock=%d waitDrop=%d wakeProtect=%d"
-                                    + " resync_ok=%d noPresent=%d reconn=%d",
-                            inFrames, decoder.outFrames, droppedSec, decoder.tooLate,
-                            queueDecodeDepth, decodeQueueMaxFrames,
-                            decoder.stats.renderedCount > 0 ? 1 : 0,
-                            decodeMsP95, renderMsP95,
-                            maxPayloadSeen, payloadGrowEvents, flushCountSec, recoveryUnlockSec, waitGateDropsSec, decoder.wakeBurstProtectRenders,
-                            resyncSuccessSec, watchdog.queuedFrames(), runtimeState.getReconnects()));
-                }
                 bytes = 0;
                 inFrames = 0;
                 decoder.outFrames = 0;
                 droppedSec = 0;
                 decoder.tooLate = 0;
                 maxPayloadSeen = 0;
-                flushCountSec = 0;
-                recoveryUnlockSec = 0;
                 waitGateDropsSec = 0;
                 decodeNsBufN = 0;
                 decoder.stats.presentationMetrics.clearWindow();
@@ -465,7 +410,7 @@ final class FramedVideoDecodeLoop {
     private void onFramePresented(long nowMs) {
         runtimeState.onFramePresented(nowMs);
         if (watchdog.onFramePresented()) {
-            statusListener.onStatus(stateStreaming, STATUS_SHOWING, 0);
+            statusListener.onStatus(stateStreaming, STATUS_SHOWING);
         }
     }
 

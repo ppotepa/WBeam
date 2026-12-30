@@ -48,15 +48,15 @@ public final class H264TcpPlayer {
     private static final int  FRAME_PAYLOAD_INITIAL_CAP = 8 * 1024 * 1024;
     private static final int  FRAME_PAYLOAD_HARD_CAP  = 32 * 1024 * 1024;
     private static final int  FRAME_RESYNC_SCAN_LIMIT = 64 * 1024;
-    private static final int  PNG_BUFFER_MIN_FRAMES   = 2;
-    private static final int  PNG_BUFFER_MAX_FRAMES   = 12;
+    /** Used only when the HELLO names no size or rate. */
+    private static final int  DEFAULT_WIDTH           = 1920;
+    private static final int  DEFAULT_HEIGHT          = 1080;
+    private static final int  DEFAULT_FPS             = 60;
     private static final int  HELLO_MAGIC             = 0x57425331; // "WBS1"
     private static final int  HELLO_HEADER_SIZE       = 16;
     private static final byte HELLO_VERSION           = 0x02;
     /** HELLO byte[5] codec flag set by host when stream is HEVC/H.265. */
     private static final byte HELLO_CODEC_HEVC        = 0x01;
-    /** HELLO byte[5] codec flag set by host when stream payload is PNG frames. */
-    private static final byte HELLO_CODEC_PNG         = 0x02;
     private static final byte HELLO_TOUCH             = 0x04;
     private static final int  HELLO_MODE_MASK         = 0x30;
     private static final int  HELLO_MODE_ULTRA        = 0x10;
@@ -76,10 +76,6 @@ public final class H264TcpPlayer {
     private final int            port = HostApiClient.getSessionIdentity().streamSocketPort(isLoopback(HOST));
     private final Surface        surface;
     private final StatusListener statusListener;
-    private final int            decodeWidth;
-    private final int            decodeHeight;
-    private final long           frameUs;
-    private final int            frameBufferBudgetFrames;
 
     private volatile boolean running;
     private volatile long    reconnectDelayMs = 800L;
@@ -100,23 +96,9 @@ public final class H264TcpPlayer {
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
-    public H264TcpPlayer(
-            Surface surface,
-            StatusListener statusListener,
-            int decodeWidth,
-            int decodeHeight,
-            long frameUs
-    ) {
+    public H264TcpPlayer(Surface surface, StatusListener statusListener) {
         this.surface        = surface;
         this.statusListener = statusListener;
-        this.decodeWidth    = decodeWidth;
-        this.decodeHeight   = decodeHeight;
-        this.frameUs        = frameUs;
-        this.frameBufferBudgetFrames = StreamBufferMath.computeFrameBufferBudget(
-                frameUs,
-                PNG_BUFFER_MIN_FRAMES,
-                PNG_BUFFER_MAX_FRAMES
-        );
     }
 
     private static String resolveHost() {
@@ -136,9 +118,7 @@ public final class H264TcpPlayer {
     public void start() {
         if (running) return;
         running = true;
-        Log.i(TAG, String.format(Locale.US,
-                "start stream endpoint=tcp://%s:%d decode=%dx%d frameUs=%d",
-                HOST, port, decodeWidth, decodeHeight, frameUs));
+        Log.i(TAG, "start stream endpoint=tcp://" + HOST + ":" + port);
         thread = new Thread(this::runLoop, "wbeam-h264-player");
         thread.start();
     }
@@ -216,43 +196,18 @@ public final class H264TcpPlayer {
                 HELLO_HEADER_SIZE
         );
         final int helloFlags = hello.flags;
-        final boolean isPng = (helloFlags & HELLO_CODEC_PNG) != 0;
-        final boolean isUltraMode = (helloFlags & HELLO_MODE_MASK) == HELLO_MODE_ULTRA;
         long streamSessionId = hello.sessionId;
-        String modeLabel;
-        int streamMode = helloFlags & HELLO_MODE_MASK;
-        if (streamMode == HELLO_MODE_ULTRA) {
-            modeLabel = "ultra";
-        } else if (streamMode == HELLO_MODE_QUALITY) {
-            modeLabel = "quality";
-        } else {
-            modeLabel = "stable";
-        }
-        boolean isHevc = !isPng && (helloFlags & HELLO_CODEC_HEVC) != 0;
-        String codecLabel;
-        if (isPng) {
-            codecLabel = "PNG";
-        } else if (isHevc) {
-            codecLabel = "HEVC";
-        } else {
-            codecLabel = "AVC";
-        }
-        // Use authoritative geometry from Hello v2; fall back to UI-side config for v1 servers.
-        int resolvedWidth = resolveDimension(hello.width, decodeWidth);
-        int resolvedHeight = resolveDimension(hello.height, decodeHeight);
+        boolean isHevc = (helloFlags & HELLO_CODEC_HEVC) != 0;
+        int resolvedWidth = hello.width > 0 ? hello.width : DEFAULT_WIDTH;
+        int resolvedHeight = hello.height > 0 ? hello.height : DEFAULT_HEIGHT;
+        long frameUs = 1_000_000L / (hello.fps > 0 ? hello.fps : DEFAULT_FPS);
         Log.i(TAG, String.format(Locale.US,
-                "WBTP hello session=0x%016x codec=%s mode=%s geometry=%dx%d%s",
-                streamSessionId, codecLabel, modeLabel,
-                resolvedWidth, resolvedHeight,
-                (hello.width > 0) ? "" : " (fallback)"));
+                "WBTP hello session=0x%016x codec=%s flags=0x%02x geometry=%dx%d fps=%d",
+                streamSessionId, isHevc ? "HEVC" : "AVC", helloFlags,
+                resolvedWidth, resolvedHeight, hello.fps));
         statusListener.onVideoSize(resolvedWidth, resolvedHeight);
         if ((helloFlags & HELLO_TOUCH) != 0) {
             startTouch(streamSessionId);
-        }
-
-        if (isPng) {
-            framedDecodeLoopPng(input, hdrBuf, payloadBuf, isUltraMode);
-            return;
         }
 
         PlayerRuntimeState runtimeState = new PlayerRuntimeState();
@@ -266,7 +221,6 @@ public final class H264TcpPlayer {
                 resolvedWidth,
                 resolvedHeight,
                 HELLO_CODEC_HEVC,
-                HELLO_CODEC_PNG,
                 HELLO_MODE_MASK,
                 HELLO_MODE_ULTRA,
                 HELLO_MODE_QUALITY,
@@ -288,7 +242,7 @@ public final class H264TcpPlayer {
                 STATE_STREAMING
         );
         try {
-            decodeLoop.run(input, socket, codecRef, helloFlags, streamSessionId, hdrBuf, payloadBuf);
+            decodeLoop.run(input, socket, codecRef, helloFlags, hdrBuf, payloadBuf);
         } catch (IOException | IllegalStateException e) {
             UnsupportedCodecException giveUp =
                     decoderFailures.onConnectionFailed(e, isHevc, resolvedWidth, resolvedHeight);
@@ -300,37 +254,8 @@ public final class H264TcpPlayer {
         }
     }
 
-    private static int resolveDimension(int helloDimension, int fallbackDimension) {
-        if (helloDimension > 0) {
-            return helloDimension;
-        }
-        return fallbackDimension;
-    }
-
-    private void framedDecodeLoopPng(InputStream input, byte[] hdrBuf, byte[] payloadBuf, boolean isUltraMode) throws IOException {
-        PlayerRuntimeState runtimeState = new PlayerRuntimeState();
-        FramedPngLoop.Config config = new FramedPngLoop.Config(
-                TAG,
-                surface,
-                statusListener,
-                runtimeState,
-                frameUs,
-                FRAME_HEADER_SIZE,
-                FRAME_MAGIC,
-                FRAME_RESYNC_SCAN_LIMIT,
-                FRAME_FLAG_KEYFRAME,
-                FRAME_PAYLOAD_HARD_CAP,
-                NO_PRESENT_HARD_RESET_MS,
-                STATE_CONNECTING,
-                STATE_STREAMING,
-                frameBufferBudgetFrames
-        );
-        new FramedPngLoop(config).run(input, hdrBuf, payloadBuf, isUltraMode);
-    }
-
     private final class PlayerRuntimeState implements
             StreamReconnectLoop.RuntimeState,
-            FramedPngLoop.RuntimeState,
             FramedVideoDecodeLoop.RuntimeState {
 
         @Override
@@ -356,11 +281,6 @@ public final class H264TcpPlayer {
         @Override
         public void addTooLateTotal(long delta) {
             tooLateTotal += delta;
-        }
-
-        @Override
-        public long getReconnects() {
-            return reconnects;
         }
 
         @Override

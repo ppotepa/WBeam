@@ -1,5 +1,6 @@
 package com.wbeam.ui.state;
 
+/** What the computer last said about itself. */
 @SuppressWarnings("java:S1104")
 public final class MainDaemonState {
     public boolean reachable = false;
@@ -9,30 +10,6 @@ public final class MainDaemonState {
     public String state = "IDLE";
     public String lastError = "";
     public long runId = 0L;
-    public long uptimeSec = 0L;
-
-    @SuppressWarnings("java:S107")
-    public void applySnapshot(
-            boolean nextReachable,
-            String nextHostName,
-            String nextState,
-            String nextLastError,
-            long nextRunId,
-            long nextUptimeSec,
-            String nextService,
-            String nextBuildRevision
-    ) {
-        reachable = nextReachable;
-        hostName = nextHostName;
-        state = nextState;
-        lastError = nextLastError;
-        runId = nextRunId;
-        uptimeSec = nextUptimeSec;
-        service = nextService;
-        buildRevision = (nextBuildRevision == null || nextBuildRevision.trim().isEmpty())
-                ? "-"
-                : nextBuildRevision.trim();
-    }
 
     public void markDisconnected() {
         reachable = false;

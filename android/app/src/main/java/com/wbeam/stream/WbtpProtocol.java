@@ -113,9 +113,8 @@ final class WbtpProtocol {
     ) throws IOException {
         WbtpFrameIo.readFully(input, hdrBuf, frameHeaderSize);
         int magic = WbtpFrameIo.parseFrameMagic(hdrBuf);
-        boolean resynced = false;
         if (magic != frameMagic) {
-            resynced = WbtpFrameIo.tryResyncHeader(
+            boolean resynced = WbtpFrameIo.tryResyncHeader(
                     input,
                     hdrBuf,
                     frameHeaderSize,
@@ -143,7 +142,7 @@ final class WbtpProtocol {
                 | ((hdrBuf[19] & 0xFF) << 16)
                 | ((hdrBuf[20] & 0xFF) << 8)
                 | (hdrBuf[21] & 0xFF);
-        return new FrameHeader(frameIsKey, seqU32, ptsUs, payloadLen, resynced);
+        return new FrameHeader(frameIsKey, seqU32, ptsUs, payloadLen);
     }
 
     static final class Hello {
@@ -170,14 +169,12 @@ final class WbtpProtocol {
         final long seqU32;
         final long ptsUs;
         final int payloadLen;
-        final boolean resynced;
 
-        FrameHeader(boolean frameIsKey, long seqU32, long ptsUs, int payloadLen, boolean resynced) {
+        FrameHeader(boolean frameIsKey, long seqU32, long ptsUs, int payloadLen) {
             this.frameIsKey = frameIsKey;
             this.seqU32 = seqU32;
             this.ptsUs = ptsUs;
             this.payloadLen = payloadLen;
-            this.resynced = resynced;
         }
     }
 

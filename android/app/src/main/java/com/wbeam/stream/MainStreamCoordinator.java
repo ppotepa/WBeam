@@ -1,61 +1,50 @@
 package com.wbeam.stream;
 
+import android.util.Log;
 import android.view.Surface;
 import android.view.SurfaceView;
 
+import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.StatusListener;
 import com.wbeam.input.TouchSender;
-import com.wbeam.ui.StreamConfigResolver;
 
+/**
+ * Owns the player of the live view. Call on the UI thread; the player's reports come back on it,
+ * except the metrics.
+ */
 public final class MainStreamCoordinator {
-    @FunctionalInterface
-    public interface ConfigProvider {
-        StreamConfigResolver.Resolved get();
+    private static final String TAG = "WBeamStream";
+
+    public interface Listener {
+        void onPlayerStatus(String state, String info);
+
+        /** Called on the player thread. */
+        void onPlayerMetrics(ClientMetricsSample sample);
     }
 
-    private final String tag;
     private final SurfaceView previewSurface;
     private final VideoFrameFitter frameFitter;
-    private final ConfigProvider configProvider;
-    private final LiveViewPlaybackCoordinator.StatusSink statusSink;
-    private final LiveViewPlaybackCoordinator.StatsSink statsSink;
-    private final LiveViewPlaybackCoordinator.MetricsSink metricsSink;
-    private final LiveViewPlaybackCoordinator.UiThreadRunner uiThreadRunner;
-    private final String stateError;
-    private final String stateIdle;
+    private final Listener listener;
     private H264TcpPlayer player;
 
-    @SuppressWarnings("java:S107")
-    public MainStreamCoordinator(
-            String tag,
-            SurfaceView previewSurface,
-            ConfigProvider configProvider,
-            LiveViewPlaybackCoordinator.StatusSink statusSink,
-            LiveViewPlaybackCoordinator.StatsSink statsSink,
-            LiveViewPlaybackCoordinator.MetricsSink metricsSink,
-            LiveViewPlaybackCoordinator.UiThreadRunner uiThreadRunner,
-            String stateError,
-            String stateIdle
-    ) {
-        this.tag = tag;
+    public MainStreamCoordinator(SurfaceView previewSurface, Listener listener) {
         this.previewSurface = previewSurface;
         this.frameFitter = new VideoFrameFitter(previewSurface);
-        this.configProvider = configProvider;
-        this.statusSink = statusSink;
-        this.statsSink = statsSink;
-        this.metricsSink = metricsSink;
-        this.uiThreadRunner = uiThreadRunner;
-        this.stateError = stateError;
-        this.stateIdle = stateIdle;
+        this.listener = listener;
     }
 
     public void ensureDecoderRunning(Surface surface) {
-        if (surface == null || !surface.isValid()) {
+        if (surface == null || !surface.isValid() || (player != null && player.isRunning())) {
             return;
         }
-        if (player != null && player.isRunning()) {
-            return;
-        }
-        startLiveView(surface);
+        Log.i(TAG, "start live view in " + previewSurface.getWidth() + "x" + previewSurface.getHeight());
+        // The layout sizes the surface: VideoFrameFitter gives it the shape of the video.
+        previewSurface.getHolder().setSizeFromLayout();
+        PlayerReports reports = new PlayerReports();
+        H264TcpPlayer next = new H264TcpPlayer(surface, reports);
+        reports.player = next;
+        player = next;
+        next.start();
     }
 
     /**
@@ -67,7 +56,8 @@ public final class MainStreamCoordinator {
             return;
         }
         if (player.hasUnsupportedCodec()) {
-            stopPlaybackOnly();
+            player.stop();
+            player = null;
         } else {
             player.onNewRun();
         }
@@ -83,35 +73,47 @@ public final class MainStreamCoordinator {
         return player == null ? 0L : player.getLastPresentAtMs();
     }
 
-    public void startLiveView(Surface surface) {
-        player = LiveViewPlaybackCoordinator.start(
-                tag,
-                surface,
-                player,
-                previewSurface,
-                frameFitter,
-                configProvider.get(),
-                statusSink,
-                statsSink,
-                metricsSink,
-                uiThreadRunner,
-                stateError
-        );
-    }
-
     public void stopLiveView() {
-        player = LiveViewPlaybackCoordinator.stop(
-                player,
-                statsSink,
-                statusSink,
-                stateIdle
-        );
-    }
-
-    public void stopPlaybackOnly() {
         if (player != null) {
             player.stop();
             player = null;
+        }
+        listener.onPlayerStatus("idle", "stopped");
+    }
+
+    private final class PlayerReports implements StatusListener {
+        /** Set before the player starts. */
+        private volatile H264TcpPlayer player;
+        private String lastState;
+        private String lastInfo;
+
+        @Override
+        public synchronized void onStatus(String state, String info) {
+            if (state.equals(lastState) && info.equals(lastInfo)) {
+                return;
+            }
+            lastState = state;
+            lastInfo = info;
+            postWhilePlaying(() -> listener.onPlayerStatus(state, info));
+        }
+
+        @Override
+        public void onVideoSize(int width, int height) {
+            postWhilePlaying(() -> frameFitter.onVideoSize(width, height));
+        }
+
+        @Override
+        public void onClientMetrics(ClientMetricsSample metrics) {
+            listener.onPlayerMetrics(metrics);
+        }
+
+        /** A report that reaches the UI thread after the player was stopped must not revive its state. */
+        private void postWhilePlaying(Runnable report) {
+            previewSurface.post(() -> {
+                if (player.isRunning()) {
+                    report.run();
+                }
+            });
         }
     }
 }
