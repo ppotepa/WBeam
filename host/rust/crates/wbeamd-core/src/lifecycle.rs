@@ -412,7 +412,7 @@ impl DaemonCore {
             let ceiling = default_bitrate_kbps(&launch_size, cfg.fps, &cfg.encoder, wifi);
             // A restart of the session's own keeps what it had come down to.
             let start_at = if reason.is_user_request() {
-                ceiling
+                self.carried_rate(wifi).unwrap_or(ceiling)
             } else {
                 cfg.bitrate_kbps
             };

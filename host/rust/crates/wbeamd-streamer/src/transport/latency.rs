@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 /// Frames that are not shown this many frames later never will be.
 const REMEMBERED: usize = 256;
-const REPORT_INTERVAL: Duration = Duration::from_secs(5);
+const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -67,7 +67,8 @@ impl Latency {
         }
     }
 
-    /// The line for the daemon, every five seconds while frames are shown.
+    /// The line for the daemon, every second while frames are shown. The smallest
+    /// delay tells the daemon whether the pictures queue on the way.
     pub(super) fn report(&mut self, now: Instant) -> Option<String> {
         if now.duration_since(self.reported_at) < REPORT_INTERVAL || self.milliseconds.is_empty() {
             return None;
@@ -77,9 +78,11 @@ impl Latency {
         times.sort_by(f64::total_cmp);
         let at = |percent: usize| times[(times.len() - 1) * percent / 100];
         Some(format!(
-            "WBEAM_EVENT:{{\"event\":\"latency\",\"p50_ms\":{:.1},\"p95_ms\":{:.1}}}",
+            "WBEAM_EVENT:{{\"event\":\"latency\",\"min_ms\":{:.1},\"p50_ms\":{:.1},\"p95_ms\":{:.1},\"frames\":{}}}",
+            times[0],
             at(50),
-            at(95)
+            at(95),
+            times.len()
         ))
     }
 }
@@ -89,11 +92,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_report_holds_what_the_app_showed_every_five_seconds() {
+    fn the_report_holds_what_the_app_showed_every_second() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut latency = Latency::new(start);
-        assert_eq!(latency.report(at(6_000)), None);
+        assert_eq!(latency.report(at(1_000)), None);
         for seq in 0..100u32 {
             latency.sent(seq, at(u64::from(seq)));
         }
@@ -105,12 +108,12 @@ mod tests {
         latency.shown(4_000, at(9_000));
         assert_eq!(
             latency.report(at(6_000)).unwrap(),
-            "WBEAM_EVENT:{\"event\":\"latency\",\"p50_ms\":49.0,\"p95_ms\":93.0}"
+            "WBEAM_EVENT:{\"event\":\"latency\",\"min_ms\":0.0,\"p50_ms\":49.0,\"p95_ms\":93.0,\"frames\":90}"
         );
         latency.sent(100, at(6_000));
         latency.shown(100, at(6_020));
-        assert_eq!(latency.report(at(10_999)), None);
-        assert!(latency.report(at(11_000)).unwrap().contains("\"p50_ms\":20.0"));
+        assert_eq!(latency.report(at(6_999)), None);
+        assert!(latency.report(at(7_000)).unwrap().contains("\"min_ms\":20.0"));
     }
 
     #[test]

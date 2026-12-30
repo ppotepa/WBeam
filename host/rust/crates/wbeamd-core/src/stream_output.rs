@@ -265,7 +265,13 @@ impl DaemonCore {
         inner.metrics.kpi.e2e_latency_available = true;
         inner.metrics.kpi.e2e_latency_ms_p50 = p50;
         inner.metrics.kpi.e2e_latency_ms_p95 = p95;
-        inner.latency_at = Some(Instant::now());
+        let now = Instant::now();
+        inner.latency_at = Some(now);
+        if let (Some(rate), Some(smallest), Some(frames)) =
+            (inner.rate.as_mut(), event["min_ms"].as_f64(), event["frames"].as_u64())
+        {
+            rate.delayed(smallest, frames, now);
+        }
     }
 
     /// The picture changed its size during the run.

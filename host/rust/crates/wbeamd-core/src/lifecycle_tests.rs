@@ -733,8 +733,9 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
     assert!(session.lines("launches")[0].contains("--bitrate-kbps 27648 "));
     session.settle().await;
 
-    session.report_queued(3).await;
-    session.report_queued(3).await;
+    for _ in 0..3 {
+        session.report_queued(3).await;
+    }
     assert_eq!(session.heard(1).await, ["bitrate 19353"]);
     let metrics = session.core.metrics().await;
     assert_eq!(metrics.base.active_config.bitrate_kbps, 19_353);
@@ -744,10 +745,11 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
     );
 
     // The latency that the streamer measures is shown, and counts too.
-    session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
     session.core.inner.lock().await.rate = Some(RateControl::new(27_648, 19_353, false));
-    session.report_queued(0).await;
-    session.report_queued(0).await;
+    for _ in 0..3 {
+        session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
+        session.report_queued(0).await;
+    }
     assert_eq!(session.heard(2).await[1], "bitrate 13547");
     let kpi = session.core.metrics().await.metrics.kpi;
     assert_eq!(
@@ -764,6 +766,36 @@ async fn automatic_follows_what_gets_through_without_a_restart() {
     // Asking for the same again is not a reason to start over.
     session.start(automatic()).await;
     assert_eq!(session.lines("launches").len(), 1);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_connection_does_not_get_the_full_rate_again_at_the_next_start() {
+    let session = Session::new("carried-rate", "TESTPAD-carried", &listening_stub());
+    session.start(automatic()).await;
+    session.wait(1, STATE_STREAMING).await;
+    session.settle().await;
+
+    // 8 Mbit flow, and even the fastest picture is half a second later than before.
+    for smallest in [20, 520] {
+        let event = format!(
+            r#"{{"event":"latency","min_ms":{smallest},"p50_ms":600,"p95_ms":700,"frames":60}}"#
+        );
+        session.says(&event).await;
+        let report = ClientMetricsRequest {
+            recv_bps: 1_000_000,
+            recv_fps: 60.0,
+            present_fps: 60.0,
+            ..Default::default()
+        };
+        session.core.ingest_client_metrics(report).await.unwrap();
+    }
+    assert_eq!(session.heard(1).await, ["bitrate 6667"]);
+
+    session.core.stop().await.unwrap();
+    session.start(automatic()).await;
+    session.wait(2, STATE_STREAMING).await;
+    assert!(session.lines("launches")[1].contains("--bitrate-kbps 6667 "));
     session.core.stop().await.unwrap();
 }
 
