@@ -219,6 +219,7 @@ export const en = {
   "options.nextStart": "Changes apply the next time you start.",
   "options.quality": "Picture quality",
   "options.auto": "Automatic",
+  "options.backendAuto": "Automatic",
   "options.autoHint": "Follows your connection while the picture runs.",
   "options.fixed": "Fixed",
   "options.fixedHint": "Stays the same, even on a weak connection.",

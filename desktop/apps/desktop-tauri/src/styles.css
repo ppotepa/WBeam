@@ -117,11 +117,11 @@ h3 { font-size: 15px; font-weight: 650; }
 .setup .btn { margin-top: 4px; }
 .guide { display: grid; gap: 10px; padding-top: 6px; }
 .guide-method { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 16px; }
-.guide-method[open] { padding-bottom: 16px; }
-.guide-method summary { display: flex; align-items: center; gap: 10px; min-height: 48px; font-weight: 650; cursor: pointer; list-style: none; }
-.guide-method summary::-webkit-details-marker { display: none; }
-.guide-method summary::after { content: attr(data-show); margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
-.guide-method[open] summary::after { content: attr(data-hide); }
+.guide-method.open { padding-bottom: 16px; }
+.disclosure-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0; border: 0; background: none; font-weight: 650; text-align: left; cursor: pointer; }
+.disclosure-head[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.disclosure-word { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
+.guide-method .disclosure-head { min-height: 48px; }
 .guide-method ol { padding-left: 22px; display: grid; gap: 8px; }
 .guide-method .btn { margin-top: 14px; }
 
@@ -132,8 +132,7 @@ h3 { font-size: 15px; font-weight: 650; }
 .found li > span { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
 .qr { width: 220px; max-width: 100%; justify-self: center; shape-rendering: crispEdges; }
 .by-hand { padding-top: 10px; border-top: 1px solid var(--line); }
-.by-hand > summary { min-height: 38px; align-content: center; font-weight: 650; cursor: pointer; }
-.by-hand > form { margin-top: 8px; }
+.by-hand form { margin-top: 8px; }
 .device { display: grid; gap: 14px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .device.dropping { border-color: var(--accent); outline: 2px dashed var(--accent); outline-offset: 2px; }
 .drop-here { text-align: center; font-weight: 650; color: var(--accent); }
@@ -190,7 +189,6 @@ h3 { font-size: 15px; font-weight: 650; }
 /* WebKit lets a list's long entry stick out of it, which must not add a sideways scrollbar. */
 .dialog-body { flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 2px 20px 20px; }
 .dialog > .dialog-actions { padding: 12px 20px; border-top: 1px solid var(--line); }
-.dialog > .dialog-notice { margin: 0 20px 12px; }
 /* A long choice in a list must not make the dialog scroll sideways. */
 .dialog-body, .dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .dialog form + form, .dialog .setting + form { padding-top: 18px; border-top: 1px solid var(--line); }
@@ -219,7 +217,6 @@ legend { padding: 0 0 8px; font-weight: 650; }
 .setting dl { display: grid; grid-template-columns: fit-content(50%) 1fr; gap: 6px 16px; font-size: 14px; }
 .setting dt { color: var(--muted); }
 .setting dd { overflow-wrap: anywhere; }
-.setting details { margin-top: 8px; }
 .path { overflow-wrap: anywhere; user-select: text; }
 .log {
   max-height: 180px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px;

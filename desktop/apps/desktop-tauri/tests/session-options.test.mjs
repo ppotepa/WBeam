@@ -58,6 +58,10 @@ test("a chosen size and fixed quality reach the request", () => {
     manualBitrateKbps: 35000, touch: true,
   });
   assert.equal(buildSessionConfig("extend", { ...defaults, sizeId: "1280x800" }, device(), "evdi").size, "1280x800");
+  // A rate chosen for H.264 is brought within what H.265 may use.
+  const kbps = (codec) => buildSessionConfig("extend", { ...options, codec, mbps: 180 }, device(), "evdi").manualBitrateKbps;
+  assert.equal(kbps("h264"), 180_000);
+  assert.equal(kbps("h265"), 100_000);
 });
 
 test("fixed quality without a chosen rate takes one that suits the picture and the connection", () => {

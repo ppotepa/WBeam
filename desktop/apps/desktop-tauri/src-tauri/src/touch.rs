@@ -100,10 +100,17 @@ fn contents(device_id: &str, key: &str, allowed: Allowed) -> String {
     )
 }
 
-/// After Stop the last key must not open a later stream.
-pub(crate) fn forget_key(stream_port: u16) {
+/// After Stop the last key must not open a later stream. A stream that could not
+/// be stopped keeps it: without it nobody could use that stream or stop it.
+pub(crate) fn forget_key_after<T>(stop: &Result<T, String>, stream_port: u16) {
     if let Some(dir) = runtime_dir() {
-        let _ = drop_key(&dir, stream_port);
+        drop_key_after(stop, &dir, stream_port);
+    }
+}
+
+fn drop_key_after<T>(stop: &Result<T, String>, dir: &Path, stream_port: u16) {
+    if stop.is_ok() {
+        let _ = drop_key(dir, stream_port);
     }
 }
 
@@ -231,7 +238,10 @@ mod tests {
         write_session(&dir, 5002, &contents("TESTPAD1", "0123abcd", Allowed { touch: true, ..Allowed::default() })).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(fs::read_to_string(&path).unwrap().contains("key=0123abcd\n"));
-        drop_key(&dir, 5002).unwrap();
+        // A stream that did not stop is still used and stopped with its key.
+        drop_key_after::<()>(&Err("refused".into()), &dir, 5002);
+        assert!(fs::read_to_string(&path).unwrap().contains("key=0123abcd\n"));
+        drop_key_after(&Ok(()), &dir, 5002);
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("display_id={number}\n"));
         fs::remove_dir_all(&dir).unwrap();
     }

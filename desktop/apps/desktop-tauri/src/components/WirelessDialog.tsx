@@ -2,6 +2,7 @@ import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
 import type { DeviceBasic, PairingQr, WirelessService } from "../types";
 import { AccessibleDialog } from "./AccessibleDialog";
+import { Disclosure } from "./Disclosure";
 import { addressFor, isConnected, isInUse, type KnownDevice } from "../managers/wifiMemory";
 import { createEmptySearchWatch, isPairingCode, isWirelessAddress } from "../managers/wirelessForm";
 import { t } from "../i18n";
@@ -234,8 +235,7 @@ export function WirelessDialog(props: {
             </section>
           </Show>
 
-          <details class="by-hand" open={byHand()} onToggle={(e) => setByHand(e.currentTarget.open)}>
-            <summary>{t("wifi.byHand")}</summary>
+          <Disclosure class="by-hand" open={byHand()} onToggle={setByHand} label={t("wifi.byHand")}>
             <form onSubmit={pair}>
               <h3>{t("wifi.pairTitle")}</h3>
               <p class="hint">{t("wifi.pairHint")}</p>
@@ -285,7 +285,7 @@ export function WirelessDialog(props: {
               <Show when={error()?.step === "connect"}><p class="notice bad" id="connect-error" role="alert">{error()?.text}</p></Show>
               <Show when={connectMissing()}><p class="hint" id="connect-missing">{connectMissing()}</p></Show>
             </form>
-          </details>
+          </Disclosure>
         </div>
         <div class="dialog-actions">
           <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>{t("wifi.close")}</button>

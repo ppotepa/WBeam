@@ -25,7 +25,7 @@ Developer options before the panel can put the app on them.
 You can leave USB debugging off. Then you put the app on the device yourself, and files can only be sent from the
 device to the computer.
 
-1. On the device, open the [releases page](https://github.com/ppotepa/WBeam/releases/latest), download the file that
+1. On the device, open the [download page](https://github.com/ppotepa/WBeam/releases/latest), download the file that
    ends in `.apk` and open it. Android asks whether the browser may install apps. Open WayBeam once.
 2. Connect the cable. The device appears in the panel as "USB, without debugging". Press **Connect**.
 3. Unlock the device and accept the question that Android shows.
