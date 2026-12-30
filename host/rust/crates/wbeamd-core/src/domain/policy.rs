@@ -189,7 +189,8 @@ impl RateControl {
         self.rate
     }
 
-    /// The rate for the next run over the same connection.
+    /// The rate for the next run over the same connection. `u32::MAX`: nothing
+    /// limits it, so the default of whatever picture that run has.
     pub fn worked(&self) -> Option<u32> {
         self.worked
     }
@@ -269,8 +270,14 @@ impl RateControl {
                 if queue > RISING_MS || client.recv_fps < MOVING_FPS {
                     return None;
                 }
-                if self.good > 0 && client.recv_bps / 125 >= u64::from(self.rate / 2) {
-                    self.worked = Some(self.rate);
+                if self.good > 0 {
+                    // Back at the default without a complaint, an earlier bad time
+                    // is forgotten, also when the picture never needed much.
+                    if self.rate == self.ceiling {
+                        self.worked = Some(u32::MAX);
+                    } else if client.recv_bps / 125 >= u64::from(self.rate / 2) {
+                        self.worked = Some(self.rate);
+                    }
                 }
                 // Right after a change the old pictures are still being measured.
                 if since_down.is_some_and(|since| since < AFTER_DOWN) {

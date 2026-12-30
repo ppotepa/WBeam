@@ -167,6 +167,19 @@ fn a_lower_rate_that_helps_is_lowered_further() {
 }
 
 #[test]
+fn a_bad_minute_is_not_remembered_once_the_rate_is_back() {
+    let mut run = Run::new(20_000);
+    run.seconds(1, Some(Problem::Link { through_kbps: 3_000, waiting_kbit: 13_000, sure: false }));
+    assert!(run.rate.worked().is_some_and(|kbps| kbps < 3_000));
+    // A picture that needs little: nothing shows what the connection carries.
+    run.seconds(200, None);
+    assert_eq!(run.rate.rate(), 20_000);
+    // The next run starts at the default, also with a larger picture.
+    let next = run.rate.worked().map(|kbps| RateControl::new(40_000, kbps, false).rate());
+    assert_eq!(next, Some(40_000));
+}
+
+#[test]
 fn pictures_that_a_decoder_keeps_until_the_next_are_no_queue() {
     let mut rate = RateControl::new(20_000, 20_000, false);
     let start = Instant::now();
