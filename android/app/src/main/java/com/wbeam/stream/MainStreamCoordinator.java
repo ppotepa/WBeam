@@ -92,10 +92,12 @@ public final class MainStreamCoordinator {
     }
 
     public void stopLiveView() {
-        if (player != null) {
-            player.stop();
-            player = null;
+        // Without a player nothing changes, and what was said last stays in the details.
+        if (player == null) {
+            return;
         }
+        player.stop();
+        player = null;
         listener.onPlayerStatus("idle", "");
     }
 
