@@ -63,7 +63,7 @@ const INSTALLED_STREAMER_BIN: &str = "/usr/local/bin/wbeamd-streamer";
 const EVDI_FEATURE_MISSING_MARKER: &str =
     "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi";
 
-// The release package mounts its root under /usr/share/wbeam (read-only for
+// The release package mounts its root under /usr/lib/waybeam (read-only for
 // the user service). Effective runtime snapshots must live beside the daemon
 // tracing logs in user state, not under the package tree. The resolver is pure
 // so source and installed behavior can be unit-tested without environment I/O.
@@ -3306,7 +3306,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_use_xdg_state_not_package_root() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         assert_eq!(
             resolve_effective_runtime_log_dir(
                 root,
@@ -3320,7 +3320,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_fall_back_to_home_for_bad_xdg() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         for xdg in [None, Some(Path::new("relative")), Some(Path::new(""))] {
             assert_eq!(
                 resolve_effective_runtime_log_dir(
@@ -3336,7 +3336,7 @@ mod effective_runtime_log_location_tests {
 
     #[test]
     fn installed_runtime_snapshots_do_not_fall_back_to_read_only_root() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         assert_eq!(resolve_effective_runtime_log_dir(root, true, None, None), None);
         assert_eq!(
             resolve_effective_runtime_log_dir(root, true, None, Some(Path::new("relative/home"))),
