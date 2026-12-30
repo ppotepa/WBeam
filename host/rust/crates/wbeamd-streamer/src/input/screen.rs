@@ -10,6 +10,9 @@ pub(super) type RawEvent = (u16, u16, i32);
 
 pub(super) trait EventSink {
     fn emit(&mut self, events: &[RawEvent]) -> io::Result<()>;
+
+    /// From an on-screen keyboard. Only GNOME's own session can type it.
+    fn type_text(&mut self, _text: &str) {}
 }
 
 /// The part of the picture that shows the display, as shares of the picture.

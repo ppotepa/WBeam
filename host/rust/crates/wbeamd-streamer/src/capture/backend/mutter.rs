@@ -204,8 +204,7 @@ impl Session {
                 session.call("NotifyPointerButton", &(i32::from(code), down)).await
             }
             Call::Scroll { horizontal, steps } => {
-                // Mutter counts the horizontal axis to the left.
-                let (axis, steps) = if horizontal { (1u32, -steps) } else { (0u32, steps) };
+                let axis = u32::from(horizontal);
                 session.call("NotifyPointerAxisDiscrete", &(axis, steps)).await
             }
             Call::Key { code, down } => {
