@@ -170,6 +170,7 @@ impl DaemonCore {
             "evdi" => Ok(Some("evdi")),
             "gnome" => Ok(Some("gnome")),
             "kde" => Ok(Some("kde")),
+            "wlroots" => Ok(Some("wlroots")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -200,7 +201,7 @@ impl DaemonCore {
         let host = self.host.get();
         let reason = if host.session == host_probe::SessionKind::X11 {
             host.unsupported_reason()
-        } else if !matches!(capture_backend, "gnome" | "kde" | "evdi" | "wayland_portal")
+        } else if !matches!(capture_backend, "gnome" | "kde" | "wlroots" | "evdi" | "wayland_portal")
             || !host.supports_capture_backend(capture_backend)
         {
             format!(
@@ -278,7 +279,7 @@ impl DaemonCore {
         let host = self.host.get();
         let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
         // A display of the desktop's own, without a question to the user.
-        let own = || ["gnome", "kde"].into_iter().find(|name| host.supports_capture_backend(name));
+        let own = || ["gnome", "kde", "wlroots"].into_iter().find(|name| host.supports_capture_backend(name));
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
                 .flatten()
@@ -286,6 +287,8 @@ impl DaemonCore {
         let setting = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
         known(launch.capture_backend.as_deref())
             .or_else(|| known(setting.as_deref()))
+            // Sway's own way only adds a display: the portal mirrors.
+            .filter(|name| extends || *name != "wlroots")
             .or_else(|| extends.then(own).flatten())
             .unwrap_or(host.capture_mode_name())
             .to_string()

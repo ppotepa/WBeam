@@ -24,6 +24,7 @@ fn gnome_wayland() -> HostFacts {
         wayland_display: None,
         gnome_display: false,
         kde_display: false,
+        sway_display: false,
     }
 }
 
@@ -892,6 +893,30 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     let launches = session.lines("launches");
     assert!(launches[2].starts_with("--capture-backend wayland-portal "), "{}", launches[2]);
     assert!(launches[2].contains("--wayland-source-type monitor"), "{}", launches[2]);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn on_sway_the_desktop_adds_the_display_and_the_portal_mirrors() {
+    let host = HostFacts {
+        desktop: DesktopFlavor::Sway,
+        sway_display: true,
+        ..gnome_wayland()
+    };
+    let session = Session::on(host, "sway-display", Some("1600x2560"), &streaming_stub());
+    session.plug("1600x2560", "device");
+    session.start_virtual(fps(30)).await;
+    session.wait(1, STATE_STREAMING).await;
+    let mirror = StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some("wlroots".to_string()),
+        ..Default::default()
+    };
+    session.core.start_with(fps(30), mirror).await.unwrap();
+    session.wait(2, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[0].starts_with("--capture-backend wlroots "), "{}", launches[0]);
+    assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
     session.core.stop().await.unwrap();
 }
 

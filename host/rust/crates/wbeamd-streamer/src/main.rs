@@ -33,7 +33,7 @@ use capture::{
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::pick_encoder;
 use gnome::SharedPlacement;
-use input::{Picture, TouchInput, Viewed};
+use input::{PenScreen, Picture, TouchInput, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
 use transport::{hello_mode_bits, spawn_sender, HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_CODEC_HEVC, HELLO_TOUCH};
 
@@ -73,13 +73,19 @@ struct Cast {
     placement: SharedPlacement,
     mirror: bool,
     kde: bool,
-    /// The display, once GNOME shows it.
-    shown: Option<mpsc::Receiver<gnome::Monitor>>,
+    /// Where a pen with pressure belongs.
+    pen: Option<PenScreen>,
 }
 
 /// Follows the display of GNOME's session. A new one stays where the user put
 /// it, and becomes the main screen when the user wants that.
 fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -> Option<Cast> {
+    // Sway is followed like KDE: a new size starts anew.
+    if let PreparedCapture::Wlroots(screen) = capture {
+        let (remote, ended) = (screen.remote.clone(), Arc::clone(&screen.ended));
+        let placement = Arc::clone(&screen.placement);
+        return Some(Cast { remote, ended, placement, mirror: false, kde: true, pen: None });
+    }
     let PreparedCapture::Wayland(PipeWireStream { source, .. }) = capture else {
         return None;
     };
@@ -89,7 +95,8 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
         Source::Kde(kde) => {
             let (remote, ended) = (kde.remote.clone(), Arc::clone(&kde.ended));
             let (placement, mirror) = (Arc::clone(&kde.placement), kde.mirror);
-            return Some(Cast { remote, ended, placement, mirror, kde: true, shown: None });
+            let pen = Some(PenScreen::Kde(kde.screen.clone()));
+            return Some(Cast { remote, ended, placement, mirror, kde: true, pen });
         }
         Source::Portal { .. } => return None,
     };
@@ -122,7 +129,8 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
     };
     let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
     let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
-    Some(Cast { remote, ended, placement, mirror, kde: false, shown: Some(shown) })
+    let pen = Some(PenScreen::Gnome(shown));
+    Some(Cast { remote, ended, placement, mirror, kde: false, pen })
 }
 
 /// Called when the user moves the top bar back.
@@ -151,9 +159,9 @@ async fn start_touch(
         let placement = Arc::clone(&cast.placement);
         let viewed = Arc::clone(viewed);
         let port = address.port();
-        let (remote, display_id, shown) = (&cast.remote, cfg.display_id, cast.shown.take());
+        let (remote, display_id, pen) = (&cast.remote, cfg.display_id, cast.pen.take());
         let input = TouchInput::through_session(
-            port, size, picture, remote, placement, viewed, display_id, shown,
+            port, size, picture, remote, placement, viewed, display_id, pen,
         );
         return Some(input);
     }

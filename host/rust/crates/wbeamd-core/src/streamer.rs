@@ -81,6 +81,7 @@ impl DaemonCore {
                 "evdi" => "evdi",
                 "gnome" => "gnome",
                 "kde" => "kde",
+                "wlroots" => "wlroots",
                 _ => "auto",
             })
             .arg("--port")
@@ -109,6 +110,15 @@ impl DaemonCore {
             cmd.arg("--dpi").arg(dpi.to_string());
         }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
+        if capture_backend == "wlroots" {
+            // The daemon can be older than the desktop and lack these.
+            let env = infra::session_env::SessionEnv::read();
+            for name in ["WAYLAND_DISPLAY", "SWAYSOCK"] {
+                if let Some(value) = env.get(name) {
+                    cmd.env(name, value);
+                }
+            }
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

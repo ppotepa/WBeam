@@ -6,11 +6,15 @@ third_party.py OUTPUT   (after cargo has fetched the crates and npm ci has run)
 import json
 import subprocess
 import sys
+import textwrap
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PANEL = ROOT / "desktop/apps/desktop-tauri"
 MANIFESTS = [ROOT / "host/rust/Cargo.toml", PANEL / "src-tauri/Cargo.toml"]
+# Compiled into the streamer; their notices are at their head.
+PROTOCOLS = ROOT / "host/rust/crates/wbeamd-streamer/protocols"
 NAMES = ("license", "licence", "copying", "notice", "unlicense")
 
 
@@ -40,6 +44,14 @@ def crates(manifest: Path):
             yield package["name"], package["version"], package["license"] or "see the text", Path(package["manifest_path"]).parent
 
 
+def protocols() -> list[str]:
+    lines = []
+    for path in sorted(PROTOCOLS.glob("*.xml")):
+        notice = ElementTree.parse(path).getroot().findtext("copyright", "")
+        lines += ["", f"Wayland protocols of {path.name}:", textwrap.dedent(notice).strip()]
+    return lines
+
+
 def javascript():
     lock = json.loads((PANEL / "package-lock.json").read_text(encoding="utf-8"))
     for path, entry in lock["packages"].items():
@@ -61,6 +73,7 @@ def main() -> int:
     lines += [f"{name} {version}: {licence}" for (name, version), licence in sorted(found.items())]
     lines += ["", "GStreamer (LGPL-2.1-or-later), GTK, WebKitGTK and libevdi (LGPL-2.1) are used as shared",
               "libraries of the system and are not part of this package.", ""]
+    lines += [*protocols(), ""]
     for text, users in sorted(texts.items(), key=lambda item: sorted(item[1])):
         lines += ["-" * 78, ", ".join(sorted(users)), "", text, ""]
     Path(sys.argv[1]).write_text("\n".join(lines), encoding="utf-8")

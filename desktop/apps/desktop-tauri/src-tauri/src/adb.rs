@@ -366,31 +366,6 @@ fn one_connection_per_device(
         .collect()
 }
 
-/// A stream of this state is on its way or running.
-fn has_picture(stream_state: &str) -> bool {
-    !matches!(stream_state, "IDLE" | "ERROR" | "unknown")
-}
-
-/// A device on the cable without USB debugging can be on Wi-Fi with adb at the
-/// same time: its USB serial number is the one that adb reads from it. One card
-/// stays: the one with the picture, else the cable's, unless nothing can be
-/// started over that cable.
-fn one_card_per_device(mut devices: Vec<DeviceBasic>) -> Vec<DeviceBasic> {
-    let mut hidden = Vec::new();
-    for cable in &devices {
-        let Some(number) = cable.serial.strip_prefix("usb:") else { continue };
-        let by_adb = devices.iter().find(|device| {
-            !is_cable(&device.serial) && device.device_id.split_once('/').is_some_and(|(found, _)| found == number)
-        });
-        let Some(by_adb) = by_adb else { continue };
-        let usable = matches!(cable.usb_state.as_deref(), Some("ready" | "available" | "asking"));
-        let cable_stays = has_picture(&cable.stream_state) || (usable && !has_picture(&by_adb.stream_state));
-        hidden.push(if cable_stays { by_adb.serial.clone() } else { cable.serial.clone() });
-    }
-    devices.retain(|device| !hidden.contains(&device.serial));
-    devices
-}
-
 pub(crate) fn collect_device_snapshot(serial: &str) -> CachedDeviceSnapshot {
     // Dynamic tier: battery + APK info, refreshed every 10 seconds.
     const DYNAMIC_TTL_MS: u128 = 10_000;
@@ -1351,7 +1326,9 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         serials,
         |serial| snapshots.get(serial).and_then(|snap| snap.hardware_id.clone()),
         |serial| {
-            svc.active && daemon_stream_state_and_port(serial, None).is_some_and(|(state, _)| has_picture(&state))
+            svc.active
+                && daemon_stream_state_and_port(serial, None)
+                    .is_some_and(|(state, _)| !matches!(state.as_str(), "IDLE" | "ERROR" | "unknown"))
         },
         &listed,
     );
@@ -1411,7 +1388,6 @@ pub(crate) fn list_devices_basic_blocking() -> DevicesBasicResponse {
         port_map_changed |= did_change;
         devices.push(cable_card(device, stream_port, stream_state));
     }
-    let devices = one_card_per_device(devices);
 
     let response = DevicesBasicResponse {
         host_apk_version,
@@ -1455,30 +1431,6 @@ mod tests {
         assert!(cache.get(1_700).is_none());
         cache.store(cache.generation, 1_800, response());
         assert!(cache.get(1_900).is_some());
-    }
-
-    #[test]
-    fn a_device_on_the_cable_and_over_wifi_has_one_card() {
-        let card = |serial: &str, id: &str, usb: Option<&str>, stream: &str| {
-            let cable = CableDevice { id: serial.into(), ..CableDevice::default() };
-            let mut card = cable_card(cable, 5002, stream.to_string());
-            card.device_id = id.to_string();
-            card.usb_state = usb.map(str::to_string);
-            card
-        };
-        let wifi = |stream| card("192.0.2.20:41234", "TESTPAD1/00112233aabbccdd", None, stream);
-        let cable = |state, stream| card("usb:TESTPAD1", "usb:TESTPAD1", Some(state), stream);
-        let left = |cards| one_card_per_device(cards).into_iter().map(|card| card.serial).collect::<Vec<_>>();
-
-        assert_eq!(left(vec![wifi("IDLE"), cable("available", "IDLE")]), ["usb:TESTPAD1"]);
-        assert_eq!(left(vec![wifi("STREAMING"), cable("ready", "IDLE")]), ["192.0.2.20:41234"]);
-        assert_eq!(left(vec![wifi("IDLE"), cable("ready", "STREAMING")]), ["usb:TESTPAD1"]);
-        // Nothing can be started over this cable, so the other way stays.
-        assert_eq!(left(vec![wifi("IDLE"), cable("no-permission", "IDLE")]), ["192.0.2.20:41234"]);
-        // Another device, and one that adb could not name.
-        let other = card("usb:TESTPAD2", "usb:TESTPAD2", Some("ready"), "IDLE");
-        let unnamed = card("192.0.2.21:41234", "192.0.2.21:41234", None, "IDLE");
-        assert_eq!(left(vec![wifi("IDLE"), other, unnamed]).len(), 3);
     }
 
     #[test]

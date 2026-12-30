@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::env;
 use std::process::Command;
 
-const NAMES: [&str; 4] = ["XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"];
+const NAMES: [&str; 5] =
+    ["XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK"];
 
 pub struct SessionEnv(HashMap<String, String>);
 

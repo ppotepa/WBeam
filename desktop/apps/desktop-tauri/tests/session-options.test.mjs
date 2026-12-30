@@ -177,14 +177,32 @@ test("damaged or outdated saved options fall back field by field", () => {
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
 });
 
-test("KDE's own display takes touches without driver or permission, and never claims the main screen", () => {
+test("KDE's own display takes touches without driver or permission, and can be the main screen", () => {
   const kde = probe("wayland_portal", ["kde", "wayland_portal", "evdi"], { desktop: "kde", touch: "unsupported" });
   const wanted = { ...defaults, mainScreen: true };
   assert.equal(resolveUseBackend("extend", wanted, kde), "kde");
   assert.equal(touchProblem(device(), kde, "kde"), "");
   const config = buildSessionConfig("extend", wanted, device(), "kde");
   assert.equal(config.touch, true);
-  assert.equal(config.mainScreen, undefined);
+  assert.equal(config.mainScreen, true);
+});
+
+test("Sway adds its own display with touch, and mirroring goes through screen sharing", () => {
+  const sway = probe("wayland_portal", ["wlroots", "wayland_portal"], { desktop: "sway", touch: "unsupported" });
+  const wanted = { ...defaults, mainScreen: true };
+  assert.equal(resolveUseBackend("extend", wanted, sway), "wlroots");
+  assert.equal(touchProblem(device(), sway, "wlroots"), "");
+  assert.equal(buildSessionConfig("extend", wanted, device(), "wlroots").touch, true);
+  assert.equal(resolveUseBackend("mirror", wanted, sway), "wayland_portal");
+});
+
+test("KDE mirrors the chosen screen at once, and so can start by itself", () => {
+  const kde = probe("wayland_portal", ["kde", "wayland_portal"], { desktop: "kde", touch: "unsupported" });
+  const wanted = { ...defaults, lastUse: "mirror", autoStart: true, monitor: "HDMI-A-1" };
+  assert.equal(resolveUseBackend("mirror", wanted, kde), "kde");
+  assert.ok(startsByItself(wanted, kde));
+  const screens = [{ connector: "HDMI-A-1", name: "TV", width: 1920, height: 1080, primary: false }];
+  assert.equal(buildSessionConfig("mirror", wanted, device(), "kde", screens).monitor, "HDMI-A-1");
 });
 
 test("GNOME mirrors the chosen screen at once, with touch and without permission or driver", () => {

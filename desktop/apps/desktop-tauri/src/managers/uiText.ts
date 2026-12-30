@@ -13,11 +13,12 @@ export function plainError(value: string): string {
 export function captureLabel(mode: string): string {
   if (mode === "gnome") return t("capture.gnome");
   if (mode === "kde") return t("capture.kde");
+  if (mode === "wlroots") return t("capture.sway");
   if (mode === "evdi") return t("capture.evdi");
   if (mode === "wayland_portal") return t("capture.portal");
   return t("capture.none");
 }
 
 export function isSupportedCaptureMode(mode: string): boolean {
-  return mode === "gnome" || mode === "kde" || mode === "evdi" || mode === "wayland_portal";
+  return mode === "gnome" || mode === "kde" || mode === "wlroots" || mode === "evdi" || mode === "wayland_portal";
 }

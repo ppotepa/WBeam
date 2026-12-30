@@ -1,9 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="kwin">
-  <!--
-    The parts of KDE's protocols that we use: names and signatures in the order
-    of plasma-wayland-protocols, which is what the wire format counts.
-  -->
+  <copyright><![CDATA[
+    The parts of KDE's protocols that we use, taken from
+    plasma-wayland-protocols 1.21.0. Requests and events keep their names,
+    signatures and order, which is what the wire format counts.
+
+    zkde_screencast_unstable_v1, zkde_screencast_stream_unstable_v1 (screencast.xml):
+      SPDX-FileCopyrightText: 2020-2021 Aleix Pol Gonzalez <aleixpol@kde.org>
+      SPDX-License-Identifier: LGPL-2.1-or-later
+
+    org_kde_kwin_fake_input (fake-input.xml):
+      SPDX-FileCopyrightText: 2015 Martin Gräßlin
+      SPDX-License-Identifier: LGPL-2.1-or-later
+
+    kde_output_order_v1 (kde-output-order-v1.xml):
+      SPDX-FileCopyrightText: 2022 Xaver Hugl <xaver.hugl@gmail.com>
+      SPDX-License-Identifier: MIT-CMU
+  ]]></copyright>
   <interface name="zkde_screencast_unstable_v1" version="6">
     <request name="stream_output">
       <arg name="stream" type="new_id" interface="zkde_screencast_stream_unstable_v1"/>

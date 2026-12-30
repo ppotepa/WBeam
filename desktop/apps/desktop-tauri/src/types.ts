@@ -98,7 +98,7 @@ export type VirtualDepsInstallStatus = {
 
 export type ConnectEncoderMode = "h264" | "h265";
 
-export type CaptureBackend = "auto" | "gnome" | "kde" | "wayland_portal" | "evdi";
+export type CaptureBackend = "auto" | "gnome" | "kde" | "wlroots" | "wayland_portal" | "evdi";
 
 export type QualityMode = "adaptive" | "manual";
 
