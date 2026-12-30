@@ -30,7 +30,6 @@ WAYLAND_STATE="not found"
 DISPLAY_STATE="added after a question by the desktop, or by the EVDI driver"
 EVDI_STATE="unknown"
 ENCODER_STATE="unknown"
-SERVICE_STATE="skipped"
 DEVICE_STATE="pending"
 REBOOT_REQUIRED=0
 SELECTED_ANDROID_SERIAL=""
@@ -380,7 +379,6 @@ install_service() {
 
   if ! command -v systemctl >/dev/null 2>&1; then
     warn "systemctl missing; service install skipped"
-    SERVICE_STATE="systemctl-missing"
     return 0
   fi
 
@@ -392,7 +390,6 @@ install_service() {
     service_unit_content | sed 's/^/[install]   /'
     log "DRY-RUN: systemctl --user daemon-reload"
     log "DRY-RUN: systemctl --user enable and restart ${SERVICE_NAME}.service"
-    SERVICE_STATE="dry-run"
     return 0
   fi
 
@@ -409,7 +406,6 @@ install_service() {
   run_cmd systemctl --user enable "${SERVICE_NAME}.service"
   # It may run already, from before an update.
   run_cmd systemctl --user restart "${SERVICE_NAME}.service"
-  SERVICE_STATE="$(systemctl --user is-active "$SERVICE_NAME" 2>/dev/null || true)"
 }
 
 install_menu_entry() {

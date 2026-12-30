@@ -26,8 +26,8 @@ import okio.BufferedSink;
 /** The requests this app makes to the WBeam control API. */
 public final class HostApiClient {
 
-    private static final String HOST = resolveHost();
-    public static final String API_BASE = "http://" + HOST + ":" + BuildConfig.WBEAM_CONTROL_PORT;
+    /** The computer is reached through this device itself: adb or the cable forwards the port. */
+    public static final String API_BASE = "http://127.0.0.1:" + BuildConfig.WBEAM_CONTROL_PORT;
 
     /** Replaced only by tests. */
     static String base = API_BASE;
@@ -64,17 +64,6 @@ public final class HostApiClient {
 
     // Singleton — no instances needed.
     private HostApiClient() {}
-
-    private static String resolveHost() {
-        String configured = BuildConfig.WBEAM_API_HOST;
-        if (configured == null || configured.trim().isEmpty()) {
-            configured = BuildConfig.WBEAM_HOST;
-        }
-        if (configured == null || configured.trim().isEmpty()) {
-            return "127.0.0.1";
-        }
-        return configured.trim();
-    }
 
     public static SessionIdentity getSessionIdentity() {
         return sessionIdentity;

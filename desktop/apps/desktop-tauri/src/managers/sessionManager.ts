@@ -9,13 +9,11 @@ import type {
 
 const EMPTY_PROBE: HostProbeBrief = {
   reachable: false,
-  os: "unknown",
   session: "unknown",
   desktop: "unknown",
   captureMode: "unknown",
   supported: false,
   availableBackends: [],
-  evdiAvailable: false,
 };
 
 type DeviceActionName = "connect" | "disconnect" | "install" | "usb";
@@ -98,12 +96,6 @@ export function createSessionManager(api: HostApiManager) {
       return next;
     });
   }
-
-  const serviceState = createMemo<"running" | "stopped" | "missing">(() => {
-    if (!service().installed) return "missing";
-    if (!service().active) return "stopped";
-    return "running";
-  });
 
   async function loadServiceStatus(): Promise<boolean> {
     const requestId = ++serviceStatusRequestId;
@@ -314,6 +306,9 @@ export function createSessionManager(api: HostApiManager) {
     ++serviceStatusRequestId; // invalidate service status fetched before upgrade
     try {
       await api.serviceAction("service_update");
+      // The new service may not answer yet; the old one's version is no longer true.
+      setDaemonVersion("");
+      lastVersionKey = "";
       await refreshSnapshot();
     } catch (err) {
       setError(actionErrorMessage(err));
@@ -410,7 +405,6 @@ export function createSessionManager(api: HostApiManager) {
     deviceActionBusy,
     hostProbe,
     refreshInFlight,
-    serviceState,
     refreshSnapshot,
     callServiceAction,
     upgradeService,
@@ -422,6 +416,5 @@ export function createSessionManager(api: HostApiManager) {
     startedSession,
     slowStarts,
     setDeviceActionError,
-    setError,
   };
 }

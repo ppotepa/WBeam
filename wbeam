@@ -184,7 +184,7 @@ host_logs() {
 }
 
 status() {
-  local health serial port answer file
+  local health serial port answer file fps
   if ! health="$(api /v1/health)"; then
     service_help
     exit 1
@@ -207,8 +207,9 @@ status() {
     [[ "$port" =~ ^[0-9]+$ ]] || continue
     answer="$(api "/v1/metrics?stream_port=$port")" || continue
     [[ "$(json_field state <<< "$answer")" != IDLE ]] || continue
+    fps="$(json_field present_fps <<< "$answer")"
     echo "  port $port: $(json_field state <<< "$answer"), $(json_field size <<< "$answer")," \
-      "$(json_field present_fps <<< "$answer") frames per second, $(json_field bitrate_kbps <<< "$answer") kbit/s"
+      "${fps%%.*} frames per second, $(json_field bitrate_kbps <<< "$answer") kbit/s"
   done
 }
 

@@ -49,13 +49,11 @@ use tauri::Manager;
 #[serde(rename_all = "camelCase")]
 struct HostProbeBrief {
     reachable: bool,
-    os: String,
     session: String,
     desktop: String,
     capture_mode: String,
     supported: bool,
     available_backends: Vec<String>,
-    evdi_available: bool,
     // Unknown for an older service or while the portal has not answered.
     portal_can_extend: Option<bool>,
     /// "ready", "setup" or "unsupported", see `touch::state`.
@@ -381,14 +379,39 @@ fn held_by_another_account(port: u16, own: &Path) -> bool {
     let Ok(user) = fs::metadata(own).map(|dir| dir.uid()) else {
         return false;
     };
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .filter_map(|table| fs::read_to_string(table).ok())
-        .any(|table| others_listen(&table, port, user))
+    listening_tables().any(|table| others_listen(&table, port, &[user], &[]))
 }
 
-/// `table` is the text of /proc/net/tcp or tcp6.
-fn others_listen(table: &str, port: u16, user: u32) -> bool {
+fn listening_tables() -> impl Iterator<Item = String> {
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|table| fs::read_to_string(table).ok())
+}
+
+/// Before a key or a pairing code goes through adb: its server, which another
+/// account can start first, gets everything that adb is given. Root's and our
+/// own are fine.
+pub(crate) fn adb_server_is_ours() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|port| port.parse().ok());
+    match fs::metadata("/proc/self") {
+        Ok(process) => adb_server_of(listening_tables(), port.unwrap_or(5037), process.uid()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn adb_server_of(
+    mut tables: impl Iterator<Item = String>, port: u16, user: u32,
+) -> Result<(), String> {
+    // adb also tries ::1 when nothing answers on 127.0.0.1.
+    const IPV6_LOOPBACK: &str = "00000000000000000000000001000000";
+    if tables.any(|table| others_listen(&table, port, &[user, 0], &[IPV6_LOOPBACK])) {
+        return Err("@adb-not-ours".to_string());
+    }
+    Ok(())
+}
+
+/// `table` is the text of /proc/net/tcp or tcp6, `also` further addresses that
+/// count besides the ones that reach 127.0.0.1.
+fn others_listen(table: &str, port: u16, trusted: &[u32], also: &[&str]) -> bool {
     // 127.0.0.1, any address, any IPv6 address and 127.0.0.1 as IPv6.
     const HERE: [&str; 4] = [
         "0100007F",
@@ -402,15 +425,15 @@ fn others_listen(table: &str, port: u16, user: u32) -> bool {
             return false;
         };
         fields.get(3) == Some(&"0A")
-            && HERE.contains(&address)
+            && (HERE.contains(&address) || also.contains(&address))
             && u16::from_str_radix(at, 16) == Ok(port)
-            && fields.get(7).and_then(|owner| owner.parse().ok()) != Some(user)
+            && !fields.get(7).and_then(|owner| owner.parse().ok()).is_some_and(|owner| trusted.contains(&owner))
     })
 }
 
 #[cfg(test)]
 mod panel_io_tests {
-    use super::{append_log_line, curl, curl_for, others_listen, prune_logs};
+    use super::{adb_server_of, append_log_line, curl, curl_for, others_listen, prune_logs};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -474,14 +497,47 @@ mod panel_io_tests {
     }
 
     #[test]
+    fn what_the_computer_can_do_is_read_from_the_service() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // As the service does: it answers under /v1 only.
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let length = client.read(&mut request).unwrap_or(0);
+            let body = r#"{"desktop":"gnome","available_backends":["gnome"]}"#;
+            let answer = if request[..length].starts_with(b"GET /v1/host-probe ") {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+            };
+            let _ = client.write_all(answer.as_bytes());
+        });
+        assert_eq!(super::host_probe_from(port).available_backends, ["gnome"]);
+    }
+
+    #[test]
     fn a_port_that_another_account_listens_on_is_recognised() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n\
                      \x20 0: 0100007F:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001\n\
                      \x20 1: 0100007F:1388 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1001\n";
-        assert!(others_listen(table, 5001, 1000));
-        assert!(!others_listen(table, 5001, 1001));
+        assert!(others_listen(table, 5001, &[1000], &[]));
+        assert!(!others_listen(table, 5001, &[1001], &[]));
         // A connection of theirs is no listener.
-        assert!(!others_listen(table, 5000, 1000));
+        assert!(!others_listen(table, 5000, &[1000], &[]));
+    }
+
+    #[test]
+    fn a_secret_never_goes_to_an_adb_server_of_another_account() {
+        let listening = |address: &str, owner: u32| {
+            let line = format!("0: {address}:13AD 00:0 0A 0:0 0:0 0 {owner} 0 1");
+            adb_server_of(std::iter::once(format!("header\n {line}\n")), 5037, 1000)
+        };
+        for address in ["0100007F", "00000000", "00000000000000000000000001000000"] {
+            assert_eq!(listening(address, 1001), Err("@adb-not-ours".to_string()), "{address}");
+            assert_eq!(listening(address, 1000), Ok(()), "our own");
+            assert_eq!(listening(address, 0), Ok(()), "root's");
+        }
     }
 
     #[test]
@@ -788,13 +844,11 @@ async fn host_probe_brief() -> HostProbeBrief {
             ui_service_log("host_probe_brief", "error", &format!("worker failed: {err}"));
             HostProbeBrief {
                 reachable: false,
-                os: "unknown".into(),
                 session: "unknown".into(),
                 desktop: "unknown".into(),
                 capture_mode: "unknown".into(),
                 supported: false,
                 available_backends: Vec::new(),
-                evdi_available: false,
                 portal_can_extend: None,
                 touch: "unsupported",
                 monitors: Vec::new(),
@@ -804,8 +858,11 @@ async fn host_probe_brief() -> HostProbeBrief {
 }
 
 fn host_probe_brief_blocking() -> HostProbeBrief {
-    let control_port = wbeam_control_port();
-    let url = format!("http://127.0.0.1:{control_port}/host-probe");
+    host_probe_from(wbeam_control_port())
+}
+
+fn host_probe_from(control_port: u16) -> HostProbeBrief {
+    let url = format!("http://127.0.0.1:{control_port}/v1/host-probe");
     let output = curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output();
@@ -814,13 +871,11 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         ui_service_log_news("host_probe_brief", "error", "curl failed");
         return HostProbeBrief {
             reachable: false,
-            os: "unknown".to_string(),
             session: "unknown".to_string(),
             desktop: "unknown".to_string(),
             capture_mode: "unknown".to_string(),
             supported: false,
             available_backends: Vec::new(),
-            evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
             monitors: Vec::new(),
@@ -831,13 +886,11 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
         ui_service_log_news("host_probe_brief", "error", "curl non-success");
         return HostProbeBrief {
             reachable: false,
-            os: "unknown".to_string(),
             session: "unknown".to_string(),
             desktop: "unknown".to_string(),
             capture_mode: "unknown".to_string(),
             supported: false,
             available_backends: Vec::new(),
-            evdi_available: false,
             portal_can_extend: None,
             touch: "unsupported",
             monitors: Vec::new(),
@@ -863,11 +916,6 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
     let probe = HostProbeBrief {
         reachable: true,
         touch: touch::state(&desktop),
-        os: json
-            .get("os")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
         session: json
             .get("session")
             .and_then(|v| v.as_str())
@@ -884,7 +932,6 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         available_backends,
-        evdi_available: json.get("evdi_available").and_then(|v| v.as_bool()).unwrap_or(false),
         portal_can_extend: json.get("portal_can_extend").and_then(|v| v.as_bool()),
         monitors: json
             .get("monitors")
@@ -960,13 +1007,11 @@ mod capture_backend_policy_tests {
         HostProbeBrief {
             monitors: Vec::new(),
             reachable: true,
-            os: "linux".into(),
             session: "wayland".into(),
             desktop: "kde".into(),
             capture_mode: default.into(),
             supported: true,
             available_backends: available.iter().map(|v| (*v).into()).collect(),
-            evdi_available: available.contains(&"evdi"),
             portal_can_extend: None,
             touch: "ready",
         }
@@ -1349,14 +1394,14 @@ fn device_disconnect_blocking(serial: String, stream_port: u16) -> Result<String
         let serial_param = encode_query_component(&serial);
         let url = format!("http://127.0.0.1:{control_port}/v1/stop?serial={serial_param}");
         let output = curl()
-            .args(["-sS", "--max-time", "3", "-X", "POST", &url])
+            .args(["-sS", "--fail", "--max-time", "3", "-X", "POST", &url])
             .output()
             .map_err(|e| format!("curl failed: {e}"))?;
         if output.status.success() {
             res = Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
     }
-    touch::forget_key(effective_stream_port);
+    touch::forget_key_after(&res, effective_stream_port);
     if res.is_ok() {
         let _ = launch_app(&serial, effective_stream_port, None, false);
     }

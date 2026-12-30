@@ -99,9 +99,10 @@ public final class FileSender {
                         sent -> listener.onProgress(index, item.name, sent, item.length)));
             } catch (IOException | JSONException | RuntimeException e) {
                 String answer = String.valueOf(e.getMessage());
-                // 409: the picture was stopped meanwhile.
+                // 401 or 409: the picture was stopped meanwhile.
                 Problem problem = answer.startsWith("HTTP 403") ? Problem.NOT_ALLOWED
-                        : answer.startsWith("HTTP 409") ? Problem.NO_PICTURE : Problem.FAILED;
+                        : answer.startsWith("HTTP 401") || answer.startsWith("HTTP 409")
+                                ? Problem.NO_PICTURE : Problem.FAILED;
                 return result.failed(problem, item.name);
             }
         }

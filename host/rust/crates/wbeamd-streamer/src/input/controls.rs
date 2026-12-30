@@ -187,6 +187,16 @@ impl<S: EventSink> Controls<S> {
         }
     }
 
+    /// The pen's own tablet, which is ready a while after the connection. What
+    /// the pen holds as the mouse until then must not stay.
+    pub(super) fn plug_in(&mut self, tablet: S) -> io::Result<()> {
+        self.tablet = Some(tablet);
+        match &mut self.mouse {
+            Some(mouse) => mouse.buttons(&mut self.pen_buttons, 0),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn pen(&mut self, view: View, state: wire::Pen) -> io::Result<()> {
         let in_range = state.flags & pen::IN_RANGE != 0;
         let eraser = state.flags & pen::ERASER != 0;
@@ -714,6 +724,15 @@ pub(super) mod tests {
         assert_eq!(of(code::BTN_TOOL_RUBBER), [1, 0]);
         assert_eq!(of(code::ABS_TILT_X), [10, 10, 10]);
         assert!(controls.taken().1.is_empty(), "the mouse is left alone");
+    }
+
+    #[test]
+    fn a_tablet_that_arrives_under_the_pen_leaves_no_button_held() {
+        let mut controls = Controls::recorded();
+        controls.pen(view(), pen_at(pen::IN_RANGE | pen::TIP, 0, 5)).unwrap();
+        controls.taken();
+        controls.plug_in(Recorder::default()).unwrap();
+        assert_eq!(mouse_events(&controls.taken().1), [(code::BTN_LEFT, 0)]);
     }
 
     #[test]

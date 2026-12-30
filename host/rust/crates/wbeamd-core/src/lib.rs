@@ -18,11 +18,10 @@ use tokio::time::sleep;
 use tracing::{debug, info, warn};
 use wbeamd_api::{
     ADAPTIVE_PROFILE, DEFAULT_PROFILE,
-    valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
+    validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
-    HostProbeResponse, KpiSnapshot, MetricsResponse, MetricsSnapshot, PresetsResponse,
-    StatusResponse, ValidationError, VirtualDisplayDoctorResponse,
-    VirtualDisplayProbeResponse,
+    HostProbeResponse, KpiSnapshot, MetricsResponse, MetricsSnapshot,
+    StatusResponse, ValidationError,
 };
 
 pub mod domain;

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -47,32 +46,4 @@ pub(crate) fn workspace_root_from_manifest(manifest_dir: &str) -> PathBuf {
     path.join("../../../../")
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from("."))
-}
-
-pub(crate) fn fill_pseudorandom(buf: &mut [u8]) {
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E37_79B9_7F4A_7C15);
-    if seed == 0 {
-        seed = 0xA5A5_A5A5_A5A5_A5A5;
-    }
-    let mut i = 0usize;
-    while i + 8 <= buf.len() {
-        // xorshift64*
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        let v = seed.wrapping_mul(0x2545F4914F6CDD1D);
-        buf[i..i + 8].copy_from_slice(&v.to_le_bytes());
-        i += 8;
-    }
-    if i < buf.len() {
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        let v = seed.wrapping_mul(0x2545F4914F6CDD1D).to_le_bytes();
-        let rem = buf.len() - i;
-        buf[i..].copy_from_slice(&v[..rem]);
-    }
 }

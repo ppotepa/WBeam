@@ -117,11 +117,11 @@ h3 { font-size: 15px; font-weight: 650; }
 .setup .btn { margin-top: 4px; }
 .guide { display: grid; gap: 10px; padding-top: 6px; }
 .guide-method { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 16px; }
-.guide-method[open] { padding-bottom: 16px; }
-.guide-method summary { display: flex; align-items: center; gap: 10px; min-height: 48px; font-weight: 650; cursor: pointer; list-style: none; }
-.guide-method summary::-webkit-details-marker { display: none; }
-.guide-method summary::after { content: attr(data-show); margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
-.guide-method[open] summary::after { content: attr(data-hide); }
+.guide-method.open { padding-bottom: 16px; }
+.disclosure-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0; border: 0; background: none; font-weight: 650; text-align: left; cursor: pointer; }
+.disclosure-head[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.disclosure-word { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
+.guide-method .disclosure-head { min-height: 48px; }
 .guide-method ol { padding-left: 22px; display: grid; gap: 8px; }
 .guide-method .btn { margin-top: 14px; }
 
@@ -132,18 +132,18 @@ h3 { font-size: 15px; font-weight: 650; }
 .found li > span { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
 .qr { width: 220px; max-width: 100%; justify-self: center; shape-rendering: crispEdges; }
 .by-hand { padding-top: 10px; border-top: 1px solid var(--line); }
-.by-hand > summary { min-height: 38px; align-content: center; font-weight: 650; cursor: pointer; }
-.by-hand > form { margin-top: 8px; }
+.by-hand form { margin-top: 8px; }
 .device { display: grid; gap: 14px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
 .device.dropping { border-color: var(--accent); outline: 2px dashed var(--accent); outline-offset: 2px; }
 .drop-here { text-align: center; font-weight: 650; color: var(--accent); }
 .transfer { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 12px; }
 .transfer p { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .transfer progress { width: 100%; accent-color: var(--accent); }
-.device-head { display: flex; align-items: center; gap: 12px; }
+/* With large text the Options button goes under the name, which stays readable. */
+.device-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .device-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--sunken); }
 .device-icon svg { width: 22px; height: 22px; }
-.device-name { flex: 1; }
+.device-name { flex: 1 1 7em; }
 .device-name h2 { overflow-wrap: anywhere; }
 .device-name p { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--muted); font-size: 13px; }
 .battery { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -159,7 +159,7 @@ h3 { font-size: 15px; font-weight: 650; }
 .tone-busy svg { color: var(--muted); }
 
 /* What to use the device for */
-.uses { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.uses { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
 .use {
   display: grid; justify-items: center; gap: 1px; padding: 16px 8px 13px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--sunken);
@@ -186,36 +186,37 @@ h3 { font-size: 15px; font-weight: 650; }
 /* Only the middle scrolls: the title and the buttons are always in view. */
 .dialog { display: flex; flex-direction: column; min-height: 0; }
 .dialog > h2 { padding: 18px 20px 12px; }
-.dialog-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 2px 20px 20px; }
+/* WebKit lets a list's long entry stick out of it, which must not add a sideways scrollbar. */
+.dialog-body { flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 2px 20px 20px; }
 .dialog > .dialog-actions { padding: 12px 20px; border-top: 1px solid var(--line); }
-.dialog > .dialog-notice { margin: 0 20px 12px; }
-.dialog-body, .dialog form { display: grid; gap: 14px; }
+/* A long choice in a list must not make the dialog scroll sideways. */
+.dialog-body, .dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .dialog form + form, .dialog .setting + form { padding-top: 18px; border-top: 1px solid var(--line); }
 .dialog form .hint { margin-top: -8px; }
 .dialog form > .btn { justify-self: start; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .dialog-actions > .quiet, .row > .quiet:first-child { margin-left: -15px; } /* Its text lines up. */
-fieldset { border: 0; padding: 0; display: grid; gap: 10px; }
+fieldset { border: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 legend { padding: 0 0 8px; font-weight: 650; }
 .choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .choice input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
 .choice strong, .choice small { display: block; }
 .choice strong { font-weight: 600; }
-.fields { display: grid; gap: 14px; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .fields.two { grid-template-columns: 1fr 1fr; }
-.fields label { display: grid; gap: 5px; align-content: start; }
+.fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; align-content: start; }
 .fields label > span { font-weight: 600; font-size: 14px; }
 .fields select, .fields input:not([type="range"]) {
   width: 100%; min-height: 40px; padding: 7px 10px;
   border: 1px solid var(--control); border-radius: 8px; background: var(--surface);
 }
 .fields input[type="range"] { width: 100%; accent-color: var(--accent); }
-.setting { display: grid; gap: 8px; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .setting + .setting { padding-top: 18px; border-top: 1px solid var(--line); }
-.setting dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 14px; }
+/* A long name must not leave its value a column one letter wide. */
+.setting dl { display: grid; grid-template-columns: fit-content(50%) 1fr; gap: 6px 16px; font-size: 14px; }
 .setting dt { color: var(--muted); }
 .setting dd { overflow-wrap: anywhere; }
-.setting details { margin-top: 8px; }
 .path { overflow-wrap: anywhere; user-select: text; }
 .log {
   max-height: 180px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px;

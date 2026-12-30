@@ -78,6 +78,11 @@ public class FileSenderTest {
         assertEquals(1, daemon.requests.size());
     }
 
+    @Test(timeout = 10_000) public void aPictureStoppedMeanwhileIsSaidSo() {
+        daemon.fileAnswer = "401 Unauthorized";
+        assertEquals(FileSender.Problem.NO_PICTURE, send(content.length).problem);
+    }
+
     @Test(timeout = 10_000) public void aComputerThatDoesNotWantFilesIsSaidSo() {
         daemon.fileAnswer = "403 Forbidden";
         assertEquals(FileSender.Problem.NOT_ALLOWED, send(content.length).problem);

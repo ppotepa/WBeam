@@ -3,7 +3,25 @@
 use super::*;
 use infra::sockets::waiting_bytes;
 
+/// The rates that connections carried, by device and whether it is Wi-Fi. The
+/// next run of a device starts there while the service lives, so that a slow
+/// connection does not get the full rate again.
+static CARRIED: std::sync::Mutex<BTreeMap<(Option<String>, bool), u32>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
 impl DaemonCore {
+    fn remember_rate(&self, rate: &RateControl) {
+        if let Some(kbps) = rate.worked() {
+            let mut carried = CARRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            carried.insert((self.target_serial.clone(), rate.wifi), kbps);
+        }
+    }
+
+    pub(crate) fn carried_rate(&self, wifi: bool) -> Option<u32> {
+        let carried = CARRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        carried.get(&(self.target_serial.clone(), wifi)).copied()
+    }
+
     pub async fn metrics(&self) -> MetricsResponse {
         let inner = self.inner.lock().await;
         let mut metrics = inner.metrics.clone();
@@ -207,10 +225,12 @@ impl DaemonCore {
         let late = previous.map_or(0, |previous| {
             client.too_late_frames.saturating_sub(previous.too_late_frames)
         });
-        // The streamer measures every few seconds while frames are shown.
+        // The streamer measures every second while frames are shown; each
+        // measurement counts once.
         let latency = inner
             .latency_at
-            .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(6))
+            .take()
+            .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(2))
             .map(|_| inner.metrics.kpi.e2e_latency_ms_p95);
         let drops = inner.metrics.transport_runtime.queue_drops;
         let Some(rate) = inner.rate.as_mut() else {
@@ -218,8 +238,9 @@ impl DaemonCore {
             return;
         };
         let before = rate.rate();
-        let (problem, reason) = congestion(client, late, drops, latency, waiting, before).unzip();
-        let changed = rate.report(problem, now);
+        let queued = rate.queued(now);
+        let (problem, reason) = congestion(client, late, drops, latency, waiting, before, queued).unzip();
+        let changed = rate.report(problem, client, now);
         inner.metrics.adaptive_level = rate.level();
         let metrics = &mut inner.metrics;
         let events = match problem {
@@ -236,12 +257,11 @@ impl DaemonCore {
         metrics.adaptive_reason = match reason {
             Some(reason) if kbps < before => reason,
             Some(reason) => format!("a lower rate did not help: {reason}"),
+            None if kbps < before => "the delay rose after a step up".to_string(),
             None => "no problem for a while".to_string(),
         };
         metrics.adaptive_events = metrics.adaptive_events.saturating_add(1);
         info!(run_id = inner.run_id, kbps, action, reason = %metrics.adaptive_reason, "data rate changed");
-        // What was measured led to this; only newer values count.
-        inner.latency_at = None;
         inner.send_rate(kbps);
     }
 
@@ -290,6 +310,9 @@ impl DaemonCore {
             if !restart {
                 if can_adapt {
                     Self::adapt(&mut inner, &client, previous_client.as_ref(), now, waiting);
+                    if let Some(rate) = &inner.rate {
+                        self.remember_rate(rate);
+                    }
                 } else {
                     inner.metrics.adaptive_action = "hold-warmup".to_string();
                 }

@@ -32,7 +32,7 @@ export function createEvdiSetup(api: Api, hooks: { onInstalled: () => void }) {
       if (id !== checkId) return;
       setDoctor({
         ok: false, message: t("driver.checkFailed", { detail: message(err) }), actionable: false,
-        hostBackend: "evdi", resolver: "evdi_kernel", missingDeps: [],
+        missingDeps: [],
         installHint: t("driver.checkFailedHint"),
       });
     } finally {

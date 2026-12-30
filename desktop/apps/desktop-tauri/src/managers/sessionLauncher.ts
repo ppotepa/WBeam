@@ -11,7 +11,7 @@ import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./se
 type Session = ReturnType<typeof createSessionManager>;
 type Api = Pick<HostApiManager, "getEvdiDepsDoctor">;
 
-export type StartAllResult = { started: number; skipped: number; failed: number; reason: string };
+export type StartAllResult = { started: string[]; skipped: number; failed: number; reason: string };
 
 // A start by itself never puts the app on a device that lacks it.
 export type StartHow = { automatic?: boolean; replace?: boolean };
@@ -114,7 +114,7 @@ export function createSessionLauncher(api: Api, session: Session) {
 
   // Each device starts with the size, format and quality chosen for it, as Start does.
   async function startAll(optionsOf: (serial: string) => SessionOptions): Promise<StartAllResult> {
-    const result: StartAllResult = { started: 0, skipped: 0, failed: 0, reason: "" };
+    const result: StartAllResult = { started: [], skipped: 0, failed: 0, reason: "" };
     if (session.deviceSnapshotStale()) return { ...result, reason: t("block.listStale") };
     const targets = eligible().map((device) => device.serial);
     const decision = decideAutoConnectBackend(session.hostProbe(), targets.length);
@@ -142,7 +142,7 @@ export function createSessionLauncher(api: Api, session: Session) {
       const outcome = await session.connectDevice(
         device, "virtual_monitor", config, undefined, outdated(device) ? "install" : undefined,
       );
-      if (outcome.ok) result.started += 1;
+      if (outcome.ok) result.started.push(serial);
       else {
         result.failed += 1;
         if (outcome.foreignApp) offer(serial, "extend");

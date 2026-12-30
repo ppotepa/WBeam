@@ -46,6 +46,19 @@ start_desktop() {
       gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig \
         --method org.gnome.Mutter.DisplayConfig.GetCurrentState | grep -o "'is-current'" | wc -l
     }
+  elif [[ "$desktop" == sway ]]; then
+    export XDG_CURRENT_DESKTOP=sway
+    echo 'output HEADLESS-1 mode 1280x720' > $log/sway.conf
+    # A copy loses the capability that a container may not grant.
+    cp "$(command -v sway)" $log/sway
+    env -u WAYLAND_DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+      $log/sway -c $log/sway.conf > $log/shell.log 2>&1 &
+    until_true eval 'compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" > /dev/null'
+    until_true eval 'compgen -G "$XDG_RUNTIME_DIR/wayland-?" > /dev/null'
+    SWAYSOCK="$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock")"
+    WAYLAND_DISPLAY="$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-?")")"
+    export SWAYSOCK WAYLAND_DISPLAY
+    displays() { swaymsg -t get_outputs -r | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
   else
     export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
     LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual --width 1280 --height 720 --no-lockscreen > $log/shell.log 2>&1 &
@@ -64,7 +77,7 @@ ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-
 key=00112233445566778899aabbccddeeff
 # What the panel writes before a start: write_session PORT DISPLAY_ID
 write_session() {
-  (umask 077; printf '%s\n' "display_id=$2" key=$key touch=1 main_screen=0 clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-$1")
+  (umask 077; printf '%s\n' "display_id=$2" key=$key touch=1 "main_screen=${main_screen:-0}" clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-$1")
 }
 
 # The configured default sink, and a pair of speakers that the user listens to.

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The normal USB workflow uses cleartext HTTP through ADB reverse (port 5001).
-  Configurable host addresses also permit deliberate LAN operation.
-  This base-config allows cleartext globally; it does not restrict hosts to
-  private IP ranges. Access restrictions belong to the transport deployment.
+  The computer is reached at 127.0.0.1, through adb or the cable, in plain HTTP. Nothing else
+  needs to be. Android 6 does not read this file and goes by the manifest.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
 </network-security-config>

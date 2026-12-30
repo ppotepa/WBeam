@@ -67,58 +67,6 @@ impl DaemonCore {
         }
     }
 
-    pub async fn virtual_probe(&self) -> VirtualDisplayProbeResponse {
-        let host_probe = self.host.get();
-        let backend = host_probe.capture_mode_name().to_string();
-        let probe = display_backends::virtual_monitor_probe(&host_probe);
-
-        VirtualDisplayProbeResponse {
-            base: self.base_response().await,
-            ok: true,
-            host_backend: backend,
-            virtual_supported: probe.supported,
-            resolver: probe.resolver,
-            missing_deps: probe.missing_deps,
-            install_hint: probe.hint,
-        }
-    }
-
-    pub async fn virtual_doctor(&self) -> VirtualDisplayDoctorResponse {
-        let probe = self.virtual_probe().await;
-        let (ok, message, actionable) = if probe.virtual_supported {
-            (true, "Virtual desktop backend is ready.".to_string(), false)
-        } else if !probe.missing_deps.is_empty() {
-            (
-                false,
-                format!("Missing dependency: {}", probe.missing_deps.join(", ")),
-                true,
-            )
-        } else {
-            (false, probe.install_hint.clone(), false)
-        };
-
-        VirtualDisplayDoctorResponse {
-            base: probe.base,
-            ok,
-            message,
-            actionable,
-            host_backend: probe.host_backend,
-            resolver: probe.resolver,
-            missing_deps: probe.missing_deps,
-            install_hint: probe.install_hint,
-        }
-    }
-
-    pub async fn presets(&self) -> PresetsResponse {
-        let inner = self.inner.lock().await;
-        PresetsResponse {
-            base: self.base_from_inner(&inner),
-            ok: true,
-            presets: inner.presets.clone(),
-            valid: valid_values(),
-        }
-    }
-
     pub async fn error_response(&self, error: impl Into<String>) -> ErrorResponse {
         let inner = self.inner.lock().await;
         ErrorResponse {
@@ -141,10 +89,5 @@ impl DaemonCore {
             stream_port: self.stream_port,
             control_port: self.control_port,
         }
-    }
-
-    async fn base_response(&self) -> BaseResponse {
-        let inner = self.inner.lock().await;
-        self.base_from_inner(&inner)
     }
 }

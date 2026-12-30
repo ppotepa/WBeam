@@ -6,7 +6,7 @@ const { createSessionManager } = await loadModule("../src/managers/sessionManage
 
 const device = { serial: "usb-1", deviceClass: "Phone", streamState: "IDLE" };
 const service = { available: true, installed: true, active: true, enabled: true, summary: "running" };
-const probe = { reachable: true, supported: true, os: "linux", session: "wayland", desktop: "gnome", captureMode: "wayland_portal", availableBackends: ["wayland_portal"], evdiAvailable: false };
+const probe = { reachable: true, supported: true, session: "wayland", desktop: "gnome", captureMode: "wayland_portal", availableBackends: ["wayland_portal"] };
 function api(overrides = {}) {
   return {
     getServiceStatus: async () => service,
@@ -170,7 +170,7 @@ test("stale probe rejection must not reset a newer supported backend", async () 
   let notifyFirst;
   const firstStarted = new Promise((resolve) => { notifyFirst = resolve; });
   const stale = new Promise((_resolve, reject) => { rejectOld = reject; });
-  const latest = { ...probe, captureMode: "evdi", availableBackends: ["evdi"], evdiAvailable: true };
+  const latest = { ...probe, captureMode: "evdi", availableBackends: ["evdi"] };
   let reads = 0;
   const session = createSessionManager(api({
     getHostProbe: async () => {
@@ -216,6 +216,20 @@ test("an update of the service is one action, so that nothing can stop between t
   await session.refreshSnapshot();
   await session.upgradeService();
   assert.deepEqual(actions, ["service_update"]);
+});
+
+test("no second update is asked for while the new service does not answer yet", async () => {
+  let restarting = false;
+  const session = createSessionManager(api({
+    serviceAction: async () => { restarting = true; return service; },
+    getDevices: async () => {
+      if (restarting) throw new Error("connection refused");
+      return { hostApkVersion: "2", daemonApkVersion: "1", devices: [device], error: null };
+    },
+  }));
+  await session.refreshSnapshot({ forceDevices: true });
+  await session.upgradeService();
+  assert.equal(session.daemonVersion(), "");
 });
 
 test("service action cannot be overwritten by an older pending poll", async () => {

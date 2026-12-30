@@ -80,10 +80,10 @@ test("a failed or incomplete step of the Wi-Fi window is read with its fields", 
 
 test("the Wi-Fi window shows what it found first and keeps typing an address behind one closed step", () => {
   const wireless = read("../src/components/WirelessDialog.tsx");
-  const order = ['t("wifi.found")', 't("wifi.qrButton")', 't("wifi.remembered")', '<details class="by-hand"', "<form onSubmit={pair}>", '<form id="wireless-connect"', "</details>"]
+  const order = ['t("wifi.found")', 't("wifi.qrButton")', 't("wifi.remembered")', '<Disclosure class="by-hand"', "<form onSubmit={pair}>", '<form id="wireless-connect"', "</Disclosure>"]
     .map((part) => wireless.indexOf(part));
   assert.ok(order.every((at, i) => at > (order[i - 1] ?? -1)), order.join(" "));
-  assert.match(wireless, /<details class="by-hand" open=\{byHand\(\)\}/);
+  assert.match(wireless, /<Disclosure class="by-hand" open=\{byHand\(\)\}/);
   // "Enter code" on a found device opens that step with its address.
   assert.match(wireless, /setByHand\(true\);\s*setPairAddress\(target\);\s*codeInput\.focus\(\);/);
 });

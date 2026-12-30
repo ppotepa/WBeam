@@ -19,7 +19,7 @@ test("the driver check of the panel is the EVDI one", () => {
   assert.match(main, /evdi_deps_check,/);
   assert.match(native, /async fn evdi_deps_check\(/);
   assert.match(native, /virtual-deps-check\.sh/);
-  assert.match(native, /"evdi_kernel"/);
+  assert.match(native, /"--backend", "evdi"/);
   assert.match(client, /invoke<VirtualDoctor>\("evdi_deps_check"\)/);
 });
 

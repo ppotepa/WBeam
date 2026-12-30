@@ -185,6 +185,10 @@ fn work(adb: &Path, serial: &str) {
         let next = with_job(serial, |job| {
             let next = job.queue.pop_front();
             job.transfer.running = next.is_some();
+            // What comes after a cancel was added after it, so it is wanted.
+            if std::mem::take(&mut job.cancelled) && next.is_some() {
+                job.transfer.total = job.transfer.done + job.queue.len() + 1;
+            }
             next
         });
         let Some(source) = next else {
@@ -196,7 +200,8 @@ fn work(adb: &Path, serial: &str) {
                 job.transfer.done += 1;
                 job.transfer.arrived.push(name);
             }
-            Ok(None) => job.queue.clear(),
+            // The cancel has emptied the queue already.
+            Ok(None) => {}
             Err(error) => {
                 crate::ui_service_log("send_files", "error", error.split('|').next().unwrap_or_default());
                 job.transfer.error = error;
@@ -368,6 +373,35 @@ mod tests {
 
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(!half.exists() && transfer.arrived.is_empty() && transfer.error.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_added_while_a_cancel_is_under_way_still_arrives() {
+        let dir = scratch("cancel-then-send");
+        let device = dir.join("device").display().to_string();
+        let adb = fake_adb(&dir, &format!(
+            "case \"$2\" in *big.bin) echo half > \"{device}$3\"; sleep 30;; *) cp \"$2\" \"{device}$3\";; esac"
+        ));
+        let (big, small) = (dir.join("big.bin"), dir.join("small.txt"));
+        fs::write(&big, "0123456789").unwrap();
+        fs::write(&small, "new").unwrap();
+        let half = dir.join("device/sdcard/Download/big.bin");
+
+        enqueue(&adb, "TESTPAD1-again", vec![big]);
+        for _ in 0..300 {
+            if half.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        cancel_files("TESTPAD1-again".to_string());
+        // At once, before the copy has noticed the cancel.
+        enqueue(&adb, "TESTPAD1-again", vec![small]);
+        let transfer = finished("TESTPAD1-again");
+
+        assert_eq!(transfer.arrived, ["small.txt"]);
+        assert_eq!((transfer.done, transfer.total), (1, 1));
         fs::remove_dir_all(&dir).unwrap();
     }
 

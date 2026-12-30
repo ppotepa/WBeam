@@ -44,6 +44,15 @@ test("beside the cards a drop goes to the only device, never to one of several",
   assert.deepEqual(two.calls, []);
 });
 
+test("a drop on a card that takes no files goes nowhere", async () => {
+  const { calls, files } = fake();
+  // The cable without USB debugging has a card, but no way for files.
+  await files.drag({ type: "over", position: at }, () => "usb:TESTPAD2", ["TESTPAD1"]);
+  assert.equal(files.dropOn(), "");
+  await files.drag(drop, () => "usb:TESTPAD2", ["TESTPAD1"]);
+  assert.deepEqual(calls, []);
+});
+
 test("a chosen file can be cancelled, and a failure stays on the card until cleared", async () => {
   const { calls, files } = fake([state({ error: "The device is full." })]);
   await files.pick("TESTPAD1");

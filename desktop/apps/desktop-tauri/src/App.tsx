@@ -14,6 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { WirelessDialog } from "./components/WirelessDialog";
 import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
+import { lookForRelease } from "./managers/releaseNotice";
 import {
   driverWanted, mirrorBackend, mirrorsSilently, resolveExtendBackend,
 } from "./managers/backendPolicy";
@@ -166,7 +167,7 @@ export default function App() {
     await session.refreshSnapshot({ silent: true, forceDevices: true });
     // The pressed button is gone with the set-up; go on with what came instead.
     if (document.activeElement === document.body) {
-      document.querySelector<HTMLElement>(".devices li, .guide summary")?.focus();
+      document.querySelector<HTMLElement>(".devices li, .guide button")?.focus();
     }
   }
 
@@ -178,10 +179,11 @@ export default function App() {
     for (const device of targets) watch.started(device.deviceId);
     try {
       const result = await launcher.startAll(optionsOf);
-      if (result.started > 0) for (const device of targets) rememberUse(device.serial, "extend");
+      for (const serial of result.started) rememberUse(serial, "extend");
       if (result.reason) setStartAllNote(result.reason);
       else if (result.failed + result.skipped > 0) {
-        setStartAllNote(t("app.startAllResult", { started: result.started, failed: result.failed, skipped: result.skipped }));
+        const { failed, skipped } = result;
+        setStartAllNote(t("app.startAllResult", { started: result.started.length, failed, skipped }));
       }
     } finally {
       setStartingAll(false);
@@ -235,8 +237,7 @@ export default function App() {
   // native side asks GitHub only once a day.
   createEffect(() => {
     settingsOpen();
-    if (!releaseCheck()) setNewRelease(null);
-    else void api.newerRelease().then(setNewRelease);
+    void lookForRelease(releaseCheck, () => api.newerRelease(), setNewRelease);
   });
 
   // What only the panel knows. The file is in English, for whoever reads it.

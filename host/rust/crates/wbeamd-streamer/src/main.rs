@@ -275,7 +275,7 @@ async fn run() -> Result<Option<String>> {
     );
     // Before capture, which may ask the user to pick a screen.
     let encoder = pick_encoder(&cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps, &cfg.nv_preset)?;
-    let mut capture = prepare_capture(&cfg, args.monitor.as_deref()).await?;
+    let mut capture = prepare_capture(&cfg, args.monitor.as_deref(), args.device_name.as_deref()).await?;
     capture.announce_startup();
     let mut cast = follow_cast(listen_address.port(), &cfg, &mut capture);
     let flows = Arc::new(AtomicBool::new(false));
@@ -411,6 +411,10 @@ async fn run() -> Result<Option<String>> {
         timer.remove();
     }
 
+    // Sway keeps a display until told, and the daemon kills us after a moment.
+    if matches!(capture, PreparedCapture::Wlroots(_)) {
+        drop(capture);
+    }
     drop(sound);
     stop_flag.store(true, Ordering::Release);
     let _ = sender_handle.join();

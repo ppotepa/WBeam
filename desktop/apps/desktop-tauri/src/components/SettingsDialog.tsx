@@ -5,6 +5,7 @@ import { ownBackend } from "../managers/backendPolicy";
 import type { createEvdiSetup } from "../managers/evdiSetup";
 import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
+import { Disclosure } from "./Disclosure";
 import { languageChoice, setLanguage, t, type LanguageChoice } from "../i18n";
 
 type EvdiSetup = ReturnType<typeof createEvdiSetup>;
@@ -12,6 +13,8 @@ type EvdiSetup = ReturnType<typeof createEvdiSetup>;
 function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive: boolean }) {
   const doctor = () => props.setup.doctor();
   const install = () => props.setup.install();
+  // Unset until the user chooses: the output of a failed installation is shown.
+  const [outputOpen, setOutputOpen] = createSignal<boolean>();
   onMount(() => { if (!props.setup.installing()) void props.setup.check(); });
   return (
     <section class="setting">
@@ -40,10 +43,12 @@ function EvdiSection(props: { readonly setup: EvdiSetup; readonly streamsActive:
             </p>
             <Show when={status().running}><p class="hint">{t("driver.password")}</p></Show>
             <Show when={status().logs.length > 0}>
-              <details open={status().done && !status().success}>
-                <summary>{t("driver.output")}</summary>
+              <Disclosure
+                class="driver-output" label={t("driver.output")}
+                open={outputOpen() ?? (status().done && !status().success)} onToggle={setOutputOpen}
+              >
                 <pre class="log">{status().logs.join("\n")}</pre>
-              </details>
+              </Disclosure>
             </Show>
           </div>
         )}
