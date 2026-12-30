@@ -4,12 +4,14 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import panel_ui as ui
+import picture_client as app
 
 here = Path(__file__).resolve().parent
 runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -99,7 +101,8 @@ def layout():
     if not gnome:
         out = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True).stdout
         outputs = [output for output in json.loads(out)["outputs"] if output["enabled"]]
-        return [output["name"] for output in outputs], min(outputs, key=lambda output: output["priority"])["name"]
+        main = next((output for output in outputs if output["priority"] == 1), outputs[0])
+        return [output["name"] for output in outputs], main["name"]
     state = ui.call("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
                     "org.gnome.Mutter.DisplayConfig.GetCurrentState")
     main = next(logical[5][0][0] for logical in state[2] if logical[4])
@@ -130,6 +133,27 @@ def extend():
     ui.press(EXTEND)
     ui.until(lambda: len(starts()) > seen, what="the app to be opened on the device")
     return starts()[-1]
+
+
+def turn(launch):
+    """The device is turned, as the app says it, and the app connects until the picture has that shape."""
+    port, key = re.search(r"--ei wbeam_stream_port (\d+) --es wbeam_key ([0-9a-f]{32})", launch).groups()
+    deadline, turned = time.monotonic() + 40, None
+    while time.monotonic() < deadline:
+        try:
+            link = app.Connection(int(port), key, min(deadline, time.monotonic() + 5))
+            turned = turned or (link.height, link.width)
+            link.send(app.AUTH, b"\x03")
+            link.send(app.VIEW, struct.pack(">HH", *turned))
+            while True:
+                _, _, _, number, _, size = app.FRAME.unpack(link.read(app.FRAME.size))
+                link.read(size)
+                link.send(app.SHOWN, struct.pack(">I", number))
+                if (link.width, link.height) == turned:
+                    return turned
+        except (OSError, TimeoutError):
+            time.sleep(0.5)
+    raise AssertionError("the picture never took the turned shape")
 
 
 def usage():
@@ -195,6 +219,9 @@ start_panel()
 ui.until(lambda: ui.find("Install and turn on"), 30, "the set-up button")
 step(f"speed, start: the window can be used after {time.monotonic() - began:.1f} s")
 ui.wait_text(f"Android devices as displays for {computer}")
+if not gnome:
+    # KWin's test screen has no place in the order; a real main screen is its first.
+    subprocess.run(["kscreen-doctor", f"output.{layout()[1]}.priority.1"], check=True, capture_output=True)
 own_screen = layout()[1]
 shot("01-first-start")
 ui.press("Install and turn on")
@@ -249,10 +276,15 @@ step(f"ok: Mirror gives a {picture['size'][0]}x{picture['size'][1]} picture of t
 ui.press("Options for Test Slate")
 ui.press("Make it the main screen")
 ui.press("Save")
-client, seen, _ = picture_from(extend(), 15)
+launch = extend()
+client, seen, _ = picture_from(launch, 15)
 ui.until(lambda: displays() == 2 and layout()[1] != own_screen, 30, "the new display to become the main screen")
 ui.until(lambda: ui.find(STOP), 30, "Stop")
 client.wait(timeout=40)
+width, height = turn(launch)
+time.sleep(5)
+assert displays() == 2 and layout()[1] != own_screen, f"turned, the main screen is {layout()[1]}"
+step(f"ok: turned to {width}x{height}, the added display is still the main screen")
 ui.press(STOP)
 ui.until(lambda: layout() == ([own_screen], own_screen), 30, "the old main screen")
 step("ok: the added display becomes the main screen, and the old one is back after Stop")
