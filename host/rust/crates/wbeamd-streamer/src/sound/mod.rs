@@ -179,6 +179,7 @@ fn pulseaudio_plays(proc: &Path) -> bool {
 }
 
 /// The sink in the desktop's sound settings, there while its program runs.
+/// `wait_for` tells when it is there.
 fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
     // The name goes inside quotes.
     let name: String = device_name
@@ -200,7 +201,11 @@ fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
             description.trim()
         )?;
     }
-    // Recording before it is there would record something else.
+    Ok(holder)
+}
+
+/// Recording before the sink is there would record something else.
+fn wait_for(node: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let listed = format!("node.name = \"{node}\"");
     while !answer("pw-cli", &["ls", "Node"])?.contains(&listed) {
@@ -209,7 +214,7 @@ fn offer(node: &str, device_name: Option<&str>) -> Result<Program> {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    Ok(holder)
+    Ok(())
 }
 
 /// What is played into the sink, as raw samples on the program's output.
@@ -292,21 +297,6 @@ impl Drop for Keeper {
     }
 }
 
-/// The sink, for as long as this is kept. Dropping it puts the default back.
-pub(crate) struct Sound {
-    default: Option<Keeper>,
-    _recording: Recording,
-    _sink: Program,
-    _lock: Option<File>,
-}
-
-impl Drop for Sound {
-    fn drop(&mut self) {
-        // Given back while the sink is still there.
-        self.default = None;
-    }
-}
-
 struct Recording {
     recorder: Program,
     reader: Option<JoinHandle<()>>,
@@ -355,6 +345,48 @@ pub(crate) fn repair() {
     }
 }
 
+/// What a thread of its own makes and keeps: the picture does not wait for it.
+/// Dropping this ends the thread after what it made is dropped.
+struct Background {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Background {
+    fn start<T: 'static>(make: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            // Programs started here end when this thread does, so it stays.
+            let made = make();
+            let _ = stopped.recv();
+            drop(made);
+        });
+        Self { stop: Some(stop), thread: Some(thread) }
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The sink, for as long as this is kept. Dropping it puts the default back.
+pub(crate) struct Sound {
+    _sink: Background,
+}
+
+/// Fields drop in this order: the default is given back while the sink is there.
+struct Offered {
+    _default: Option<Keeper>,
+    _recording: Recording,
+    _sink: Program,
+    _lock: Option<File>,
+}
+
 /// Offer the sink of the device that the desktop knows as `id`. None, after one
 /// line in the log, without a sound system; the picture does not depend on it.
 pub(crate) fn start(
@@ -372,24 +404,23 @@ pub(crate) fn start(
         );
         return None;
     }
-    let started = offer(&node, device_name)
-        .and_then(|sink| Ok((sink, Recording::start(&node, Arc::clone(&link))?)));
-    match started {
-        Ok((sink, recording)) => {
-            println!("[wbeam] the desktop's sound settings now offer the device");
-            let memory = default::memory().filter(|_| make_default);
-            Some(Sound {
-                default: memory.map(|memory| Keeper::start(node, memory, link)),
-                _recording: recording,
-                _sink: sink,
-                _lock: lock,
-            })
-        }
-        Err(err) => {
-            eprintln!("[wbeam] no sound for the device: {err:#}");
-            None
-        }
-    }
+    let report = |err: anyhow::Error| eprintln!("[wbeam] no sound for the device: {err:#}");
+    let sink = offer(&node, device_name).map_err(report).ok()?;
+    let set_up = move || {
+        let recording = wait_for(&node)
+            .and_then(|()| Recording::start(&node, Arc::clone(&link)))
+            .map_err(report)
+            .ok()?;
+        println!("[wbeam] the desktop's sound settings now offer the device");
+        let memory = default::memory().filter(|_| make_default);
+        Some(Offered {
+            _default: memory.map(|memory| Keeper::start(node, memory, link)),
+            _recording: recording,
+            _sink: sink,
+            _lock: lock,
+        })
+    };
+    Some(Sound { _sink: Background::start(set_up) })
 }
 
 #[cfg(test)]
@@ -496,5 +527,28 @@ mod tests {
                 Some("{ \"name\": \"speakers\" }".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn the_picture_does_not_wait_for_the_sound_system() {
+        struct Made(mpsc::Sender<&'static str>);
+        impl Drop for Made {
+            fn drop(&mut self) {
+                let _ = self.0.send("put away");
+            }
+        }
+        let (tell, told) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        // A sound system that answers only once the picture is under way.
+        let sound = Background::start(move || {
+            gate.recv_timeout(Duration::from_secs(5)).ok()?;
+            tell.send("made").unwrap();
+            Some(Made(tell))
+        });
+        go.send(()).unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok("made"));
+        assert!(told.recv_timeout(Duration::from_millis(100)).is_err(), "kept while wanted");
+        drop(sound);
+        assert_eq!(told.try_recv(), Ok("put away"));
     }
 }
