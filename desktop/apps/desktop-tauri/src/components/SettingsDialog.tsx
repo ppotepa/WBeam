@@ -1,6 +1,7 @@
 import { Show, createSignal, onMount, type JSX } from "solid-js";
 import Loader2 from "lucide-solid/icons/loader-2";
 import type { HostProbeBrief } from "../types";
+import { ownBackend } from "../managers/backendPolicy";
 import type { createEvdiSetup } from "../managers/evdiSetup";
 import { captureLabel, isSupportedCaptureMode } from "../managers/uiText";
 import { AccessibleDialog } from "./AccessibleDialog";
@@ -205,8 +206,8 @@ function ReportSection(props: { readonly onReport: () => Promise<string> }) {
 
 function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
-  // GNOME's own display takes touches without any permission.
-  readonly gnome: boolean;
+  // The desktop has its own display, which takes touches without any permission.
+  readonly own: boolean;
   readonly keyboard: ScreenKeyboard;
   readonly onAllow: () => Promise<void>;
 }) {
@@ -227,15 +228,16 @@ function TouchSection(props: {
     <section class="setting">
       <h3>{t("touch.title")}</h3>
       <p class="hint">{t("touch.what")}</p>
-      <Show when={props.state === "ready" || props.gnome}>
+      <Show when={props.state === "ready" || props.own}>
         <p class="notice ok" role="status">{t(props.state === "ready" ? "driver.ready" : "touch.readyExtended")}</p>
-        <KeyboardChoice keyboard={props.keyboard} />
+        {/* It is a setting of GNOME. */}
+        <Show when={props.state !== "unsupported"}><KeyboardChoice keyboard={props.keyboard} /></Show>
       </Show>
-      <Show when={props.state === "unsupported"}>
+      <Show when={props.state === "unsupported" && !props.own}>
         <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
       <Show when={props.state === "setup"}>
-        <Show when={props.gnome}><p class="hint">{t("touch.mirrorNeedsPermission")}</p></Show>
+        <Show when={props.own}><p class="hint">{t("touch.mirrorNeedsPermission")}</p></Show>
         <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
@@ -282,7 +284,7 @@ export function SettingsDialog(props: {
           <Show when={props.driver}><EvdiSection setup={props.setup} streamsActive={props.streamsActive} /></Show>
           <Show when={props.probe.reachable}>
             <TouchSection
-              state={props.probe.touch} gnome={props.probe.availableBackends.includes("gnome")}
+              state={props.probe.touch} own={ownBackend(props.probe) !== null}
               keyboard={props.keyboard} onAllow={props.onAllowTouch}
             />
           </Show>

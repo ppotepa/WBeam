@@ -176,3 +176,13 @@ test("damaged or outdated saved options fall back field by field", () => {
   assert.deepEqual(loadSessionOptions("tablet", blocked), { ...defaults });
   assert.doesNotThrow(() => saveSessionOptions("tablet", defaults, blocked));
 });
+
+test("KDE's own display takes touches without driver or permission, and never claims the main screen", () => {
+  const kde = probe("wayland_portal", ["kde", "wayland_portal", "evdi"], { desktop: "kde", touch: "unsupported" });
+  const wanted = { ...defaults, mainScreen: true };
+  assert.equal(resolveUseBackend("extend", wanted, kde), "kde");
+  assert.equal(touchProblem(device(), kde, "kde"), "");
+  const config = buildSessionConfig("extend", wanted, device(), "kde");
+  assert.equal(config.touch, true);
+  assert.equal(config.mainScreen, undefined);
+});

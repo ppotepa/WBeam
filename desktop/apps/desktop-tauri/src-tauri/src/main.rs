@@ -763,7 +763,7 @@ fn host_probe_brief_blocking() -> HostProbeBrief {
             items
                 .iter()
                 .filter_map(|v| v.as_str())
-                .filter(|backend| matches!(*backend, "gnome" | "evdi" | "wayland_portal"))
+                .filter(|backend| matches!(*backend, "gnome" | "kde" | "evdi" | "wayland_portal"))
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
@@ -820,6 +820,7 @@ fn resolve_supported_capture_backend(
     match requested.as_str() {
         // GNOME's own display adds one. It can't show a screen that exists.
         "gnome" | "" | "auto" if extends && available("gnome") => Ok("gnome"),
+        "kde" | "" | "auto" if extends && available("kde") => Ok("kde"),
         "evdi" if available("evdi") => Ok("evdi"),
         "wayland_portal" if available("wayland_portal") => Ok("wayland_portal"),
         "evdi" => Err("@driver-missing".to_string()),
@@ -840,11 +841,11 @@ fn resolve_supported_capture_backend(
     }
 }
 
-/// Whether a start takes input from the device. GNOME's own display gets it
-/// through GNOME; the other ways need the permission for virtual devices, and
+/// Whether a start takes input from the device. The desktop's own display gets it
+/// through the desktop; the other ways need the permission for virtual devices, and
 /// a display that the desktop knows: the added one or the mirrored one.
 fn input_possible(backend: &str, extends: bool, permission: &str) -> bool {
-    backend == "gnome" || (permission == "ready" && (backend == "evdi" || !extends))
+    matches!(backend, "gnome" | "kde") || (permission == "ready" && (backend == "evdi" || !extends))
 }
 
 #[cfg(test)]
@@ -899,7 +900,17 @@ mod capture_backend_policy_tests {
     }
 
     #[test]
-    fn touch_needs_no_permission_on_gnomes_own_display() {
+    fn kde_adds_displays_itself_before_the_portal_and_the_driver() {
+        let host = probe("wayland_portal", &["kde", "wayland_portal", "evdi"]);
+        for requested in [None, Some("auto"), Some("kde")] {
+            assert_eq!(resolve_supported_capture_backend(requested, true, &host).unwrap(), "kde");
+        }
+        assert_eq!(resolve_supported_capture_backend(None, false, &host).unwrap(), "wayland_portal");
+    }
+
+    #[test]
+    fn touch_needs_no_permission_on_the_desktops_own_display() {
+        assert!(input_possible("kde", true, "unsupported"));
         assert!(input_possible("gnome", true, "setup"));
         assert!(!input_possible("evdi", true, "setup"));
         assert!(input_possible("evdi", true, "ready"));
@@ -1322,6 +1333,9 @@ fn main() {
             }
         }))
         .setup(|app| {
+            if service::unit_file_path().exists() {
+                service::ensure_streamer_entry();
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(branding::APP_NAME);
             }

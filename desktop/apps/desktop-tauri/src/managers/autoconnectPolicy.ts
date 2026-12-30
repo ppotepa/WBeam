@@ -1,5 +1,5 @@
 import {
-  resolveExtendBackend, resolveSupportedBackend, type ProbeCapabilities, type SupportedCaptureBackend,
+  ownBackend, resolveExtendBackend, resolveSupportedBackend, type ProbeCapabilities, type SupportedCaptureBackend,
 } from "./backendPolicy";
 import { t } from "../i18n";
 
@@ -16,7 +16,7 @@ export function decideAutoConnectBackend(
 ): AutoConnectDecision {
   if (deviceCount < 1) return { backend: null, reason: t("many.none") };
   if (deviceCount > 1) {
-    const silent = resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("evdi", probe);
+    const silent = ownBackend(probe) ?? resolveSupportedBackend("evdi", probe);
     if (silent) return { backend: silent, reason: "" };
     return { backend: null, reason: t("many.needsDriver") };
   }

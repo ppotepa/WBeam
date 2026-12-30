@@ -3,7 +3,9 @@ import type {
   SessionUse,
 } from "../types";
 import { t } from "../i18n";
-import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
+import {
+  ownBackend, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+} from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
 import { isWirelessSerial } from "./deviceView";
 import presets from "../config/connect-resolution-presets.json";
@@ -60,7 +62,7 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
   const d = DEFAULT_SESSION_OPTIONS;
   const quality = oneOf(value.quality, ["adaptive", "manual"], d.quality);
   return {
-    backend: oneOf(value.backend, ["auto", "gnome", "evdi", "wayland_portal"], d.backend),
+    backend: oneOf(value.backend, ["auto", "gnome", "kde", "evdi", "wayland_portal"], d.backend),
     codec: oneOf(value.codec, ["h264", "h265"], d.codec),
     quality,
     fps: clampInt(value.fps, 24, 120, d.fps),
@@ -122,8 +124,8 @@ export function resolveUseBackend(
   if (use === "mirror") return resolveSupportedBackend("wayland_portal", probe);
   // A saved way that this computer no longer has counts as Automatic.
   const chosen = resolveExtendBackend(options.backend, probe) ? options.backend : "auto";
-  // Without GNOME's own display, only the driver's can take touches or become the main screen.
-  const needsDriver = !resolveSupportedBackend("gnome", probe)
+  // Without the desktop's own display, only the driver's can take touches or become the main screen.
+  const needsDriver = !ownBackend(probe)
     && ((options.touch && probe.touch === "ready")
       || (options.mainScreen && probe.touch !== undefined && probe.touch !== "unsupported"));
   const driver = chosen === "auto" && needsDriver ? resolveSupportedBackend("evdi", probe) : null;
@@ -132,18 +134,18 @@ export function resolveUseBackend(
 
 // An added display that the streamer can tell apart from the others.
 export function isOwnDisplay(backend: SupportedCaptureBackend | null): boolean {
-  return backend === "gnome" || backend === "evdi";
+  return backend === "gnome" || backend === "kde" || backend === "evdi";
 }
 
 // Touch needs a display that the desktop knows: an added one of its own, or the
-// one that is mirrored. Only an added one can become the main screen.
+// one that is mirrored. Only an added one can become the main screen, on GNOME.
 export function displayConfig(
   use: SessionUse, backend: SupportedCaptureBackend, options: SessionOptions,
 ): Pick<ConnectSessionConfig, "touch" | "mainScreen"> {
   const added = use === "extend" && isOwnDisplay(backend);
   return {
     ...(options.touch && (added || use === "mirror") ? { touch: true } : {}),
-    ...(options.mainScreen && added ? { mainScreen: true } : {}),
+    ...(options.mainScreen && added && backend !== "kde" ? { mainScreen: true } : {}),
   };
 }
 
@@ -151,11 +153,12 @@ export function displayConfig(
 export function touchProblem(
   device: Pick<DeviceBasic, "serial" | "apiLevel">, probe: HostProbeBrief, backend: SupportedCaptureBackend | null,
 ): string {
-  if (probe.touch === "unsupported") return t("touch.problemGnome");
+  // KWin takes input for its own display itself.
+  if (probe.touch === "unsupported" && backend !== "kde") return t("touch.problemGnome");
   if (Number(device.apiLevel) < 24) return t("touch.problemAndroid");
   if (/:5555$|\._adb\._tcp/.test(device.serial)) return t("touch.problemUnencrypted");
-  // GNOME's own display takes touches without the permission.
-  if (probe.touch !== "ready" && backend !== "gnome") return t("touch.problemPermission");
+  // The desktop's own display takes touches without the permission.
+  if (probe.touch !== "ready" && backend !== "gnome" && backend !== "kde") return t("touch.problemPermission");
   return "";
 }
 

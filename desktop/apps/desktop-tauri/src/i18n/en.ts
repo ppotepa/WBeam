@@ -128,6 +128,7 @@ export const en = {
   "many.noBackend": "This computer can't add a display yet.",
 
   "capture.gnome": "GNOME's own display",
+  "capture.kde": "KDE's own display",
   "capture.evdi": "Virtual display driver (EVDI)",
   "capture.portal": "Desktop screen sharing (Wayland Portal)",
   "capture.none": "none",

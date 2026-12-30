@@ -133,6 +133,7 @@ export const pl: Catalogue = {
   "many.noBackend": "Ten komputer nie umie jeszcze dodać ekranu.",
 
   "capture.gnome": "Własny ekran GNOME",
+  "capture.kde": "Własny ekran KDE",
   "capture.evdi": "Sterownik wirtualnego ekranu (EVDI)",
   "capture.portal": "Udostępnianie ekranu pulpitu (Wayland Portal)",
   "capture.none": "brak",
