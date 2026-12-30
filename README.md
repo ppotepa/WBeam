@@ -30,8 +30,8 @@
 | Desktop | Extend | Mirror | Touch and keys | Where it was tried |
 | --- | --- | --- | --- | --- |
 | GNOME 43 and newer | Yes | Yes | Yes | GNOME 43 and 49, in real sessions with a real tablet |
-| KDE Plasma 6 | Yes | Yes | Yes | Only in a container without a screen |
-| Sway | Yes | Yes, your desktop asks which screen | On the new display, fingers work as a mouse | Only in a container without a screen |
+| KDE Plasma 6 | Yes | Yes | Yes | Plasma 6.7, in a real session in a virtual machine with a real tablet |
+| Sway | Yes | Yes, your desktop asks which screen | On the new display, fingers work as a mouse | Sway 1.11, in the same way. Mirror only in a container |
 | Other Wayland desktops | With the [EVDI driver](docs/DRIVER.md) | Yes, your desktop asks which screen | Not yet | Not tried |
 
 GNOME and KDE can also make the device your main screen. Packages are made for Debian 12 and 13, Ubuntu 24.04 and

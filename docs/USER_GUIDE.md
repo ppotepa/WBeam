@@ -115,7 +115,8 @@ near, the hand on the glass counts for nothing. For pressure, allow it once in *
 keyboard**; without it, the pen works as a mouse. On Sway it always works as a mouse.
 
 **Keyboard and mouse** that are connected to the device type and point on the computer. Shortcuts of Android itself,
-such as those with the Windows key, stay on the device. Without a keyboard, tap **Keyboard** in the bar at the top edge.
+such as those with the Windows key, stay on the device. Without a keyboard, tap **Keyboard** in the bar at the top edge. GNOME types only the characters
+that the computer's keyboard layout has; paste others from the clipboard.
 
 **The permission.** On GNOME 43 and newer, KDE Plasma 6 and Sway, fingers and keys need no permission. Pen pressure,
 and everything with the EVDI driver, does: every program that you run can then imitate a keyboard and a mouse, not
