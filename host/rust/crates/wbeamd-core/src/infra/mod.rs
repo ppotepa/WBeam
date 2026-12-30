@@ -1,4 +1,5 @@
 pub mod adb;
+pub mod cable;
 pub mod config_store;
 pub mod display_backends;
 pub mod host_probe;

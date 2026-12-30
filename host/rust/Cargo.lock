@@ -2376,6 +2376,7 @@ dependencies = [
  "tracing-subscriber",
  "wbeamd-api",
  "wbeamd-core",
+ "wbeamd-usb",
 ]
 
 [[package]]
