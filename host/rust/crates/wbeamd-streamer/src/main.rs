@@ -300,7 +300,8 @@ async fn run() -> Result<Option<String>> {
     let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
     let sound = shared.as_ref().and_then(|session| {
         let name = args.device_name.as_deref();
-        sound::start(cfg.display_id, name, session.audio, control.link())
+        let key = session.key.as_deref().filter(|_| session.audio);
+        sound::start(cfg.display_id, name, key, control.link())
     });
     let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
     let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)

@@ -90,7 +90,8 @@ fn is_one_of_ours(value: Option<&str>) -> bool {
     value.and_then(name_in).is_some_and(|name| name.starts_with(PREFIX))
 }
 
-/// The file with the sink to put back. Empty: the user had chosen none.
+/// The note of the sink to put back, empty if the user had chosen none, and
+/// below it the start that took the default.
 pub(super) fn memory() -> Option<PathBuf> {
     let absolute =
         |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute());
@@ -103,8 +104,13 @@ pub(super) fn is_default(settings: &dyn Settings, mine: &str) -> bool {
     settings.get().is_ok_and(|now| now.as_deref().and_then(name_in) == Some(mine))
 }
 
-/// Make `mine` the default.
-pub(super) fn take(settings: &dyn Settings, memory: &Path, mine: &str) -> io::Result<()> {
+/// Make `mine` the default, for the start of the stream known as `start`.
+pub(super) fn take(
+    settings: &dyn Settings,
+    memory: &Path,
+    mine: &str,
+    start: &str,
+) -> io::Result<()> {
     let now = settings.get()?;
     // While another of our sinks is the default, the note from before it holds.
     let noted = memory.exists() && is_one_of_ours(now.as_deref());
@@ -112,14 +118,14 @@ pub(super) fn take(settings: &dyn Settings, memory: &Path, mine: &str) -> io::Re
         if let Some(dir) = memory.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(memory, now.as_deref().unwrap_or_default())?;
+        fs::write(memory, format!("{}\n{start}", now.as_deref().unwrap_or_default()))?;
     }
     settings.set(Some(&format!("{{ \"name\": \"{mine}\" }}")))
 }
 
 fn put_back(settings: &dyn Settings, memory: &Path) -> io::Result<()> {
-    let old = fs::read_to_string(memory)?;
-    settings.set(Some(old.as_str()).filter(|old| !old.is_empty()))?;
+    let note = fs::read_to_string(memory)?;
+    settings.set(note.lines().next().filter(|old| !old.is_empty()))?;
     fs::remove_file(memory)
 }
 
@@ -136,11 +142,17 @@ pub(super) fn give_back(settings: &dyn Settings, memory: &Path, mine: &str) -> i
     }
     // Another device's stream took the sound after us, or has already put it
     // back and removed the note. The user chose nothing then.
-    if is_one_of_ours(now.as_deref()) || !memory.exists() {
-        return Ok(true);
-    }
-    let _ = fs::remove_file(memory);
-    Ok(false)
+    // The note stays: it tells a restart of this stream to leave the choice alone.
+    Ok(is_one_of_ours(now.as_deref()) || !memory.exists())
+}
+
+/// This start took the default before, and the user has chosen another sink
+/// since, also while PipeWire or the streamer was restarted.
+pub(super) fn chosen_since(settings: &dyn Settings, memory: &Path, start: &str) -> bool {
+    fs::read_to_string(memory).is_ok_and(|note| note.lines().nth(1) == Some(start))
+        && settings.get().is_ok_and(|now| {
+            now.as_deref().and_then(name_in).is_some_and(|name| !name.starts_with(PREFIX))
+        })
 }
 
 /// After a streamer that could not put the old default back. `runs` tells
@@ -155,14 +167,9 @@ pub(super) fn repair(
     }
     let now = settings.get()?;
     match now.as_deref().and_then(name_in) {
-        Some(name) if name.starts_with(PREFIX) => {
-            if !runs(name) {
-                put_back(settings, memory)?;
-            }
-        }
-        _ => fs::remove_file(memory)?,
+        Some(name) if name.starts_with(PREFIX) && !runs(name) => put_back(settings, memory),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Held by the streamer of a sink for as long as it runs.
@@ -218,7 +225,7 @@ mod tests {
         for (name, settings) in [("some", Fake::with("speakers")), ("none", Fake::default())] {
             let memory = memory_in(name);
             let before = settings.sink();
-            take(&settings, &memory, MINE).unwrap();
+            take(&settings, &memory, MINE, "a").unwrap();
             assert_eq!(settings.sink().as_deref(), Some(MINE));
             assert!(give_back(&settings, &memory, MINE).unwrap());
             assert_eq!(settings.sink(), before);
@@ -229,20 +236,19 @@ mod tests {
     #[test]
     fn a_sink_that_the_user_picked_meanwhile_stays() {
         let (settings, memory) = (Fake::with("speakers"), memory_in("picked"));
-        take(&settings, &memory, MINE).unwrap();
+        take(&settings, &memory, MINE, "a").unwrap();
         settings.set(Some(&named("headset"))).unwrap();
         assert!(!give_back(&settings, &memory, MINE).unwrap());
         assert_eq!(settings.sink().as_deref(), Some("headset"));
         // Nor does a later start bring the speakers back.
         repair(&settings, &memory, &|_| false).unwrap();
         assert_eq!(settings.sink().as_deref(), Some("headset"));
-        assert!(!memory.exists());
     }
 
     #[test]
     fn the_default_is_repaired_after_a_crash_but_not_under_a_running_stream() {
         let (settings, memory) = (Fake::with("speakers"), memory_in("crash"));
-        take(&settings, &memory, MINE).unwrap();
+        take(&settings, &memory, MINE, "a").unwrap();
         repair(&settings, &memory, &|sink| sink == MINE).unwrap();
         assert_eq!(settings.sink().as_deref(), Some(MINE));
         repair(&settings, &memory, &|_| false).unwrap();
@@ -253,8 +259,8 @@ mod tests {
     fn two_streams_end_with_the_speakers_whichever_ends_first() {
         for (name, first) in [("older", MINE), ("newer", OTHER)] {
             let (settings, memory) = (Fake::with("speakers"), memory_in(name));
-            take(&settings, &memory, MINE).unwrap();
-            take(&settings, &memory, OTHER).unwrap();
+            take(&settings, &memory, MINE, "a").unwrap();
+            take(&settings, &memory, OTHER, "a").unwrap();
             let second = if first == MINE { OTHER } else { MINE };
             // Neither counts as the user's own choice, so each takes the sound
             // again when its device comes back.
@@ -267,7 +273,7 @@ mod tests {
     #[test]
     fn a_sink_of_ours_that_the_user_picked_stays() {
         let (settings, memory) = (Fake::with(MINE), memory_in("own"));
-        take(&settings, &memory, MINE).unwrap();
+        take(&settings, &memory, MINE, "a").unwrap();
         give_back(&settings, &memory, MINE).unwrap();
         assert_eq!(settings.sink().as_deref(), Some(MINE));
     }

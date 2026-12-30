@@ -6,6 +6,8 @@
 
 mod default;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
@@ -242,13 +244,14 @@ fn keep_default(
     settings: &dyn Settings,
     memory: &Path,
     node: &str,
+    start: &str,
     connected: &dyn Fn() -> bool,
     stop: &mpsc::Receiver<()>,
 ) {
     let report = |err: std::io::Error| eprintln!("[wbeam] the sound stays where it is: {err}");
     // PipeWire brings a default back when it is restarted: ours, then.
     let mut taken = memory.exists() && default::is_default(settings, node);
-    let mut users_choice = false;
+    let mut users_choice = !taken && default::chosen_since(settings, memory, start);
     let mut seen = Instant::now();
     loop {
         let stopping = !matches!(
@@ -258,7 +261,7 @@ fn keep_default(
         if connected() && !stopping {
             seen = Instant::now();
             if !taken && !users_choice {
-                match default::take(settings, memory, node) {
+                match default::take(settings, memory, node, start) {
                     Ok(()) => taken = true,
                     Err(err) => {
                         report(err);
@@ -281,10 +284,10 @@ fn keep_default(
 }
 
 impl Keeper {
-    fn start(node: String, memory: PathBuf, link: Arc<Link>) -> Self {
+    fn start(node: String, memory: PathBuf, start: String, link: Arc<Link>) -> Self {
         let (stop, stopped) = mpsc::channel();
         let thread = thread::spawn(move || {
-            keep_default(&PwMetadata, &memory, &node, &|| link.connected(), &stopped);
+            keep_default(&PwMetadata, &memory, &node, &start, &|| link.connected(), &stopped);
         });
         Self { stop: Some(stop), thread: Some(thread) }
     }
@@ -422,12 +425,21 @@ impl Offered {
     }
 }
 
+/// The session's key tells one start of a stream from the next, but the note of
+/// the old default outlives it, so not as it is.
+fn mark(key: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// Offer the sink of the device that the desktop knows as `id`. None, after one
 /// line in the log, without a sound system; the picture does not depend on it.
+/// With `make_default`, the key of this start, the sink becomes the default.
 pub(crate) fn start(
     id: u32,
     device_name: Option<&str>,
-    make_default: bool,
+    make_default: Option<&str>,
     link: Arc<Link>,
 ) -> Option<Sound> {
     let node = format!("{PREFIX}{id}");
@@ -440,6 +452,7 @@ pub(crate) fn start(
         return None;
     }
     let report = |err: anyhow::Error| eprintln!("[wbeam] no sound for the device: {err:#}");
+    let make_default = make_default.map(mark);
     let mut first = Some(offer(&node, device_name).map_err(report).ok()?);
     let device_name = device_name.map(str::to_string);
     // Said once, not at every try while the sound system is away.
@@ -465,9 +478,11 @@ pub(crate) fn start(
         };
         failing = false;
         println!("[wbeam] the desktop's sound settings now offer the device");
-        let memory = default::memory().filter(|_| make_default);
+        let keeper = make_default.clone().zip(default::memory()).map(|(start, memory)| {
+            Keeper::start(node.clone(), memory, start, Arc::clone(&link))
+        });
         Some(Offered {
-            _default: memory.map(|memory| Keeper::start(node.clone(), memory, Arc::clone(&link))),
+            _default: keeper,
             recording,
             sink,
         })
@@ -577,7 +592,7 @@ mod tests {
             }
             true
         };
-        keep_default(&settings, &dir.join("default-sink"), "wbeam-sink-1", &connected, &stopped);
+        keep_default(&settings, &dir.join("default-sink"), "wbeam-sink-1", "a", &connected, &stopped);
         assert_eq!(
             settings.0.into_inner(),
             [
@@ -608,8 +623,52 @@ mod tests {
         // As WirePlumber restores it, without spaces.
         let settings = Fake(RefCell::new(Some("{\"name\":\"wbeam-sink-1\"}".into())));
         let stopped = mpsc::channel().1;
-        keep_default(&settings, &memory, "wbeam-sink-1", &|| false, &stopped);
+        keep_default(&settings, &memory, "wbeam-sink-1", "a", &|| false, &stopped);
         assert_eq!(settings.0.into_inner().as_deref(), Some("{ \"name\": \"speakers\" }"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_output_that_the_user_picked_is_left_alone_after_a_restart() {
+        use std::cell::RefCell;
+
+        struct Fake(RefCell<Option<String>>);
+        impl Settings for Fake {
+            fn get(&self) -> std::io::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, value: Option<&str>) -> std::io::Result<()> {
+                *self.0.borrow_mut() = value.map(str::to_string);
+                Ok(())
+            }
+        }
+        const HEADSET: &str = "{ \"name\": \"headset\" }";
+        let dir = std::env::temp_dir().join(format!("wbeam-picked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let memory = dir.join("default-sink");
+        // The app connected, the stream took the sound, the user picked another
+        // output, and PipeWire was restarted before anything was given back.
+        let settings = Fake(RefCell::new(Some("{ \"name\": \"speakers\" }".into())));
+        default::take(&settings, &memory, "wbeam-sink-1", "a").unwrap();
+        settings.set(Some(HEADSET)).unwrap();
+
+        let default_after = |start: &str| {
+            let (stop, stopped) = mpsc::channel();
+            let stop = RefCell::new(Some(stop));
+            let seen = RefCell::new(None);
+            let connected = || {
+                // At the second look the default is as the first one left it.
+                if seen.replace(settings.get().unwrap()).is_some() {
+                    stop.borrow_mut().take();
+                }
+                true
+            };
+            keep_default(&settings, &memory, "wbeam-sink-1", start, &connected, &stopped);
+            seen.into_inner().unwrap()
+        };
+        assert_eq!(default_after("a"), HEADSET);
+        // A stream that the user starts anew takes the sound again.
+        assert!(default_after("b").contains("wbeam-sink-1"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
