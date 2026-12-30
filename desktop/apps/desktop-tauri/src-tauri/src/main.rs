@@ -1485,10 +1485,6 @@ fn start_environment(var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str,
     if var("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         wanted.push(("WEBKIT_DISABLE_DMABUF_RENDERER", "1"));
     }
-    let wayland = var("XDG_SESSION_TYPE").as_deref() == Some("wayland") || var("WAYLAND_DISPLAY").is_some();
-    if wayland && var("DISPLAY").is_some_and(|display| !display.is_empty()) && var("GDK_BACKEND").is_none() {
-        wanted.push(("GDK_BACKEND", "x11"));
-    }
     wanted
 }
 
@@ -1534,12 +1530,12 @@ mod layout_tests {
         let with = |set: &'static [(&str, &str)]| {
             start_environment(move |name| set.iter().find(|(key, _)| *key == name).map(|(_, v)| v.to_string()))
         };
+        // Not X11 as well: with an enlarged display beside it, KDE shows such a window too small.
         assert_eq!(
-            with(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")]),
-            [("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("GDK_BACKEND", "x11")]
+            with(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
+            [("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
         );
-        assert_eq!(with(&[("WAYLAND_DISPLAY", "wayland-0")]), [("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]);
-        assert!(with(&[("WEBKIT_DISABLE_DMABUF_RENDERER", "0"), ("WAYLAND_DISPLAY", "w"), ("DISPLAY", ":0"), ("GDK_BACKEND", "wayland")]).is_empty());
+        assert!(with(&[("WEBKIT_DISABLE_DMABUF_RENDERER", "0")]).is_empty());
     }
 }
 
