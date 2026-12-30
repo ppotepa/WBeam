@@ -239,7 +239,7 @@ fn add_tablet(
             PenScreen::Kde(output) => plasma::tablet(product, size, &output),
         };
         match tablet {
-            Ok(tablet) => lock(&controls).tablet = Some(Sink::Uinput(tablet)),
+            Ok(tablet) => report(lock(&controls).plug_in(Sink::Uinput(tablet))),
             Err(err) => eprintln!("[wbeam-input] no pressure for the pen: {err:#}"),
         }
     });
