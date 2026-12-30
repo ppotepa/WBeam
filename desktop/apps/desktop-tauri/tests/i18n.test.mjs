@@ -48,6 +48,8 @@ test("sentences of the service are shown in Polish", () => {
     .filter((name) => name.endsWith(".rs"))
     .map((name) => readFileSync(new URL(name.replaceAll("\\", "/"), crates), "utf8"))
     .join("\n")
+    // A long sentence goes on in the next line there.
+    .replace(/\\\r?\n\s*/g, "")
     .replace(/(?:\{\w*\}x)?\{\w*\}/g, "{}");
   for (const [english, polish] of saidInPolish) {
     assert.ok(sources.includes(`"${english}"`), english);

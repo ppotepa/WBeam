@@ -10,6 +10,8 @@ export const saidInPolish: [string, string][] = [
     "Pulpit nie udostępnił ekranu. Spróbuj ponownie."],
   ["The desktop stopped sharing the screen. Start again to continue.",
     "Pulpit przestał udostępniać ekran. Uruchom obraz ponownie."],
+  ["PipeWire was restarted and the picture ended with it. Start again if it does not come back by itself.",
+    "PipeWire uruchomił się ponownie i obraz się skończył. Jeśli sam nie wróci, uruchom go jeszcze raz."],
   ["This desktop's screen sharing can't add a display. Use the EVDI driver, or mirror a screen.",
     "Udostępnianie ekranu na tym pulpicie nie potrafi dodać ekranu. Użyj sterownika EVDI albo powiel ekran."],
   ["This desktop's screen sharing can't show a whole screen.",
