@@ -1,9 +1,11 @@
 package com.wbeam;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -66,6 +68,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAG = "WBeamMain";
     /** Placeholder of the daemon state for values it has not reported. */
     private static final String UNKNOWN_VALUE = "-";
+    private static final String RELEASES = "https://github.com/ppotepa/WBeam/releases/latest";
 
     private final MainDaemonState daemon = new MainDaemonState();
     private final LocalVideoState localVideo = new LocalVideoState();
@@ -341,7 +344,7 @@ public class MainActivity extends AppCompatActivity {
         previewSurface = findViewById(R.id.previewSurface);
         View root = findViewById(R.id.rootLayout);
         immersiveModeController = new ImmersiveModeController(this, root);
-        connectionScreenView = new ConnectionScreenView(this, this::retryConnection);
+        connectionScreenView = new ConnectionScreenView(this, this::retryConnection, this::openReleases);
         liveBar = new LiveBarController(
                 findViewById(R.id.liveBar),
                 findViewById(R.id.liveHandle),
@@ -541,6 +544,15 @@ public class MainActivity extends AppCompatActivity {
         refreshConnectionScreen();
     }
 
+    private void openReleases() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)));
+        } catch (ActivityNotFoundException e) {
+            // No browser: the address can be typed on another device.
+            Toast.makeText(this, RELEASES, Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void retryConnection() {
         hostPolled = false; // back to "Looking for the computer" until the poll answers
         refreshConnectionScreen();
@@ -626,6 +638,7 @@ public class MainActivity extends AppCompatActivity {
         input.reachable = daemon.reachable;
         input.versionsDiffer = BuildRevisionGuard.isMismatch(
                 daemon.reachable, daemon.buildRevision, BuildConfig.WBEAM_BUILD_REV);
+        input.byCable = HostApiClient.getSessionIdentity().getSerial().startsWith("usb:");
         input.daemonState = daemon.state;
         input.hostError = hostError;
         input.hostName = UNKNOWN_VALUE.equals(daemon.hostName) ? null : daemon.hostName;

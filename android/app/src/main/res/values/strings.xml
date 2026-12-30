@@ -6,6 +6,8 @@
     <string name="screen_not_found_text">On the computer, press Extend desktop or Mirror a screen in %1$s. This device then connects by itself. If it does not, check the cable or wireless debugging.</string>
     <string name="screen_versions_title">App and computer versions differ</string>
     <string name="screen_versions_text">Update the app from %1$s on the computer.</string>
+    <string name="screen_versions_cable_text">The newest app is on the releases page. Install it on this device, and the newest %1$s on the computer.</string>
+    <string name="screen_releases">Open the releases page</string>
     <string name="screen_idle_title">Connected to %2$s</string>
     <string name="screen_idle_text">Press Extend desktop or Mirror a screen in %1$s on the computer.</string>
     <string name="screen_starting_title">Starting the picture</string>
