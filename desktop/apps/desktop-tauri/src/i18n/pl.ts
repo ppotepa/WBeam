@@ -136,7 +136,7 @@ export const pl: Catalogue = {
   "state.cableNoApp": "Aplikacja nie odpowiada",
   "state.cableNoAppDetail": "Zainstaluj WayBeam ze strony z wydaniami. Potem odłącz kabel, podłącz go ponownie i połącz.",
   "state.cableNoPermission": "Ten komputer nie ma prawa do urządzenia",
-  "state.cableNoPermissionDetail": "Odłącz kabel i podłącz go ponownie. Przy instalacji z kodu źródłowego najpierw uruchom jeszcze raz ./waybeam install.",
+  "state.cableNoPermissionDetail": "Odłącz kabel i podłącz go ponownie. Przy instalacji z kodu źródłowego najpierw uruchom jeszcze raz instalator.",
   "state.ready": "Gotowe",
 
   "stats.still": "ekran się nie zmienia",

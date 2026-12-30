@@ -131,7 +131,7 @@ export const en = {
   "state.cableNoApp": "The app did not answer",
   "state.cableNoAppDetail": "Install WayBeam from the releases page. Then unplug the cable, plug it in again and connect.",
   "state.cableNoPermission": "This computer may not use the device",
-  "state.cableNoPermissionDetail": "Unplug the cable and plug it in again. If you installed WayBeam from its source code, run ./waybeam install again first.",
+  "state.cableNoPermissionDetail": "Unplug the cable and plug it in again. If you installed WayBeam from its source code, run its installer again first.",
   "state.ready": "Ready",
 
   "stats.still": "screen is still",
