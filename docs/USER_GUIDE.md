@@ -26,9 +26,9 @@ You can leave USB debugging off. Then you put the app on the device yourself, an
 device to the computer.
 
 1. On the device, open the [releases page](https://github.com/ppotepa/WBeam/releases/latest), download the file that
-   ends in `.apk` and open it. Android asks whether the browser may install apps.
+   ends in `.apk` and open it. Android asks whether the browser may install apps. Open WayBeam once.
 2. Connect the cable. The device appears in the panel as "USB, without debugging". Press **Connect**.
-3. On the device, allow WayBeam to open for this accessory.
+3. Unlock the device and accept the question that Android shows.
 
 If the device does not appear, choose **File transfer** in the USB message on the device. This way was tried only with
 a pretend device so far.
@@ -63,15 +63,18 @@ unlocked meanwhile. While nothing runs, the app says what to do next:
 | | Extend desktop | Mirror a screen |
 | --- | --- | --- |
 | The device shows | A new display with its own windows | A display that you already have |
-| It starts | At once on GNOME and KDE, and with the [EVDI driver](DRIVER.md) | At once on GNOME. Elsewhere your desktop asks which screen |
+| It starts | At once on GNOME, KDE and Sway. Elsewhere with the [EVDI driver](DRIVER.md) | At once on GNOME and KDE. Elsewhere your desktop asks which screen |
 
-You arrange the new display like any other, in your desktop's display settings. There you also set how large text and
-buttons are. The desktop remembers the place for the next time.
+You arrange the new display like any other, in your desktop's display settings (on Sway, in its configuration file).
+There you also set how large text and buttons are. GNOME and KDE remember the place for the next time.
 
-**Turning.** When you turn the device, the new display turns with it. A mirrored screen keeps its shape.
+**KDE.** Right after you install WayBeam, log out and sign in again. Only then can KDE add the display.
 
-**The whole desktop on the device.** A new display shows only the windows that you drag there. To get the top bar and
-the app menu too, choose **Options > Make it the main screen**, or mirror a screen.
+**Turning.** On GNOME, KDE and Sway the new display turns when you turn the device. A mirrored screen keeps its
+shape.
+
+**The whole desktop on the device.** A new display shows only the windows that you drag there. To get your panels and
+new windows too, choose **Options > Make it the main screen** (GNOME and KDE), or mirror a screen.
 
 <p align="center">
   <img src="images/tablet-main-screen.png" alt="A tablet as the main screen, with GNOME's top bar and a text editor" width="620">
@@ -86,7 +89,7 @@ picture returns by itself. When the device stays away for 15 seconds, WayBeam st
 </p>
 
 **Several devices.** Each has its own card. When two or more are ready, **Extend to … devices at once** appears above
-them.
+them. Desktops other than GNOME, KDE and Sway need the [EVDI driver](DRIVER.md) for that.
 
 ## Touch, pen, keyboard and mouse
 
@@ -103,17 +106,18 @@ them.
   handle. To select text in them, slide sideways.
 - GNOME has gestures with three fingers. They don't work on a device that uses three fingers for gestures of its own.
   Turn those off in the device's settings.
+- On Sway the fingers work like a mouse. A tap clicks and a slide scrolls; there is no pinch.
 
-**Pen.** A pen draws with pressure and tilt, and its buttons and eraser work. While the pen is near, the hand on the
-glass counts for nothing. For pressure, allow it once in **Settings > Touch, pen and keyboard**; without it, the pen
-works as a mouse.
+**Pen.** On GNOME and KDE a pen draws with pressure and tilt, and its buttons and eraser work. While the pen is
+near, the hand on the glass counts for nothing. For pressure, allow it once in **Settings > Touch, pen and
+keyboard**; without it, the pen works as a mouse. On Sway it always works as a mouse.
 
 **Keyboard and mouse** that are connected to the device type and point on the computer. Shortcuts of Android itself,
 such as those with the Windows key, stay on the device. Without a keyboard, tap **Keyboard** in the bar at the top edge.
 
-**The permission.** On GNOME 43 and newer and on KDE Plasma 6, fingers and keys need no permission. Pen pressure, and
-everything with the EVDI driver, does: every program that you run can then imitate a keyboard and a mouse, not only
-WayBeam. In a terminal:
+**The permission.** On GNOME 43 and newer, KDE Plasma 6 and Sway, fingers and keys need no permission. Pen pressure,
+and everything with the EVDI driver, does: every program that you run can then imitate a keyboard and a mouse, not
+only WayBeam. In a terminal:
 
 ```bash
 sudo waybeam deps touch install   # allow
@@ -122,17 +126,18 @@ sudo waybeam deps touch remove    # take it back
 
 ## Sound, clipboard and files
 
-Both options are off at first. Turn them on for a device in **Options**.
+Both options are off at first. Turn them on for a device in **Options**, under **Sound and sharing**.
 
 - **Play sound on the device** plays the computer's sound there while the picture runs, and not on the computer's own
   speakers.
 - **Share the clipboard and files.** Text that you copy on one can be pasted on the other. It reaches the device only
-  while the app is open there, and passwords that a password manager marks as secret are never sent.
-  To send files to the computer, share them on the device and choose **Send to computer**. They land in your Downloads
-  folder.
+  while the app is open there. Very long texts stay where they are, and passwords that a password manager marks as
+  secret are never sent. This needs Android 7 or newer.
+  To send files to the computer, share them on the device while the picture runs and choose **Send to computer**. They
+  land in your Downloads folder.
 
-**To the device** you can always send files: drop them on its card in the panel, or press **Send a file**. They land in
-its Download folder.
+**To the device** you can send files without any option: drop them on its card in the panel, or press **Send a file**.
+They land in its Download folder. This does not work on a cable without Developer options.
 
 ## Options of a device
 
@@ -147,12 +152,12 @@ Press **Options** on the card. Changes apply the next time you start.
 | **Picture quality** | **Automatic** follows your connection while the picture runs. **Fixed** keeps your frame rate and data rate. |
 | **Picture size** | **Match the device** is the sharpest. A smaller size needs less data and less work, so try it when the picture is not smooth. A device that can't play video as large as its screen gets the largest size it can play. |
 | **Video format** | **H.264** works on every device. **H.265** needs less data, but the computer has to encode it and the device has to play it. |
-| **Screen to mirror** | Which of your screens the device shows, on GNOME. |
+| **Screen to mirror** | Which of your screens the device shows, on GNOME and KDE. |
 | **Extend desktop using** | **Automatic** takes your desktop's own way if it has one, then the EVDI driver or your desktop's **Screen sharing**. |
-| **Make it the main screen** | Moves the top bar and the app menu to the device while it is connected. If you move the bar yourself, it stays where you put it. |
+| **Make it the main screen** | Your panels and new windows go to the device while it is connected. If you move the main screen yourself, it stays where you put it. On GNOME and KDE. |
 | **Touch controls this computer** | Fingers, pen, keyboard and mouse of this device. |
 | **Sound and sharing** | See [above](#sound-clipboard-and-files). |
-| **Start when it is connected** | Does what you did last, as soon as you plug the device in. |
+| **Start when it is connected** | Does what you did last, as soon as you plug the device in. The panel has to be open or running in the background. |
 
 ## Settings
 
@@ -162,7 +167,7 @@ Press **Options** on the card. Changes apply the next time you start.
 
 - **Background service** sends the pictures. It runs only for your user account and starts with your session.
 - **Touch, pen and keyboard** gives the permission described above and switches GNOME's on-screen keyboard.
-- **Virtual display driver (EVDI)** checks and installs the [EVDI driver](DRIVER.md). GNOME and KDE don't need it.
+- **Display driver (EVDI)** checks and installs the [EVDI driver](DRIVER.md). GNOME, KDE and Sway don't need it.
 - **Background.** WayBeam can keep running when you close its window, and start when you log in. Both are needed for
   devices that start when they are connected.
 - **New versions** asks GitHub once a day whether there is a newer version. It is off at first.
@@ -175,13 +180,16 @@ Press **Options** on the card. Changes apply the next time you start.
 | What you see | What to do |
 | --- | --- |
 | The device is not in the panel | Unlock it and tap **Allow** in the USB debugging message. Try another cable; some only charge. |
-| "This computer has no permission to use the device" | Install the Android udev rules of your distribution (`android-sdk-platform-tools-common` on Debian and Ubuntu, `android-tools` on Fedora), then reconnect the device. |
-| "The app on this device is signed by somebody else" | It comes from another source, for example from your own build. Press **Replace the app**. |
+| "This computer is not allowed to use the device" | Install the Android udev rules of your distribution (`android-sdk-platform-tools-common` on Debian and Ubuntu, `android-tools` on Fedora), then reconnect the device. |
+| "The app on this device comes from a different maker" | It comes from another source, for example from your own build. Press **Replace the app**. |
+| "The device blocked the installation" | In Developer options, allow **Install via USB**, then try again. |
+| "KDE is not ready yet" | Log out and sign in again. |
+| "This desktop session can't be used" | Log out. On the login screen, pick the session with "Wayland" in its name. |
 | "Connected, but there is no picture" | Open your desktop's display settings and check that the WayBeam display is turned on. |
 | "The device is not showing the picture" | Wake and unlock the device, then open the WayBeam app. If it is open, stop and start again. |
 | The picture is not smooth | Choose a smaller **Picture size**. Over Wi-Fi, stay near the router and use its 5 GHz network. |
 | Touch does nothing | The hint under **Touch controls this computer** in **Options** says what is missing. |
-| "The adb on this computer is too old to pair over Wi-Fi" | See [below](#pairing-on-debian-12). |
+| "The Android tools on this computer (adb) are too old to pair over Wi-Fi" | See [below](#pairing-on-debian-12). |
 | The picture is dark | On Fedora, GNOME dims all screens behind its "Welcome to Fedora" window. Close that window. |
 
 **Speed.** WayBeam uses the video encoder of your graphics card if GStreamer offers it, and otherwise the processor.

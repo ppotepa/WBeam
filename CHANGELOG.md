@@ -8,10 +8,11 @@ The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 4
 
 **The picture**
 
-- GNOME 43 and newer and KDE Plasma 6 add the display themselves: no driver, no question, no restart. The EVDI driver
-  is needed only on other desktops.
+- GNOME 43 and newer, KDE Plasma 6 and Sway add the display themselves: no driver, no question, no restart. The EVDI
+  driver is needed only on other desktops. KDE and Sway were only tried in a container without a screen.
 - The new display turns with the device and follows the size of the app's window.
-- You choose which of your screens to mirror, on GNOME without a question from the desktop.
+- You choose which of your screens to mirror, on GNOME and KDE without a question from the desktop.
+- On GNOME and KDE the new display can be your main screen.
 - The data rate follows the connection while the picture runs, without a pause. The delay is measured and shown.
 - WayBeam tries the video encoders of the computer before it starts and takes the best one that works. Intel, AMD and
   NVIDIA encoders are supported, but were not tried on real hardware yet.
@@ -19,13 +20,14 @@ The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 4
 
 **From the device**
 
-- Fingers, a pen with pressure and tilt, a keyboard, a mouse and the on-screen keyboard use the computer. On GNOME and
-  KDE this needs no permission, except the pressure of a pen.
+- Fingers, a pen with pressure and tilt, a keyboard, a mouse and the on-screen keyboard use the computer. On GNOME,
+  KDE and Sway this needs no permission, except the pressure of a pen. On Sway fingers and pen work as a mouse.
 - The computer's sound can play on the device, and the clipboard can be shared.
 - Files go both ways: "Send to computer" in the share menu of Android, and dropping files on the device's card.
 
 **Every day**
 
+- A cable works also without Developer options on the device.
 - Pair over Wi-Fi with a QR code; known devices are found by themselves.
 - Start by itself when a device is connected, run in the background, start at login.
 - Polish and English.
