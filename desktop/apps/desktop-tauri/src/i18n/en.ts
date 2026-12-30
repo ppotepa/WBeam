@@ -238,6 +238,11 @@ export const en = {
   "notify.ended": "The picture on {name} stopped",
   "notify.failed": "{name} could not start",
 
+  "release.title": "New versions",
+  "release.tell": "Tell me about new versions",
+  "release.tellWhat": "Once a day {app} asks GitHub for the newest release. Nothing about you is sent.",
+  "release.newer": "Version {version} is out: github.com/ppotepa/WBeam/releases",
+
   "report.title": "Report a problem",
   "report.what": "Saves one text file with versions and logs to your Downloads. Names, addresses and serial numbers are replaced. Nothing is sent.",
   "report.button": "Save the report",

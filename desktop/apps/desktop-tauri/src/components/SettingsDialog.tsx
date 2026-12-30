@@ -150,6 +150,28 @@ function BackgroundSection(props: { readonly background: Background }) {
   );
 }
 
+export type Releases = {
+  readonly on: boolean;
+  // The version of a newer release, or nothing.
+  readonly newer: string;
+  readonly tell: (on: boolean) => void;
+};
+
+function ReleaseSection(props: { readonly releases: Releases }) {
+  return (
+    <section class="setting">
+      <h3>{t("release.title")}</h3>
+      <label class="choice">
+        <input type="checkbox" checked={props.releases.on} onChange={(e) => props.releases.tell(e.currentTarget.checked)} />
+        <span><strong>{t("release.tell")}</strong><small>{t("release.tellWhat")}</small></span>
+      </label>
+      <Show when={props.releases.newer}>
+        <p class="notice path" role="status">{t("release.newer", { version: props.releases.newer })}</p>
+      </Show>
+    </section>
+  );
+}
+
 function ReportSection(props: { readonly onReport: () => Promise<string> }) {
   const [busy, setBusy] = createSignal(false);
   const [saved, setSaved] = createSignal("");
@@ -235,6 +257,7 @@ export function SettingsDialog(props: {
   readonly driver: boolean;
   readonly background: Background;
   readonly onReport: () => Promise<string>;
+  readonly releases: Releases;
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
@@ -279,6 +302,7 @@ export function SettingsDialog(props: {
               </label>
             </div>
           </section>
+          <ReleaseSection releases={props.releases} />
           <ReportSection onReport={props.onReport} />
           <section class="setting">
             <h3>{t("settings.about")}</h3>

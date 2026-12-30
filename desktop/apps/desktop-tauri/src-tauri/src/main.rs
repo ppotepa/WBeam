@@ -8,6 +8,7 @@ mod branding;
 mod device_name;
 mod device_setup;
 mod process_timeout;
+mod release;
 mod report;
 mod service;
 mod stream_stats;
@@ -1307,6 +1308,7 @@ fn main() {
             background::set_start_at_login,
             background::notify_if_hidden,
             report::write_problem_report,
+            release::newer_release,
             adb_pair_device,
             adb_connect_device,
             adb_disconnect_device,

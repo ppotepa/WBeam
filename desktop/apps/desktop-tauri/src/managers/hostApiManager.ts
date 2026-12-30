@@ -290,6 +290,12 @@ export class HostApiManager {
     }
   }
 
+  // The answer can wait for GitHub; without one there is nothing to say.
+  async newerRelease(): Promise<string> {
+    return await withTimeout(invoke<string | null>("newer_release"), 15_000, "newer_release")
+      .catch(() => null) ?? "";
+  }
+
   async writeProblemReport(details: string, hide: string[]): Promise<string> {
     try {
       return await withTimeout(invoke<string>("write_problem_report", { details, hide }), 60_000, "write_problem_report");

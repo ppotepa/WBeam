@@ -243,6 +243,11 @@ export const pl: Catalogue = {
   "notify.ended": "Obraz na {name} się zatrzymał",
   "notify.failed": "Nie udało się uruchomić: {name}",
 
+  "release.title": "Nowe wersje",
+  "release.tell": "Informuj o nowych wersjach",
+  "release.tellWhat": "Raz dziennie {app} pyta GitHuba o najnowsze wydanie. Nic o Tobie nie jest wysyłane.",
+  "release.newer": "Jest wersja {version}: github.com/ppotepa/WBeam/releases",
+
   "report.title": "Zgłoś problem",
   "report.what": "Zapisuje w Pobranych jeden plik tekstowy z wersjami i dziennikami. Nazwy, adresy i numery seryjne są zastąpione. Nic nie jest wysyłane.",
   "report.button": "Zapisz raport",

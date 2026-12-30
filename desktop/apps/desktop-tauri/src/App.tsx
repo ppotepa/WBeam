@@ -52,6 +52,8 @@ export default function App() {
   const [background, setBackground] = createSignal(loadFlag("background"));
   const watch = createStreamWatch();
   const [known, setKnown] = createSignal(loadKnownDevices());
+  const [releaseCheck, setReleaseCheck] = createSignal(loadFlag("releaseCheck"));
+  const [newRelease, setNewRelease] = createSignal("");
 
   // Cards are keyed by serial. New battery or stream values update a card in
   // place instead of rebuilding it, which would drop keyboard focus.
@@ -192,6 +194,19 @@ export default function App() {
     if (connected) await wireless(() => api.disconnectWireless(connected.serial));
     setKnown(forgetDevice(device.id));
   }
+
+  function tellReleases(on: boolean): void {
+    saveFlag("releaseCheck", on);
+    setReleaseCheck(on);
+  }
+
+  // Asked when the user wants to know, and again when Settings open; the
+  // native side asks GitHub only once a day.
+  createEffect(() => {
+    settingsOpen();
+    if (!releaseCheck()) setNewRelease("");
+    else void api.newerRelease().then(setNewRelease);
+  });
 
   // What only the panel knows. The file is in English, for whoever reads it.
   function writeReport(): Promise<string> {
@@ -431,6 +446,7 @@ export default function App() {
           streamsActive={streamsActive()}
           driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== undefined}
           onReport={writeReport}
+          releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases }}
           background={{
             on: background(),
             keepRunning,
