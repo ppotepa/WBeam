@@ -20,7 +20,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Connects to the host's WBTP stream on port 5000, decodes H.264 or H.265 via
+ * Connects to the host's WBTP stream on the session's port, decodes H.264 or H.265 via
  * MediaCodec, and renders to a Surface. Automatically reconnects on disconnection.
  * See {@link WbtpProtocol}.
  */
@@ -61,7 +61,7 @@ public final class H264TcpPlayer {
     private static final int  NO_PRESENT_MIN_IN_FRAMES_FLUSH      = 12;
 
     // ── Instance fields ───────────────────────────────────────────────────────
-    private final int            port = HostApiClient.getSessionIdentity().streamSocketPort(isLoopback(HOST));
+    private final int            port = HostApiClient.getSessionIdentity().getStreamPort();
     private final Surface        surface;
     private final StatusListener statusListener;
 
