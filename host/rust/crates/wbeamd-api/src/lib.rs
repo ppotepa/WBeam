@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const VALID_ENCODERS: &[&str] = &["h264", "h265", "rawpng"];
+pub const VALID_ENCODERS: &[&str] = &["h264", "h265"];
 pub const VALID_CURSOR_MODES: &[&str] = &["hidden", "embedded", "metadata"];
 pub const DEFAULT_PROFILE: &str = "default";
 pub const ADAPTIVE_PROFILE: &str = "adaptive";
@@ -34,11 +34,6 @@ pub struct ActiveConfig {
     pub size: String,
     pub fps: u32,
     pub bitrate_kbps: u32,
-    pub debug_fps: u32,
-    /// All-Intra mode: gop=1, every frame is a full IDR keyframe.
-    /// Backward-compatible: missing in JSON deserializes to false.
-    #[serde(default)]
-    pub intra_only: bool,
 }
 
 impl ActiveConfig {
@@ -59,7 +54,6 @@ pub struct EffectiveRuntimeConfig {
     pub bitrate_kbps: u32,
     pub cursor_mode: String,
     pub gop: u32,
-    pub intra_only: bool,
     pub stream_mode: String,
     pub queue_max_buffers: u32,
     pub queue_max_time_ms: u32,
@@ -105,36 +99,6 @@ pub struct ClientMetricsRequest {
     /// low 32 bits = per-session sample counter.  Missing/null is silently OK.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct TuningStatus {
-    pub active: bool,
-    pub codec: String,
-    pub phase: String,
-    pub generation: u32,
-    pub total_generations: u32,
-    pub child: u32,
-    pub children_per_generation: u32,
-    pub score: f64,
-    pub best_score: f64,
-    pub note: String,
-    pub updated_unix_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct TuningStatusPatch {
-    pub clear: Option<bool>,
-    pub active: Option<bool>,
-    pub codec: Option<String>,
-    pub phase: Option<String>,
-    pub generation: Option<u32>,
-    pub total_generations: Option<u32>,
-    pub child: Option<u32>,
-    pub children_per_generation: Option<u32>,
-    pub score: Option<f64>,
-    pub best_score: Option<f64>,
-    pub note: Option<String>,
 }
 
 impl Default for ClientMetricsRequest {
@@ -189,8 +153,6 @@ pub struct ConfigPatch {
     pub size: Option<String>,
     pub fps: Option<u32>,
     pub bitrate_kbps: Option<u32>,
-    pub debug_fps: Option<u32>,
-    pub intra_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -358,8 +320,6 @@ pub struct MetricsSnapshot {
     pub backpressure_high_events: u64,
     pub backpressure_recover_events: u64,
     pub transport_runtime: TransportRuntimeSnapshot,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tuning: Option<TuningStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -469,7 +429,7 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, gnome, evdi or wayland_portal")]
     InvalidCaptureBackend(String),
 }
 
@@ -482,8 +442,6 @@ pub fn presets() -> BTreeMap<String, ActiveConfig> {
             size: size.to_string(),
             fps,
             bitrate_kbps,
-            debug_fps: 0,
-            intra_only: false,
         }
     }
 
@@ -532,9 +490,6 @@ pub fn validate_config_with_presets(
     // within backend-safe limits to avoid runtime panics on stream start.
     let bitrate_max = bitrate_cap_for_encoder(&cfg.encoder);
     cfg.bitrate_kbps = cfg.bitrate_kbps.clamp(1_000, bitrate_max);
-    cfg.debug_fps = cfg.debug_fps.clamp(0, 10);
-
-    apply_rawpng_limits(&mut cfg, w, h);
 
     Ok(cfg)
 }
@@ -572,36 +527,6 @@ fn validate_config_enums(cfg: &ActiveConfig) -> Result<(), ValidationError> {
     Ok(())
 }
 
-fn apply_rawpng_limits(cfg: &mut ActiveConfig, width: u32, height: u32) {
-    if cfg.encoder != "rawpng" {
-        return;
-    }
-    cfg.fps = cfg.fps.clamp(5, 20);
-
-    let (rw, rh) = clamp_rawpng_size(width, height);
-    cfg.size = format!("{rw}x{rh}");
-    cfg.intra_only = false;
-}
-
-fn clamp_rawpng_size(width: u32, height: u32) -> (u32, u32) {
-    let max_pixels: u32 = 1280 * 720;
-    let pixels = width.saturating_mul(height);
-    if pixels <= max_pixels {
-        return (width, height);
-    }
-
-    let scale = (max_pixels as f64 / pixels as f64).sqrt();
-    let mut rw = ((width as f64 * scale).floor() as u32).max(640);
-    let mut rh = ((height as f64 * scale).floor() as u32).max(360);
-    if rw % 2 == 1 {
-        rw -= 1;
-    }
-    if rh % 2 == 1 {
-        rh -= 1;
-    }
-    (rw, rh)
-}
-
 fn apply_patch_values(cfg: &mut ActiveConfig, patch: ConfigPatch) {
     if let Some(encoder) = patch.encoder {
         cfg.encoder = encoder;
@@ -617,12 +542,6 @@ fn apply_patch_values(cfg: &mut ActiveConfig, patch: ConfigPatch) {
     }
     if let Some(bitrate_kbps) = patch.bitrate_kbps {
         cfg.bitrate_kbps = bitrate_kbps;
-    }
-    if let Some(debug_fps) = patch.debug_fps {
-        cfg.debug_fps = debug_fps;
-    }
-    if let Some(intra_only) = patch.intra_only {
-        cfg.intra_only = intra_only;
     }
 }
 
@@ -739,8 +658,6 @@ mod tests {
             size: "1280x800".to_string(),
             fps: 60,
             bitrate_kbps,
-            debug_fps: 0,
-            intra_only: false,
         }
     }
 

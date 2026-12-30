@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use wbeamd_api::{validate_config, validate_config_with_presets, ActiveConfig, ConfigPatch};
+use wbeamd_api::{validate_config_with_presets, ActiveConfig, ConfigPatch};
 
 fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfig>) -> ActiveConfig {
     for key in ["default", "baseline"] {
@@ -24,24 +24,6 @@ fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfig>) -> Acti
 
 /// Read and validate `ActiveConfig` from `path`.  Returns `None` if the file
 /// is missing, unreadable, or fails validation.
-pub fn load_runtime_config(path: &Path) -> Option<ActiveConfig> {
-    let raw = fs::read_to_string(path).ok()?;
-    let parsed: ActiveConfig = serde_json::from_str(&raw).ok()?;
-
-    let patch = ConfigPatch {
-        profile: Some(parsed.profile),
-        encoder: Some(parsed.encoder),
-        cursor_mode: Some(parsed.cursor_mode),
-        size: Some(parsed.size),
-        fps: Some(parsed.fps),
-        bitrate_kbps: Some(parsed.bitrate_kbps),
-        debug_fps: Some(parsed.debug_fps),
-        intra_only: Some(parsed.intra_only),
-    };
-
-    validate_config(patch, &ActiveConfig::balanced_default()).ok()
-}
-
 pub fn load_runtime_config_with_presets(
     path: &Path,
     presets: &BTreeMap<String, ActiveConfig>,
@@ -58,8 +40,6 @@ pub fn load_runtime_config_with_presets(
         size: Some(parsed.size),
         fps: Some(parsed.fps),
         bitrate_kbps: Some(parsed.bitrate_kbps),
-        debug_fps: Some(parsed.debug_fps),
-        intra_only: Some(parsed.intra_only),
     };
 
     validate_config_with_presets(patch, &fallback, presets).ok()

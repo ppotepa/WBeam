@@ -38,7 +38,7 @@ pub fn open_telemetry_file(run_id: u64) -> Option<File> {
 
 fn open_in(dir: &Path, run_id: u64, now: SystemTime) -> Option<File> {
     std::fs::create_dir_all(dir).ok()?;
-    remove_old_runs(dir, now);
+    remove_week_old(dir, now, is_run_file);
     let stamp = utc_stamp(now);
     let mut options = OpenOptions::new();
     options.append(true).create_new(true);
@@ -58,12 +58,14 @@ fn open_in(dir: &Path, run_id: u64, now: SystemTime) -> Option<File> {
     None
 }
 
-fn remove_old_runs(dir: &Path, now: SystemTime) {
+/// Remove what was last written more than a week ago, of the files in `dir`
+/// whose names are `ours`.
+pub fn remove_week_old(dir: &Path, now: SystemTime, ours: fn(&str) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let ours = entry.file_name().to_str().is_some_and(is_run_file);
+        let ours = entry.file_name().to_str().is_some_and(ours);
         let old = entry.metadata().is_ok_and(|found| {
             found.is_file()
                 && found.modified().is_ok_and(|modified| {
@@ -98,6 +100,13 @@ fn is_run_file(name: &str) -> bool {
         [stamp, run, copy] => is_stamp(stamp) && digits(run) && digits(copy),
         _ => false,
     }
+}
+
+/// Such as `20261231`, in UTC.
+pub fn utc_day(time: SystemTime) -> String {
+    let mut stamp = utc_stamp(time);
+    stamp.truncate(8);
+    stamp
 }
 
 /// Such as `20261231T120005Z`. UTC, which needs no time zone database.

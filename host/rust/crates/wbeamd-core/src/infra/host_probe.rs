@@ -47,9 +47,6 @@ pub enum DesktopFlavor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
     WaylandPortal,
-    X11Gst,
-    /// Kernel-level EVDI virtual display (user-requested override, not auto-detected).
-    Evdi,
     UnsupportedHost,
 }
 
@@ -62,6 +59,8 @@ pub struct HostFacts {
     pub is_remote: bool,
     pub display: Option<String>,
     pub wayland_display: Option<String>,
+    /// GNOME can add a display itself and take input for it.
+    pub gnome_display: bool,
 }
 
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(5);
@@ -131,7 +130,6 @@ pub trait HostBackendResolver: Send + Sync {
 /// - Wayland -> Wayland Portal
 /// - X11 / tty / unknown -> no automatic capture backend
 /// EVDI is independently advertised when a real kernel DRM card is present.
-/// Legacy X11 types and implementation remain in source but are not defaults.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DefaultHostBackendResolver;
 
@@ -153,12 +151,15 @@ pub struct HostProbe {
     pub is_remote: bool,
     pub display: Option<String>,
     pub wayland_display: Option<String>,
+    pub gnome_display: bool,
 }
 
 impl HostProbe {
     /// Whether the desktop was not there yet, or is one that we don't know.
     fn is_incomplete(&self) -> bool {
         self.desktop == DesktopFlavor::Unknown
+            // GNOME's services can come up after the daemon.
+            || (self.desktop == DesktopFlavor::Gnome && !self.gnome_display)
             || matches!(self.session, SessionKind::Tty | SessionKind::Unknown)
     }
 
@@ -181,6 +182,7 @@ impl HostProbe {
             is_remote: facts.is_remote,
             display: facts.display.clone(),
             wayland_display: facts.wayland_display.clone(),
+            gnome_display: facts.gnome_display,
         }
     }
 
@@ -192,18 +194,17 @@ impl HostProbe {
         self.available_backends().contains(&backend)
     }
 
+    /// Why no capture backend can be used here, for the user.
     pub fn unsupported_reason(&self) -> String {
-        match self.capture_mode {
-            CaptureMode::WaylandPortal => "streaming is supported".to_string(),
-            CaptureMode::X11Gst => "Legacy X11 capture is unavailable in this release; use EVDI or Wayland Portal".to_string(),
-            CaptureMode::Evdi => "streaming is supported".to_string(),
-            CaptureMode::UnsupportedHost => format!(
-                "unsupported host environment: os={} session={} desktop={}",
-                self.os_name(),
-                self.session_name(),
-                self.desktop_name()
-            ),
+        if self.session == SessionKind::X11 {
+            return "WayBeam needs a Wayland session. Log out, choose a Wayland session on the login screen and try again.".to_string();
         }
+        format!(
+            "unsupported host environment: os={} session={} desktop={}",
+            self.os_name(),
+            self.session_name(),
+            self.desktop_name()
+        )
     }
 
     pub fn os_name(&self) -> &'static str {
@@ -242,16 +243,18 @@ impl HostProbe {
     pub fn capture_mode_name(&self) -> &'static str {
         match self.capture_mode {
             CaptureMode::WaylandPortal => "wayland_portal",
-            CaptureMode::X11Gst => "x11_gst",
-            CaptureMode::Evdi => "evdi",
             CaptureMode::UnsupportedHost => "unsupported_host",
         }
     }
 
-    /// Returns only the release-supported capture backends. X11 remains a
-    /// dormant legacy implementation and must not be advertised or selected.
+    /// The capture backends that a start can use.
     pub fn available_backends(&self) -> Vec<&'static str> {
-        release_backends(self.capture_mode, Self::evdi_device_available())
+        release_backends(
+            self.session,
+            self.capture_mode,
+            self.gnome_display,
+            Self::evdi_device_available(),
+        )
     }
 
     /// Reports usable EVDI capability only after a DRM card node exists.
@@ -265,8 +268,19 @@ impl HostProbe {
 
 // Pure release policy: keep backend advertisement independent of the
 // process environment so it can be tested without a DRM device.
-fn release_backends(default: CaptureMode, evdi_available: bool) -> Vec<&'static str> {
+fn release_backends(
+    session: SessionKind,
+    default: CaptureMode,
+    gnome_display: bool,
+    evdi_available: bool,
+) -> Vec<&'static str> {
     let mut backends = Vec::new();
+    if session == SessionKind::X11 {
+        return backends;
+    }
+    if gnome_display {
+        backends.push("gnome");
+    }
     if default == CaptureMode::WaylandPortal {
         backends.push("wayland_portal");
     }
@@ -288,6 +302,7 @@ mod known_host_tests {
             is_remote: false,
             display: None,
             wayland_display: None,
+            gnome_display: false,
         };
         HostProbe::from_facts(&facts, &DefaultHostBackendResolver)
     }
@@ -307,6 +322,8 @@ mod known_host_tests {
             assert!(is_due(&early, 6));
             assert!(!KnownHost::fixed(early.clone()).is_due(&early));
         }
+        // GNOME without its display services may still be starting.
+        assert!(is_due(&probe(SessionKind::Wayland, DesktopFlavor::Gnome), 6));
         let kde = probe(SessionKind::Wayland, DesktopFlavor::Kde);
         assert!(!is_due(&kde, 600));
         let host = KnownHost::fixed(probe(SessionKind::Tty, DesktopFlavor::Unknown));
@@ -327,6 +344,7 @@ mod release_capture_policy_tests {
             is_remote: false,
             display: None,
             wayland_display: None,
+            gnome_display: false,
         }
     }
 
@@ -334,21 +352,17 @@ mod release_capture_policy_tests {
     fn wayland_default_is_portal() {
         let probe = HostProbe::from_facts(&facts(SessionKind::Wayland), &DefaultHostBackendResolver);
         assert_eq!(probe.capture_mode, CaptureMode::WaylandPortal);
-        assert_eq!(release_backends(probe.capture_mode, false), vec!["wayland_portal"]);
+        assert_eq!(
+            release_backends(probe.session, probe.capture_mode, false, false),
+            vec!["wayland_portal"]
+        );
     }
 
     #[test]
-    fn x11_default_is_not_legacy_capture() {
+    fn an_x11_session_offers_nothing_and_asks_for_wayland() {
         let probe = HostProbe::from_facts(&facts(SessionKind::X11), &DefaultHostBackendResolver);
-        assert_eq!(probe.capture_mode, CaptureMode::UnsupportedHost);
-        assert!(release_backends(probe.capture_mode, false).is_empty());
-        assert_eq!(release_backends(probe.capture_mode, true), vec!["evdi"]);
-    }
-
-    #[test]
-    fn legacy_resolver_value_is_not_release_advertised() {
-        assert!(release_backends(CaptureMode::X11Gst, false).is_empty());
-        assert_eq!(release_backends(CaptureMode::X11Gst, true), vec!["evdi"]);
+        assert!(release_backends(probe.session, probe.capture_mode, true, true).is_empty());
+        assert!(probe.unsupported_reason().contains("needs a Wayland session"));
     }
 }
 
@@ -424,7 +438,6 @@ impl HostFacts {
         let desktop = detect_desktop(&env);
         let display = detect_x11_display(&env);
         let wayland_display = env.get("WAYLAND_DISPLAY").map(str::to_string);
-        // "remote" is used to guard backends that rely on real RandR outputs.
         // SSH by itself is not enough to mark the session as remote: developers often run
         // commands over SSH while targeting the local :0 Xorg session (no forwarding).
         let ssh = env::var_os("SSH_CONNECTION").is_some();
@@ -448,8 +461,31 @@ impl HostFacts {
             is_remote,
             display,
             wayland_display,
+            gnome_display: session == SessionKind::Wayland && gnome_display_available(),
         }
     }
+}
+
+/// Whether the session bus has Mutter's ScreenCast, new enough to add a
+/// display, and its RemoteDesktop.
+fn gnome_display_available() -> bool {
+    mutter_version("ScreenCast").is_some_and(|version| version >= 4)
+        && mutter_version("RemoteDesktop").is_some()
+}
+
+fn mutter_version(part: &str) -> Option<u32> {
+    let name = format!("org.gnome.Mutter.{part}");
+    let path = format!("/org/gnome/Mutter/{part}");
+    let output = Command::new("busctl")
+        .args(["--user", "--timeout=3", "get-property", &name, &path, &name, "Version"])
+        .output()
+        .ok()?;
+    // busctl prints the D-Bus type and the value: "i 4".
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .strip_prefix("i ")?
+        .parse()
+        .ok()
 }
 
 fn detect_os() -> HostOs {

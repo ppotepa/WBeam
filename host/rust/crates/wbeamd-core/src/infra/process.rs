@@ -1,61 +1,17 @@
 //! Stream-process lifecycle management.
 //!
-//! Handles spawning and terminating the `wbeamd-streamer` binary (or the
-//! legacy Python fallback), monitoring stdout/stderr and waiting for the
-//! child to exit.
+//! Terminating the `wbeamd-streamer` process and reading what it reports.
 
-use std::path::{Path, PathBuf};
 #[cfg(not(unix))]
 use std::process::Command as StdCommand;
-use std::process::Stdio;
 use std::time::Duration;
 
 #[cfg(unix)]
 use nix::sys::signal::{kill, Signal};
 #[cfg(unix)]
 use nix::unistd::Pid;
-use tokio::process::Command;
 use tokio::time::sleep;
-use wbeamd_api::ActiveConfig;
 use wbeamd_api::TransportRuntimeSnapshot;
-
-/// Build the command to launch the streamer for `cfg`.
-///
-/// Uses the compiled Rust binary at `<root>/host/rust/target/release/wbeamd-streamer`.
-pub fn build_streamer_command(
-    root: &Path,
-    cfg: &ActiveConfig,
-    stream_port: u16,
-) -> (Command, bool) {
-    #[cfg(windows)]
-    let rust_bin = root.join("host/rust/target/release/wbeamd-streamer.exe");
-    #[cfg(not(windows))]
-    let rust_bin = root.join("host/rust/target/release/wbeamd-streamer");
-    let mut cmd = Command::new(&rust_bin);
-    cmd.arg("--port")
-        .arg(stream_port.to_string())
-        .arg("--encoder")
-        .arg(&cfg.encoder)
-        .arg("--cursor-mode")
-        .arg(&cfg.cursor_mode)
-        .arg("--size")
-        .arg(&cfg.size)
-        .arg("--fps")
-        .arg(cfg.fps.to_string())
-        .arg("--bitrate-kbps")
-        .arg(cfg.bitrate_kbps.to_string())
-        .arg("--debug-fps")
-        .arg(cfg.debug_fps.to_string());
-    if cfg.intra_only {
-        cmd.arg("--intra-only");
-    }
-
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    (cmd, true)
-}
 
 /// Send SIGTERM then SIGKILL to `pid` with a short delay in between.
 pub async fn terminate_pid(pid: u32) {
@@ -170,16 +126,6 @@ pub fn build_revision() -> String {
     option_env!("WBEAM_BUILD_REV")
         .unwrap_or("0.1.3.dev00")
         .to_string()
-}
-
-/// Resolve the path to the Rust streamer binary.
-pub fn rust_streamer_bin(root: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        return root.join("host/rust/target/release/wbeamd-streamer.exe");
-    }
-    #[cfg(not(windows))]
-    root.join("host/rust/target/release/wbeamd-streamer")
 }
 
 #[cfg(test)]
