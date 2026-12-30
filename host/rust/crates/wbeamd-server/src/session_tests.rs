@@ -21,6 +21,8 @@ args="$*"
 while [ $# -gt 0 ]; do [ "$1" = "--port" ] && port="$2"; shift; done
 echo "$args" >> "$(dirname "$0")/args-$port"
 echo 'WBEAM_EVENT:{"event":"streaming_started","backend":"stub","port":0}'
+# With a client, the session does not look for its device.
+echo 'WBEAM_EVENT:{"event":"client_connected"}'
 exec sleep 30
 "#;
 
@@ -80,14 +82,6 @@ fn session(serial: &str, port: u16) -> SessionQuery {
         serial: Some(serial.to_string()),
         stream_port: Some(port),
         ..Default::default()
-    }
-}
-
-/// A start that needs no display backend on the machine running the tests.
-fn synthetic(serial: &str, port: u16) -> SessionQuery {
-    SessionQuery {
-        display_mode: Some("benchmark_game".to_string()),
-        ..session(serial, port)
     }
 }
 
@@ -161,7 +155,7 @@ fn launches(port: u16) -> Vec<String> {
 #[tokio::test]
 async fn reports_naming_another_port_leave_the_session_running() {
     let state = new_state();
-    let (status, _) = start(&state, synthetic("dev-a", 7101), json!({})).await;
+    let (status, _) = start(&state, session("dev-a", 7101), json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let before = wait_for(&state, "dev-a", "STREAMING").await;
 
@@ -182,7 +176,7 @@ async fn reports_naming_another_port_leave_the_session_running() {
 #[tokio::test]
 async fn late_reports_do_not_bring_a_stopped_session_back() {
     let state = new_state();
-    start(&state, synthetic("dev-b", 7111), json!({})).await;
+    start(&state, session("dev-b", 7111), json!({})).await;
     wait_for(&state, "dev-b", "STREAMING").await;
     stop(&state, session("dev-b", 7111)).await;
     assert!(registered(&state, "dev-b").await.is_none());
@@ -206,7 +200,7 @@ async fn apply_without_a_session_is_kept_for_the_next_start() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
 
     // The Android app starts with an empty body right after /apply.
-    start(&state, synthetic("dev-c", 7121), json!({})).await;
+    start(&state, session("dev-c", 7121), json!({})).await;
     wait_for(&state, "dev-c", "STREAMING").await;
     assert!(launches(7121)[0].contains("--fps 37"));
     stop(&state, session("dev-c", 7121)).await;
@@ -216,7 +210,7 @@ async fn apply_without_a_session_is_kept_for_the_next_start() {
 async fn a_report_with_an_unknown_serial_reaches_the_live_stream_on_its_port() {
     let state = new_state();
     let wireless = "adb-TESTPAD1-aB3dE9 (2)._adb-tls-connect._tcp";
-    start(&state, synthetic(wireless, 7131), json!({})).await;
+    start(&state, session(wireless, 7131), json!({})).await;
     wait_for(&state, wireless, "STREAMING").await;
 
     report(&state, session("TESTPAD1", 7131)).await;
@@ -241,7 +235,7 @@ async fn the_app_cannot_start_a_stream_for_nobody() {
     assert_eq!(resp["state"], "IDLE");
 
     // With one device in use, it continues with that one.
-    start(&state, synthetic("dev-n", 7191), json!({})).await;
+    start(&state, session("dev-n", 7191), json!({})).await;
     wait_for(&state, "dev-n", "STREAMING").await;
     let (status, resp) = start(&state, from_the_icon(), json!({})).await;
     assert_eq!((status, &resp["target_serial"]), (StatusCode::OK, &json!("dev-n")));
@@ -252,7 +246,7 @@ async fn the_app_cannot_start_a_stream_for_nobody() {
 async fn a_device_without_a_session_does_not_get_the_status_of_another() {
     let state = new_state();
     let unnamed = SessionQuery {
-        display_mode: Some("benchmark_game".to_string()),
+        display_mode: Some("duplicate".to_string()),
         ..Default::default()
     };
     start(&state, unnamed, json!({})).await;
@@ -270,8 +264,8 @@ async fn a_device_without_a_session_does_not_get_the_status_of_another() {
 async fn start_without_a_backend_keeps_the_one_in_use() {
     let state = new_state();
     let evdi = SessionQuery {
-        capture_backend: Some("evdi".to_string()),
-        ..synthetic("dev-d", 7141)
+        capture_backend: Some("wayland_portal".to_string()),
+        ..session("dev-d", 7141)
     };
     start(&state, evdi, json!({})).await;
     wait_for(&state, "dev-d", "STREAMING").await;
@@ -284,8 +278,7 @@ async fn start_without_a_backend_keeps_the_one_in_use() {
     let launches = launches(7141);
     assert_eq!(launches.len(), 2, "{launches:?}");
     for launch in &launches {
-        assert!(launch.contains("--capture-backend evdi"), "{launch}");
-        assert!(launch.contains("--benchmark-game"), "{launch}");
+        assert!(launch.contains("--capture-backend wayland-portal"), "{launch}");
     }
     stop(&state, session("dev-d", 7141)).await;
 }
@@ -294,8 +287,8 @@ async fn start_without_a_backend_keeps_the_one_in_use() {
 async fn moving_a_session_to_another_port_keeps_its_backend() {
     let state = new_state();
     let evdi = SessionQuery {
-        capture_backend: Some("evdi".to_string()),
-        ..synthetic("dev-e", 7151)
+        capture_backend: Some("wayland_portal".to_string()),
+        ..session("dev-e", 7151)
     };
     start(&state, evdi, json!({})).await;
     wait_for(&state, "dev-e", "STREAMING").await;
@@ -304,8 +297,7 @@ async fn moving_a_session_to_another_port_keeps_its_backend() {
     let health = wait_for(&state, "dev-e", "STREAMING").await;
     assert_eq!(health["stream_port"], 7152);
     let launch = &launches(7152)[0];
-    assert!(launch.contains("--capture-backend evdi"), "{launch}");
-    assert!(launch.contains("--benchmark-game"), "{launch}");
+    assert!(launch.contains("--capture-backend wayland-portal"), "{launch}");
     stop(&state, session("dev-e", 7152)).await;
 }
 
@@ -314,14 +306,14 @@ async fn an_unknown_backend_is_refused_before_it_touches_a_session() {
     let state = new_state();
     let bogus = |port| SessionQuery {
         capture_backend: Some("foo".to_string()),
-        ..synthetic("dev-f", port)
+        ..session("dev-f", port)
     };
     let (status, resp) = start(&state, bogus(7161), json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(resp["error"].as_str().unwrap().contains("'foo'"), "{resp}");
     assert!(registered(&state, "dev-f").await.is_none());
 
-    start(&state, synthetic("dev-f", 7161), json!({})).await;
+    start(&state, session("dev-f", 7161), json!({})).await;
     let before = wait_for(&state, "dev-f", "STREAMING").await;
     let (status, _) = start(&state, bogus(7162), json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -353,7 +345,7 @@ async fn a_slow_adb_neither_delays_the_answer_nor_loses_the_start() {
 #[tokio::test]
 async fn a_client_that_hangs_up_does_not_cut_a_restart_in_half() {
     let state = new_state();
-    start(&state, synthetic("dev-g", 7181), json!({})).await;
+    start(&state, session("dev-g", 7181), json!({})).await;
     let before = wait_for(&state, "dev-g", "STREAMING").await;
 
     // Killing the old streamer takes 300 ms; the client leaves earlier.
@@ -379,13 +371,13 @@ async fn a_client_that_hangs_up_does_not_cut_a_restart_in_half() {
 #[tokio::test]
 async fn a_start_that_loses_the_race_with_stop_gets_a_registered_session() {
     let state = new_state();
-    start(&state, synthetic("dev-h", 7191), json!({})).await;
+    start(&state, session("dev-h", 7191), json!({})).await;
     wait_for(&state, "dev-h", "STREAMING").await;
     // A stop closed the session but has not removed it from the registry yet.
     let closed = registered(&state, "dev-h").await.unwrap();
     closed.close().await.unwrap();
 
-    let (status, _) = start(&state, synthetic("dev-h", 7191), json!({})).await;
+    let (status, _) = start(&state, session("dev-h", 7191), json!({})).await;
     assert_eq!(status, StatusCode::OK);
     wait_for(&state, "dev-h", "STREAMING").await;
     let current = registered(&state, "dev-h").await.unwrap();
@@ -397,10 +389,10 @@ async fn a_start_that_loses_the_race_with_stop_gets_a_registered_session() {
 #[tokio::test]
 async fn a_second_device_asking_for_a_busy_port_gets_its_own() {
     let state = new_state();
-    start(&state, synthetic("dev-p", 7301), json!({})).await;
+    start(&state, session("dev-p", 7301), json!({})).await;
     let before = wait_for(&state, "dev-p", "STREAMING").await;
 
-    let (status, resp) = start(&state, synthetic("dev-q", 7301), json!({})).await;
+    let (status, resp) = start(&state, session("dev-q", 7301), json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let health = wait_for(&state, "dev-q", "STREAMING").await;
     assert_ne!(health["stream_port"], 7301);
@@ -423,12 +415,12 @@ async fn a_second_device_asking_for_a_busy_port_gets_its_own() {
 #[tokio::test]
 async fn a_dead_session_of_another_device_gives_up_its_port() {
     let state = new_state();
-    start(&state, synthetic("dev-r", 7311), json!({})).await;
+    start(&state, session("dev-r", 7311), json!({})).await;
     wait_for(&state, "dev-r", "STREAMING").await;
     let dead = registered(&state, "dev-r").await.unwrap();
     dead.stop().await.unwrap();
 
-    let (status, resp) = start(&state, synthetic("dev-s", 7311), json!({})).await;
+    let (status, resp) = start(&state, session("dev-s", 7311), json!({})).await;
     assert_eq!((status, &resp["stream_port"]), (StatusCode::OK, &json!(7311)));
     wait_for(&state, "dev-s", "STREAMING").await;
     let current = registered(&state, "dev-s").await.unwrap();
@@ -445,12 +437,12 @@ async fn a_dead_session_of_another_device_gives_up_its_port() {
 async fn a_session_started_without_a_port_never_takes_one_in_use() {
     let state = new_state();
     let second_port = BASE_STREAM_PORT + 3;
-    start(&state, synthetic("dev-t", second_port), json!({})).await;
+    start(&state, session("dev-t", second_port), json!({})).await;
     wait_for(&state, "dev-t", "STREAMING").await;
 
     let without_port = SessionQuery {
         stream_port: None,
-        ..synthetic("dev-u", 0)
+        ..session("dev-u", 0)
     };
     start(&state, without_port, json!({})).await;
     let health = wait_for(&state, "dev-u", "STREAMING").await;
@@ -464,12 +456,13 @@ async fn a_device_takes_over_the_session_on_its_port_that_has_no_device() {
     let state = new_state();
     let unnamed = SessionQuery {
         serial: None,
-        ..synthetic("", 7321)
+        display_mode: Some("duplicate".to_string()),
+        ..session("", 7321)
     };
     start(&state, unnamed, json!({})).await;
     let by_port = state.sessions.resolve_core(None, Some(7321)).await;
 
-    start(&state, synthetic("dev-v", 7321), json!({})).await;
+    start(&state, session("dev-v", 7321), json!({})).await;
     let current = registered(&state, "dev-v").await.unwrap();
     assert!(Arc::ptr_eq(&current, &by_port));
     stop(&state, session("dev-v", 7321)).await;
@@ -478,7 +471,7 @@ async fn a_device_takes_over_the_session_on_its_port_that_has_no_device() {
 #[tokio::test]
 async fn a_session_that_closed_by_itself_is_forgotten() {
     let state = new_state();
-    start(&state, synthetic("dev-w", 7331), json!({})).await;
+    start(&state, session("dev-w", 7331), json!({})).await;
     wait_for(&state, "dev-w", "STREAMING").await;
     // What the watchdog does when the device is gone; the registry is not told.
     registered(&state, "dev-w").await.unwrap().close().await.unwrap();
@@ -492,7 +485,7 @@ async fn a_session_that_closed_by_itself_is_forgotten() {
 #[tokio::test]
 async fn an_old_port_never_leads_to_another_devices_stream() {
     let state = new_state();
-    start(&state, synthetic("dev-x", 7341), json!({})).await;
+    start(&state, session("dev-x", 7341), json!({})).await;
     let before = wait_for(&state, "dev-x", "STREAMING").await;
     // The app remembers a port that by now serves another tablet.
     let stale = || session("dev-y", 7341);
@@ -523,7 +516,8 @@ async fn a_stream_of_no_device_is_still_found_by_its_port() {
     let state = new_state();
     let unnamed = SessionQuery {
         serial: None,
-        ..synthetic("", 7351)
+        display_mode: Some("duplicate".to_string()),
+        ..session("", 7351)
     };
     start(&state, unnamed, json!({})).await;
     let by_port = state.sessions.resolve_core(None, Some(7351)).await;
@@ -544,7 +538,7 @@ fn wireless_names(device: &str) -> [String; 2] {
 async fn a_stream_is_found_under_the_other_name_of_its_device() {
     let state = new_state();
     let [before, after] = wireless_names("TESTPADfound");
-    start(&state, synthetic(&before, 7361), json!({})).await;
+    start(&state, session(&before, 7361), json!({})).await;
     wait_for(&state, &before, "STREAMING").await;
 
     // The panel may ask for another port, or for none.
@@ -566,11 +560,11 @@ async fn a_start_under_a_new_name_replaces_the_stream_of_the_device() {
     for (device, first_port, next_port) in [("TESTPADsame", 7371, 7371), ("TESTPADmoved", 7381, 7389)] {
         let state = new_state();
         let [before, after] = wireless_names(device);
-        start(&state, synthetic(&before, first_port), json!({})).await;
+        start(&state, session(&before, first_port), json!({})).await;
         wait_for(&state, &before, "STREAMING").await;
         let old = registered(&state, &before).await.unwrap();
 
-        start(&state, synthetic(&after, next_port), json!({})).await;
+        start(&state, session(&after, next_port), json!({})).await;
         wait_for(&state, &after, "STREAMING").await;
         assert!(old.is_closed(), "two streams for one device");
         let new = registered(&state, &after).await.unwrap();
@@ -613,8 +607,8 @@ async fn two_starts_at_once_each_get_their_own_display() {
     let state = on_kde("pair", [7401, 7402]);
     let both = [("TESTPADfirst", 7401), ("TESTPADsecond", 7402)];
     tokio::join!(
-        start(&state, synthetic(both[0].0, both[0].1), json!({})),
-        start(&state, synthetic(both[1].0, both[1].1), json!({})),
+        start(&state, session(both[0].0, both[0].1), json!({})),
+        start(&state, session(both[1].0, both[1].1), json!({})),
     );
     let expected: HashMap<String, String> = both
         .iter()
@@ -637,7 +631,7 @@ async fn a_stop_while_a_start_waits_for_its_turn_wins() {
     let turn = state.kscreen.before_start().await.unwrap();
     // The answer does not wait for the turn.
     let asked = Instant::now();
-    let (status, _) = start(&state, synthetic("TESTPADqueued", 7411), json!({})).await;
+    let (status, _) = start(&state, session("TESTPADqueued", 7411), json!({})).await;
     assert_eq!(status, StatusCode::OK);
     assert!(asked.elapsed() < Duration::from_secs(3));
     // Long enough for a streamer that was started after all to say so.
@@ -652,7 +646,7 @@ async fn a_stop_while_a_start_waits_for_its_turn_wins() {
 #[tokio::test]
 async fn two_starts_at_once_on_a_busy_port_make_one_session() {
     let state = new_state();
-    start(&state, synthetic("dev-busy", 7421), json!({})).await;
+    start(&state, session("dev-busy", 7421), json!({})).await;
     wait_for(&state, "dev-busy", "STREAMING").await;
 
     let paused = state.sessions.paused().await;
@@ -681,7 +675,7 @@ async fn two_starts_at_once_on_different_ports_leave_one_session() {
 #[tokio::test]
 async fn a_start_that_waits_for_its_turn_does_not_undo_a_stop_in_progress() {
     let state = on_kde("torn-down", [7441, 7442]);
-    let query = synthetic("TESTPADtorn", 7441);
+    let query = session("TESTPADtorn", 7441);
     start(&state, query.clone(), json!({})).await;
     wait_for(&state, "TESTPADtorn", "STREAMING").await;
     let started = launches(7441).len();

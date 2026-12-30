@@ -851,25 +851,17 @@ async fn a_stream_with_a_client_stays_whatever_adb_says() {
 }
 
 #[tokio::test]
-async fn sessions_without_a_device_and_benchmarks_and_starts_are_left_alone() {
+async fn sessions_without_a_device_and_starts_are_left_alone() {
     let _adb = ADB_ANSWERS.read().await;
     let nobody = Session::build("nobody", None, &streaming_stub());
     nobody.stream().await;
-    let benchmark = Session::new("benchmark", "TESTPAD-bench", &streaming_stub());
-    let overrides = StartOverrides {
-        display_mode: Some("benchmark_game".to_string()),
-        ..Default::default()
-    };
-    benchmark.core.start_with(ConfigPatch::default(), overrides).await.unwrap();
-    benchmark.wait(1, STATE_STREAMING).await;
     let starting = Session::new("starting", "TESTPAD-starting", STREAMS);
     starting.start(ConfigPatch::default()).await;
     starting.wait(1, STATE_STARTING).await;
-    benchmark.unplug("TESTPAD-bench");
     starting.unplug("TESTPAD-starting");
 
     let far = far_ahead();
-    for session in [&nobody, &benchmark, &starting] {
+    for session in [&nobody, &starting] {
         session.check_at(far, 0).await;
         session.check_at(far, 30).await;
         assert!(!session.core.is_closed());

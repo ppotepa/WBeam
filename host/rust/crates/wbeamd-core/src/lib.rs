@@ -509,19 +509,12 @@ impl Default for LaunchRequest {
 }
 
 impl LaunchRequest {
-    fn is_benchmark(&self) -> bool {
-        self.display_mode.eq_ignore_ascii_case("benchmark_game")
-    }
-
     fn mode(&self) -> display_backends::DisplayMode {
-        if self.is_benchmark() {
-            return display_backends::DisplayMode::Duplicate;
-        }
         display_backends::normalize_requested_mode(Some(&self.display_mode))
     }
 
     fn is_landscape_only(&self, capture_backend: &str) -> bool {
-        !self.is_benchmark() && (self.mode().is_virtual() || capture_backend == "evdi")
+        self.mode().is_virtual() || capture_backend == "evdi"
     }
 }
 
@@ -549,7 +542,9 @@ impl StartOverrides {
         };
         let mut launch = current.clone();
         if let Some(mode) = given(&self.display_mode) {
-            launch.display_mode = DaemonCore::normalize_display_mode(Some(&mode)).to_string();
+            launch.display_mode = display_backends::normalize_requested_mode(Some(&mode))
+                .as_str()
+                .to_string();
         }
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
@@ -698,7 +693,6 @@ impl Inner {
     fn awaits_client(&self) -> bool {
         matches!(self.state.as_str(), STATE_STREAMING | STATE_RECONNECTING)
             && !self.client_connected
-            && !self.launch.is_benchmark()
     }
 
     fn reset_adaptation(&mut self) {
@@ -773,20 +767,6 @@ pub struct DaemonCore {
 }
 
 impl DaemonCore {
-    fn normalize_display_mode(mode: Option<&str>) -> &'static str {
-        if mode
-            .map(|v| {
-                let normalized = v.trim();
-                normalized.eq_ignore_ascii_case("benchmark_game")
-                    || normalized.eq_ignore_ascii_case("benchmark")
-            })
-            .unwrap_or(false)
-        {
-            return "benchmark_game";
-        }
-        display_backends::normalize_requested_mode(mode).as_str()
-    }
-
     /// `Ok(None)` is automatic selection.
     fn parse_capture_backend(raw: &str) -> Result<Option<&'static str>, ValidationError> {
         let name = raw.trim();
@@ -1742,14 +1722,7 @@ impl DaemonCore {
         inner.last_error = message;
     }
 
-    async fn ensure_start_supported(
-        &self,
-        benchmark_mode: bool,
-        capture_backend: &str,
-    ) -> Result<(), CoreError> {
-        if benchmark_mode {
-            return Ok(());
-        }
+    async fn ensure_start_supported(&self, capture_backend: &str) -> Result<(), CoreError> {
         // Never fall back silently: the *selected* backend has to be present.
         let host = self.host.get();
         if !matches!(capture_backend, "evdi" | "wayland_portal")
@@ -1902,11 +1875,7 @@ impl DaemonCore {
                 appsink_max_buffers: 0,
                 appsink_drop: false,
                 appsink_sync: false,
-                capture_backend: if launch.is_benchmark() {
-                    "benchmark_game".to_string()
-                } else {
-                    capture_backend.to_string()
-                },
+                capture_backend: capture_backend.to_string(),
                 parse_mode: "unknown".to_string(),
                 timeout_pull_ms: 0,
                 timeout_write_ms: 0,
@@ -2122,7 +2091,6 @@ impl DaemonCore {
         cfg: &ActiveConfig,
         launch_size: &str,
         dpi: Option<u32>,
-        benchmark_mode: bool,
         capture_backend: &str,
         wayland_virtual_source: bool,
         restore_token_file: &Path,
@@ -2158,9 +2126,6 @@ impl DaemonCore {
             });
         if let Some(dpi) = dpi {
             cmd.arg("--dpi").arg(dpi.to_string());
-        }
-        if benchmark_mode {
-            cmd.arg("--benchmark-game");
         }
         cmd.env_remove("WBEAM_OVERLAY_TEXT_FILE");
         cmd.stdin(Stdio::null())
@@ -2266,12 +2231,10 @@ impl DaemonCore {
         reason: StartReason,
         ticket: u64,
     ) -> Result<(), CoreError> {
-        let benchmark_mode = launch.is_benchmark();
         let requested_mode = launch.mode();
         let capture_backend =
             self.resolve_start_capture_backend(launch.capture_backend.as_deref());
-        self.ensure_start_supported(benchmark_mode, &capture_backend)
-            .await?;
+        self.ensure_start_supported(&capture_backend).await?;
         {
             // adb can take seconds; callers polling meanwhile must not see IDLE.
             let mut inner = self.inner.lock().await;
@@ -2317,9 +2280,9 @@ impl DaemonCore {
             "starting streamer process"
         );
         let wayland_virtual_source =
-            !benchmark_mode && capture_backend == "wayland_portal" && requested_mode.is_virtual();
+            capture_backend == "wayland_portal" && requested_mode.is_virtual();
         let restore_token_file = self.restore_token_file(wayland_virtual_source);
-        if capture_backend == "wayland_portal" && !benchmark_mode {
+        if capture_backend == "wayland_portal" {
             // Who asks for a mirror may want another screen than last time.
             // Automatic restarts and changed settings keep the choice.
             let choose_again = reason == StartReason::StartRequest && !wayland_virtual_source;
@@ -2332,7 +2295,6 @@ impl DaemonCore {
             &cfg,
             &launch_size,
             dpi,
-            benchmark_mode,
             &capture_backend,
             wayland_virtual_source,
             &restore_token_file,
@@ -2618,7 +2580,6 @@ impl DaemonCore {
     fn is_streaming_started_line(line: &str) -> bool {
         line.contains("Streaming Wayland screencast")
             || line.contains("Streaming EVDI capture")
-            || line.contains("Streaming benchmark game source")
     }
 
     fn mark_streaming_started(inner: &mut Inner) {
