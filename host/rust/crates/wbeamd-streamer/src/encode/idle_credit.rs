@@ -64,12 +64,9 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: u32, burst_ms: u32, fps: 
         let Some(enc) = encoder.upgrade() else {
             return gst::PadProbeReturn::Ok;
         };
-        // PipeWire repeats a frame with its old timestamp, so a live source needs
-        // the clock. A source that runs ahead of the clock counts by timestamps.
-        let pts = info.buffer().and_then(|buffer| buffer.pts());
-        let now_ns = (started.elapsed().as_nanos() as u64).max(pts.map_or(0, |pts| pts.nseconds()));
+        let now_ns = super::arrival_ns(started, info);
         let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let factor = state.0.frames_until(now_ns as i64).min(max_factor);
+        let factor = state.0.frames_until(now_ns).min(max_factor);
         if factor != state.1 {
             state.1 = factor;
             // The refill per frame follows the bitrate. The buffer is given in

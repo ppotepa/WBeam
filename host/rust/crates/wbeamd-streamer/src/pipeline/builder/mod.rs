@@ -8,9 +8,8 @@ mod runtime;
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc,
 };
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use gstreamer as gst;
@@ -20,7 +19,7 @@ use gstreamer_video as gst_video;
 
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
-use crate::encode::configure_encoder;
+use crate::encode::{configure_encoder, threads};
 
 use super::profile::BufferProfile;
 use caps::{raw_caps, sink_caps, source_hint_caps};
@@ -34,6 +33,7 @@ struct PipelineElements {
     scale: gst::Element,
     rate: Option<gst::Element>,
     caps1: gst::Element,
+    q2: gst::Element,
     enc: gst::Element,
     parse: gst::Element,
     sink: gst::Element,
@@ -52,7 +52,7 @@ impl PipelineElements {
             pipeline.add(rate)?;
         }
         pipeline.add(&self.caps1)?;
-        pipeline.add_many([&self.enc, &self.parse, &self.sink])?;
+        pipeline.add_many([&self.q2, &self.enc, &self.parse, &self.sink])?;
         Ok(())
     }
 
@@ -81,7 +81,7 @@ impl PipelineElements {
     }
 
     fn link_output_chain(&self) -> Result<()> {
-        gst::Element::link_many([&self.caps1, &self.enc, &self.parse, &self.sink])?;
+        gst::Element::link_many([&self.caps1, &self.q2, &self.enc, &self.parse, &self.sink])?;
         Ok(())
     }
 }
@@ -102,6 +102,7 @@ fn create_scale_element(cfg: &ResolvedConfig) -> Result<gst::Element> {
     // Use bilinear for streaming — lanczos (13-tap) wastes 15-25% CPU for
     // negligible visual difference at typical 1280×800 / 1920×1080 output.
     let _ = scale.set_property_from_str("method", "bilinear");
+    scale.set_property_from_str("n-threads", &threads().to_string());
     Ok(scale)
 }
 
@@ -114,6 +115,7 @@ fn create_pipeline_elements(
     let q1 = build_element("queue", "q1")?;
     let caps_src = build_element("capsfilter", "caps_src")?;
     let convert = build_element("videoconvert", "conv")?;
+    convert.set_property("n-threads", threads());
     let scale = create_scale_element(cfg)?;
     let rate = runtime
         .profile
@@ -121,6 +123,13 @@ fn create_pipeline_elements(
         .then(|| build_element("videorate", "rate"))
         .transpose()?;
     let caps1 = build_element("capsfilter", "caps1")?;
+    // Converting and encoding then run at the same time. The newest frame waits.
+    let q2 = build_element("queue", "q2")?;
+    q2.set_property("max-size-buffers", 1u32);
+    q2.set_property("max-size-bytes", 0u32);
+    q2.set_property("max-size-time", 0u64);
+    q2.set_property_from_str("leaky", "downstream");
+
     let enc_element = runtime.encoder_factory();
     let enc = build_element(enc_element, "enc")?;
     let parse = build_element(runtime.parse_factory(), "parse")?;
@@ -134,6 +143,7 @@ fn create_pipeline_elements(
         scale,
         rate,
         caps1,
+        q2,
         enc,
         parse,
         sink,
@@ -196,7 +206,9 @@ fn configure_appsink(
     appsink.set_sync(runtime.profile.appsink_sync);
     appsink.set_wait_on_eos(false);
     appsink.set_max_buffers(runtime.profile.appsink_buffers);
-    appsink.set_drop(runtime.profile.appsink_drop);
+    // Never drop an encoded frame here: later ones build on it, and nobody would
+    // know to ask for a full picture. A slow sender holds back the raw frames.
+    appsink.set_drop(false);
     Ok(appsink)
 }
 
@@ -263,51 +275,6 @@ pub fn on_first_encoded_frame(
     }
 }
 
-fn attach_wake_discont_force_key_probe(
-    elements: &PipelineElements,
-    runtime: &PipelineRuntime,
-    cfg: &ResolvedConfig,
-) {
-    if cfg.intra_only {
-        return;
-    }
-    let Some(probe_pad) = elements.caps1.static_pad("src") else {
-        return;
-    };
-    let Some(upstream_event_pad) = elements.sink.static_pad("sink") else {
-        return;
-    };
-
-    // x264enc does not limit the rate of requests itself, see encode/h264.rs.
-    let min_interval = Duration::from_secs(1);
-    let last_request_at = Arc::new(Mutex::new(Instant::now() - min_interval));
-    let encoder_backend = runtime.encoder_name.to_string();
-    let capture_backend = runtime.capture_backend_name.to_string();
-    let _ = probe_pad.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
-        let Some(buffer) = info.buffer() else {
-            return gst::PadProbeReturn::Ok;
-        };
-        if !buffer.flags().contains(gst::BufferFlags::DISCONT) {
-            return gst::PadProbeReturn::Ok;
-        }
-        let mut should_request = false;
-        if let Ok(mut guard) = last_request_at.lock() {
-            if guard.elapsed() >= min_interval {
-                *guard = Instant::now();
-                should_request = true;
-            }
-        }
-        if should_request {
-            let sent = push_keyframe_request(&upstream_event_pad);
-            println!(
-                "[wbeam] wake-discont => force-key-unit request sent={} encoder={} capture={}",
-                sent, encoder_backend, capture_backend
-            );
-        }
-        gst::PadProbeReturn::Ok
-    });
-}
-
 fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     println!(
         "[wbeam] encoder-select requested={} backend={} raw_format={} fps={} bitrate={}kbps gop={} intra_only={}",
@@ -324,7 +291,7 @@ fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
 fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     log_encoder_selection(cfg, runtime);
     println!(
-        "[wbeam-effective] requested_encoder={} resolved_backend={} raw_format={} size={}x{} fps={} bitrate_kbps={} cursor_mode={:?} gop={} intra_only={} stream_mode={:?} queue_max_buffers={} queue_max_time_ms={} appsink_max_buffers={} appsink_drop={} appsink_sync={} capture_backend={} parse_mode={} timeout_pull_ms={} timeout_write_ms={} timeout_disconnect={} videorate_drop_only={} pipewire_keepalive_ms={} portal_queue_leaky={} portal_queue_time_ns={}",
+        "[wbeam-effective] requested_encoder={} resolved_backend={} raw_format={} size={}x{} fps={} bitrate_kbps={} cursor_mode={:?} gop={} intra_only={} stream_mode={:?} queue_max_buffers={} queue_max_time_ms={} appsink_max_buffers={} appsink_sync={} capture_backend={} parse_mode={} timeout_pull_ms={} timeout_write_ms={} timeout_disconnect={} videorate_drop_only={} pipewire_keepalive_ms={} portal_queue_leaky={} portal_queue_time_ns={}",
         cfg.encoder,
         runtime.encoder_name,
         runtime.raw_format,
@@ -339,7 +306,6 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
         runtime.profile.queue_buffers,
         cfg.queue_max_time_ms.max(1),
         cfg.appsink_max_buffers.max(1),
-        runtime.profile.appsink_drop,
         runtime.profile.appsink_sync,
         runtime.capture_backend_name,
         runtime.parse_mode,
@@ -369,7 +335,6 @@ pub fn make_pipeline(
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
 
-    attach_wake_discont_force_key_probe(&elements, &runtime, cfg);
     let fps_counter = attach_fps_probe(&elements.sink);
     Ok((pipeline, appsink, fps_counter))
 }
@@ -392,7 +357,6 @@ mod tests {
             queue_buffers: 1,
             appsink_buffers: 1,
             queue_leaky: "downstream",
-            appsink_drop: true,
             appsink_sync: false,
             use_videorate,
             queue_time_ns: 8_000_000,

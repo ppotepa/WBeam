@@ -788,7 +788,8 @@ fn stream_to_client(
     drain_ultra_reconnect_queue(runtime, rx, queue_stats);
 
     // The cached keyframe shows a picture at once. The frames that follow
-    // depend on frames this client never got, so have the next one start afresh.
+    // depend on frames this client never got, so have the next one start afresh
+    // and send nothing before it: full pictures can be seconds apart.
     let mut seq = 0u32;
     if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq) {
         return err.to_string();
@@ -798,6 +799,7 @@ fn stream_to_client(
     request_keyframe();
     let mut repair = KeyframeRepair::new(Instant::now());
     let mut stats = SessionStats::new();
+    let mut awaits_keyframe = true;
 
     while !stop.load(Ordering::Acquire) {
         let Some(frame_result) = recv_frame(rx, queue_stats, runtime.pull_timeout_ms) else {
@@ -813,6 +815,14 @@ fn stream_to_client(
             stats.maybe_emit(fps_counter, queue_stats, seq);
             continue;
         };
+        awaits_keyframe &= !frame.is_key;
+        if awaits_keyframe {
+            // Ask again if the request got lost.
+            if repair.update(true, Instant::now()) {
+                request_keyframe();
+            }
+            continue;
+        }
         let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
             FrameSendOutcome::Sent => false,
             FrameSendOutcome::Continue => true,
@@ -1125,7 +1135,7 @@ mod tests {
             true
         };
         let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
-        tx.send(frame(false, 1, 1_000)).unwrap();
+        tx.send(frame(true, 1, 1_000)).unwrap();
         // So that a frame that was sent after all ends the session too.
         drop(tx);
         // Not Ultra, which throws away what was queued before the client came.
@@ -1337,6 +1347,29 @@ mod tests {
             assert_eq!((seq, is_key, payload.len()), (0, true, 5_000));
             assert_eq!(keyframe_requests.load(Ordering::Relaxed), client_number);
         }
+    }
+
+    #[test]
+    fn a_new_client_gets_no_picture_that_builds_on_one_it_never_saw() {
+        init_gst();
+        let (host, mut client) = narrow_connection();
+        let reader = thread::spawn(move || {
+            use std::io::Read;
+            client.read_exact(&mut [0u8; 24]).unwrap();
+            [read_frame(&mut client), read_frame(&mut client)]
+        });
+        let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        // Stable keeps what is queued: two changes of an old picture, then a
+        // full one and a change of it.
+        for (is_key, fill) in [(false, 1), (false, 2), (true, 3), (false, 4)] {
+            tx.send(frame(is_key, fill, 100)).unwrap();
+        }
+        drop(tx);
+        let runtime = SenderRuntime { stream_mode: StreamMode::Stable, ..test_runtime() };
+        serve(host, runtime, &rx, false, &|| true);
+        let [first, second] = reader.join().unwrap();
+        assert_eq!((first.0, first.1, first.2[0]), (0, true, 3));
+        assert_eq!((second.0, second.1, second.2[0]), (1, false, 4));
     }
 
     #[test]
