@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The inset keeps the mark inside what every shape of launcher icon shows. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_background" />
+    <foreground>
+        <inset
+            android:drawable="@drawable/ic_mark"
+            android:inset="27.8%" />
+    </foreground>
+    <monochrome>
+        <inset
+            android:drawable="@drawable/ic_mark_mono"
+            android:inset="27.8%" />
+    </monochrome>
+</adaptive-icon>

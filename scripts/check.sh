@@ -15,7 +15,8 @@ check_scripts() {
 check_panel() { (cd "$PANEL" && npm ci && npm test && npm run build); }
 check_host() { cargo test --locked --manifest-path host/rust/Cargo.toml --workspace; }
 check_native() { cargo test --locked --manifest-path "$PANEL/src-tauri/Cargo.toml"; }
-check_app() { (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug); }
+# Lint finds what the tests cannot, such as a call that Android 5 does not have.
+check_app() { (cd android && bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug); }
 
 [[ $# -gt 0 ]] || set -- scripts panel host native app
 for part in "$@"; do

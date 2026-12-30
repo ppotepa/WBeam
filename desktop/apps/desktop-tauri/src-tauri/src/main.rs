@@ -25,7 +25,7 @@ use crate::device_setup::{
     pairing_qr,
 };
 use crate::service::{
-    service_install, service_ready_for_device_actions, service_start, service_status, service_stop,
+    service_install, service_ready_for_device_actions, service_start, service_status, service_stop, service_update,
     service_uninstall,
 };
 use crate::stream_stats::device_stream_stats;
@@ -1436,7 +1436,8 @@ fn main() {
             service_install,
             service_uninstall,
             service_start,
-            service_stop
+            service_stop,
+            service_update
         ])
         .run(tauri::generate_context!())
         .expect("failed to run tauri app");

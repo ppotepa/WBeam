@@ -21,6 +21,12 @@
     <string name="screen_error_title">The computer reported a problem</string>
     <string name="screen_error_text">%2$s Start again in %1$s on the computer.</string>
     <string name="screen_error_unknown_text">The picture could not start or stopped unexpectedly. Start again in %1$s on the computer.</string>
+    <string name="screen_cable_title">Connected by cable</string>
+    <string name="screen_cable_text">In %1$s on the computer, connect this device and start the picture.</string>
+    <string name="screen_cable_busy_title">The cable cannot be used</string>
+    <string name="screen_cable_busy_text">Another connection to a computer is in the way. Turn off wireless debugging, then unplug the cable and plug it in again.</string>
+    <string name="screen_cable_broken_title">The cable connection broke</string>
+    <string name="screen_cable_broken_text">Unplug the cable, plug it in again and connect from %1$s on the computer.</string>
     <string name="screen_unknown_host">the computer</string>
     <string name="screen_try_again">Try again</string>
     <string name="screen_details_show">Details</string>

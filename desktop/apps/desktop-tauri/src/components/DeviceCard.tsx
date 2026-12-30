@@ -49,7 +49,7 @@ export function DeviceCard(props: {
   const facts = () => [
     isWirelessSerial(props.device.serial) ? "Wi-Fi" : "USB",
     `${props.device.platform} ${props.device.osVersion}`.trim(),
-    (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", " × "),
+    (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", "\u00a0×\u00a0"),
   ].filter(Boolean).join(", ");
   // A start installs or updates the app first.
   const canStart = () => ["ready", "failed", "needs-app", "needs-update"].includes(stage());

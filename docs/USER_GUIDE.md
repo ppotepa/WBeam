@@ -135,7 +135,7 @@ Press **Options** on the card. Changes apply the next time you start.
 | **Picture size** | **Match the device** is the sharpest. A smaller size needs less data and less work, so try it when the picture is not smooth. A device that can't play video as large as its screen gets the largest size it can play. |
 | **Video format** | **H.264** works on every device. **H.265** needs less data, but the computer has to encode it and the device has to play it. |
 | **Screen to mirror** | Which of your screens the device shows, on GNOME. |
-| **Extend desktop using** | **Automatic** takes your desktop's own way if it has one, then the EVDI driver or the desktop's screen sharing. |
+| **Extend desktop using** | **Automatic** takes your desktop's own way if it has one, then the EVDI driver or your desktop's **Screen sharing**. |
 | **Make it the main screen** | Moves the top bar and the app menu to the device while it is connected. If you move the bar yourself, it stays where you put it. |
 | **Touch controls this computer** | Fingers, pen, keyboard and mouse of this device. |
 | **Sound and sharing** | See [above](#sound-clipboard-and-files). |
@@ -149,7 +149,7 @@ Press **Options** on the card. Changes apply the next time you start.
 
 - **Background service** sends the pictures. It runs only for your user account and starts with your session.
 - **Touch, pen and keyboard** gives the permission described above and switches GNOME's on-screen keyboard.
-- **Virtual display driver** checks and installs the [EVDI driver](DRIVER.md). GNOME and KDE don't need it.
+- **Virtual display driver (EVDI)** checks and installs the [EVDI driver](DRIVER.md). GNOME and KDE don't need it.
 - **Background.** WayBeam can keep running when you close its window, and start when you log in. Both are needed for
   devices that start when they are connected.
 - **New versions** asks GitHub once a day whether there is a newer version. It is off at first.

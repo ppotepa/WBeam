@@ -22,7 +22,10 @@ public final class ConnectionScreen {
         CODEC_UNSUPPORTED(R.string.screen_codec_title, R.string.screen_codec_text, false, false),
         SIZE_UNSUPPORTED(R.string.screen_size_title, R.string.screen_size_text, false, false),
         HOST_ERROR(R.string.screen_error_title, R.string.screen_error_text, false, false),
-        HOST_ERROR_UNKNOWN(R.string.screen_error_title, R.string.screen_error_unknown_text, false, false);
+        HOST_ERROR_UNKNOWN(R.string.screen_error_title, R.string.screen_error_unknown_text, false, false),
+        CABLE_WAITING(R.string.screen_cable_title, R.string.screen_cable_text, false, false),
+        CABLE_PORT_BUSY(R.string.screen_cable_busy_title, R.string.screen_cable_busy_text, false, false),
+        CABLE_BROKEN(R.string.screen_cable_broken_title, R.string.screen_cable_broken_text, false, false);
 
         public final int title;
         public final int text;
@@ -51,6 +54,8 @@ public final class ConnectionScreen {
         public String hostName;
         public LocalVideoState video;
         public long nowMs;
+        /** What the cable without USB debugging has to say instead, or null. */
+        public Kind cable;
     }
 
     public final Kind kind;
@@ -66,6 +71,9 @@ public final class ConnectionScreen {
     public static ConnectionScreen resolve(Input in) {
         if (in.video.isShowing()) {
             return of(Kind.HIDDEN);
+        }
+        if (in.cable != null) {
+            return of(in.cable);
         }
         if (!in.reachable) {
             return of(in.polled ? Kind.NOT_FOUND : Kind.LOOKING);
