@@ -1,8 +1,7 @@
 # The EVDI display driver
 
-Most computers do not need this driver. GNOME 43 and newer adds the display for WayBeam itself, and KDE Plasma 6
-does so after a question. The driver is for desktops that can do neither. It is a kernel module, so it has to be
-built for each kernel.
+Most computers do not need this driver. GNOME 43 and newer, KDE Plasma 6 and Sway add the display for WayBeam
+themselves. The driver is for other desktops. It is a kernel module, so it has to be built for each kernel.
 
 ## Install
 
@@ -12,7 +11,8 @@ From a source checkout:
 ./install-waybeam --backend evdi
 ```
 
-With an installed package, press **Settings > Install driver** in the panel, or run
+With an installed package, open **Settings** in the panel and press **Install driver** under **Display driver
+(EVDI)**, or run
 `sudo waybeam deps virtual install --yes`.
 
 Then restart the picture. In **Options > Extend desktop using** you can choose the driver for one device.
