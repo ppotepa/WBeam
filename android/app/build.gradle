@@ -118,6 +118,13 @@ android {
 
 }
 
+// Without instrumented tests there is no variant for them: lint would fetch its libraries.
+androidComponents {
+    beforeVariants(selector().all()) {
+        it.enableAndroidTest = file('src/androidTest').exists()
+    }
+}
+
 // Fail closed if a release task was requested without independent signing.
 gradle.taskGraph.whenReady { graph ->
     if (graph.hasTask(":app:assembleRelease") || graph.hasTask(":app:bundleRelease")) {

@@ -9,7 +9,7 @@ newer (`minSdk 21`, `targetSdk 35`), Java, application id `com.wbeam`.
 ```bash
 ./waybeam android build        # the APK
 ./waybeam android deploy-all   # build, install and start on every connected device
-scripts/check.sh app           # unit tests and an APK build, as GitHub does
+scripts/check.sh app           # unit tests, APK build and lint, as GitHub does
 ```
 
 See [build and start](../docs/DEVELOPMENT.md#build-and-start). App, panel and service must come
