@@ -40,6 +40,8 @@ panel="$PANEL_DIR/src-tauri/target/release/wbeam-desktop-tauri"
 # At login there is no time and no terminal for a build.
 if [[ "$mode" == build || ! -x "$panel" || " $* " != *' --hidden '* ]]; then
   need_node
+  # npm says nothing for a long while.
+  [[ -x "$panel" ]] || echo "[desktop] Building the panel. The first time takes several minutes."
   if [[ ! -d node_modules || package-lock.json -nt node_modules ]]; then npm ci; fi
   if [[ ! -f dist/index.html || -n "$(find src index.html package-lock.json vite.config.* -newer dist/index.html -print -quit)" ]]; then
     npm run build
