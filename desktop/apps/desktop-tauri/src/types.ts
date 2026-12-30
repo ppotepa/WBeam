@@ -19,6 +19,8 @@ export type DeviceBasic = {
   apkMatchesDaemon: boolean;
   streamPort: number;
   streamState: string;
+  // Set for a device on the cable without USB debugging (Android Open Accessory).
+  usbState?: "available" | "asking" | "no-app" | "ready" | "no-permission" | null;
 };
 
 export type DevicesBasicResponse = {

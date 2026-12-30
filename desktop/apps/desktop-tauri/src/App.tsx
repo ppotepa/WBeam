@@ -202,6 +202,7 @@ export default function App() {
     );
     for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
     for (const device of seen.prepare) void api.preparePorts(device);
+    for (const device of seen.connect) void session.connectUsb(device);
     if (seen.start) void start(seen.start.serial, optionsOf(seen.start.serial).lastUse, { automatic: true });
   });
 
@@ -244,7 +245,8 @@ export default function App() {
       ...errors,
     ].join("\n");
     const hide = [
-      ...session.devices().flatMap((d) => [d.serial, d.deviceId]),
+      // The log names a device without USB debugging with and without "usb:".
+      ...session.devices().flatMap((d) => [d.serial, d.deviceId, d.serial.replace(/^usb:/, "")]),
       ...session.unreadyDevices().map((d) => d.serial),
       ...known().flatMap((d) => [d.serial, d.id]),
     ];
@@ -283,7 +285,9 @@ export default function App() {
     const cardAt = (at: { x: number; y: number }) =>
       document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>("[data-serial]")?.dataset.serial;
     // Under an open dialog a drop has no place to go.
-    const stopDrops = api.onFileDrop((drag) => void files.drag(drag, cardAt, document.querySelector("dialog[open]") ? [] : serials()))
+    // Sending files needs adb.
+    const takesFiles = () => serials().filter((serial) => !findDevice(serial)?.usbState);
+    const stopDrops = api.onFileDrop((drag) => void files.drag(drag, cardAt, document.querySelector("dialog[open]") ? [] : takesFiles()))
       .catch((err: unknown) => console.warn(err));
     onCleanup(() => void stopDrops.then((stop) => stop?.()));
 
@@ -388,7 +392,13 @@ export default function App() {
 
           <Show
             when={serials().length > 0}
-            fallback={<ConnectGuide waiting={session.unreadyDevices().length === 0} onWireless={() => setWirelessOpen(true)} />}
+            fallback={(
+              <ConnectGuide
+                waiting={session.unreadyDevices().length === 0}
+                onWireless={() => setWirelessOpen(true)}
+                onReleases={() => void api.openReleasePage()}
+              />
+            )}
           >
             <Show when={eligible().length > 1}>
               <Show
@@ -422,6 +432,8 @@ export default function App() {
                           onReplace={replaceStart(serial)}
                           onStart={(use) => void start(serial, use)}
                           onStop={() => stop(device())}
+                          onConnect={() => void session.connectUsb(device())}
+                          onReleases={() => void api.openReleasePage()}
                           onOptions={() => setOptionsFor(serial)}
                           transfer={files.transfers()[serial]}
                           dropping={files.dropOn() === serial}

@@ -36,6 +36,9 @@ export function DeviceCard(props: {
   readonly onReplace?: () => void;
   readonly onStart: (use: SessionUse) => void;
   readonly onStop: () => void;
+  // For a cable without USB debugging: switch it over, and get the app.
+  readonly onConnect: () => void;
+  readonly onReleases: () => void;
   readonly onOptions: () => void;
   readonly transfer?: Transfer;
   // Files are dragged over this card.
@@ -46,10 +49,17 @@ export function DeviceCard(props: {
 }) {
   const titleId = createUniqueId();
   const stage = () => props.view.stage;
+  const cable = () => Boolean(props.device.usbState);
+  const link = () => {
+    if (cable()) return t("card.cableFact");
+    return isWirelessSerial(props.device.serial) ? "Wi-Fi" : "USB";
+  };
   const facts = () => [
-    isWirelessSerial(props.device.serial) ? "Wi-Fi" : "USB",
+    link(),
     `${props.device.platform} ${props.device.osVersion}`.trim(),
-    (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", "\u00a0×\u00a0"),
+    // Without USB debugging the size is only known once the app answers.
+    props.device.maxResolution === "unknown" ? ""
+      : (landscapeSize(props.device.maxResolution) ?? props.device.maxResolution).replace("x", "\u00a0×\u00a0"),
   ].filter(Boolean).join(", ");
   // A start installs or updates the app first.
   const canStart = () => ["ready", "failed", "needs-app", "needs-update"].includes(stage());
@@ -68,10 +78,12 @@ export function DeviceCard(props: {
           <h2 id={titleId} title={props.device.serial}>{props.device.model}</h2>
           <p>
             {facts()}
-            <span class="battery" title={t(props.device.batteryCharging ? "card.charging" : "card.battery")}>
-              <BatteryIcon level={props.device.batteryLevel} charging={props.device.batteryCharging} />
-              {props.device.batteryPercent}
-            </span>
+            <Show when={!cable()}>
+              <span class="battery" title={t(props.device.batteryCharging ? "card.charging" : "card.battery")}>
+                <BatteryIcon level={props.device.batteryLevel} charging={props.device.batteryCharging} />
+                {props.device.batteryPercent}
+              </span>
+            </Show>
           </p>
         </div>
         <button
@@ -99,6 +111,15 @@ export function DeviceCard(props: {
       <Show when={replaces()}>
         <button class="btn primary wide" onClick={() => props.onReplace?.()}>{t("card.replaceApp")}</button>
         <p class="hint">{t("card.replaceHint")}</p>
+      </Show>
+
+      <Show when={stage() === "cable-connect"}>
+        <button class="btn primary wide" onClick={() => props.onConnect()} aria-label={t("card.connectNamed", { name: props.device.model })}>
+          {t("card.connect")}
+        </button>
+      </Show>
+      <Show when={stage() === "cable-connect" || props.device.usbState === "no-app"}>
+        <button class="btn quiet" type="button" onClick={() => props.onReleases()}>{t("guide.releases")}</button>
       </Show>
 
       <Show when={canStart() && !replaces()}>
@@ -158,7 +179,7 @@ export function DeviceCard(props: {
           </>
         )}
       </Show>
-      <Show when={!props.transfer?.running}>
+      <Show when={!props.transfer?.running && !cable()}>
         <div class="row">
           <button class="btn quiet" type="button" onClick={() => props.onSendFile()} title={t("files.orDrop")}>
             <Paperclip size={16} />

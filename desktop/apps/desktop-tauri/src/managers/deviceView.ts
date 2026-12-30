@@ -3,10 +3,12 @@ import type { DeviceBasic, SessionUse, StreamStats } from "../types";
 import type { SupportedCaptureBackend } from "./backendPolicy";
 import { plainError } from "./uiText";
 
-export type DeviceActionKind = "connect" | "disconnect" | "install";
+export type DeviceActionKind = "connect" | "disconnect" | "install" | "usb";
 
 export type DeviceStage =
   | "waiting-service"
+  | "cable-connect"
+  | "cable-wait"
   | "needs-app"
   | "needs-update"
   | "no-capture"
@@ -93,6 +95,19 @@ export function formatStreamStats(stats: StreamStats): string {
   return parts.join(", ");
 }
 
+// Without USB debugging the cable is switched over first. Then the card is like any other.
+function cableView(state: DeviceBasic["usbState"]): DeviceView | null {
+  if (state === "available") {
+    return view("cable-connect", "neutral", "state.cableAvailable", t("state.cableAvailableDetail"));
+  }
+  if (state === "asking") return view("cable-wait", "busy", "state.cableAsking", t("state.cableAskingDetail"));
+  if (state === "no-app") return view("cable-wait", "warn", "state.cableNoApp", t("state.cableNoAppDetail"));
+  if (state === "no-permission") {
+    return view("cable-wait", "warn", "state.cableNoPermission", t("state.cableNoPermissionDetail"));
+  }
+  return null;
+}
+
 // One place decides what a device card says. The card renders exactly one
 // main action for each stage.
 export function describeDevice(input: DeviceViewInput): DeviceView {
@@ -103,6 +118,7 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
     return view("working", "busy", "state.starting", detail);
   }
   if (pending === "disconnect") return view("working", "busy", "state.stopping");
+  if (pending === "usb") return view("working", "busy", "state.switching", t("state.cableAskingDetail"));
 
   if (!input.serviceActive) return view("waiting-service", "neutral", "state.waitService", t("state.waitServiceDetail"));
 
@@ -124,6 +140,8 @@ export function describeDevice(input: DeviceViewInput): DeviceView {
       break;
   }
 
+  const cable = cableView(device.usbState);
+  if (cable) return cable;
   // Both starts put the app in order first, so neither is a fault.
   if (!device.apkInstalled) return view("needs-app", "neutral", "state.needsApp", t("state.needsAppDetail"));
   if (!input.daemonVersion) return view("waiting-service", "neutral", "state.serviceSilent", t("state.serviceSilentDetail"));
@@ -155,6 +173,7 @@ export function connectBlockReason(input: ConnectBlockInput): string {
   if (busyActions.some((entry) => entry.startsWith(`${device.serial}:`))) return t("block.busy");
   if (!input.serviceActive) return t("block.serviceOff");
   if (!input.daemonVersion) return t("block.serviceSilent");
+  if (device.usbState && device.usbState !== "ready") return t("block.cableNotReady");
   if (!device.apkInstalled) return t("block.noApp");
   if (!device.apkMatchesDaemon) return t("block.oldApp");
   if (isSessionActive(device.streamState)) return t("block.inUse");
@@ -167,7 +186,8 @@ export function connectBlockReason(input: ConnectBlockInput): string {
 }
 
 export function isWirelessSerial(serial: string): boolean {
-  return /:\d+$/.test(serial) || serial.includes("._adb-tls-connect.");
+  // "usb:..." names a cable without USB debugging, also when it ends in digits.
+  return !serial.startsWith("usb:") && (/:\d+$/.test(serial) || serial.includes("._adb-tls-connect."));
 }
 
 export function unreadyDeviceHint(state: string): string {

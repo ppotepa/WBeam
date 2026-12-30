@@ -84,3 +84,19 @@ test("a device starts by itself only if asked to, and mirrors only where the des
   assert.equal(startsByItself({ autoStart: true, lastUse: "mirror" }, portal), false);
   assert.equal(startsByItself({ autoStart: false, lastUse: "extend" }, portal), false);
 });
+
+test("a device without USB debugging that starts by itself is switched over once, then started", () => {
+  const { look } = watcher();
+  const cable = (usbState) => ({ ...idle, serial: "usb:TESTPAD1", usbState });
+  const ready = (device) => device.usbState === "ready";
+  const first = look([cable("available")], yes, ready);
+  assert.equal(first.connect.length, 1);
+  assert.equal(first.start, undefined);
+  assert.deepEqual(first.prepare, []);
+  // Not asked again while it stays, for example after a refused question.
+  assert.equal(look([cable("available")], yes, ready).connect.length, 0);
+  assert.equal(look([cable("ready")], yes, ready).start?.serial, "usb:TESTPAD1");
+  look([], yes, ready);
+  assert.equal(look([cable("available")], yes, ready).connect.length, 1);
+  assert.equal(watcher().look([cable("available")], () => false, ready).connect.length, 0);
+});

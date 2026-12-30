@@ -1182,6 +1182,18 @@ fn device_connect_blocking(
         connect_log(&serial, port, &format!("the service uses port {port}; connecting the app again"));
         let key = touch::prepare(port, device_id.as_deref().unwrap_or(&serial), allowed)?;
         adb_prepare_connect(&serial, port, &key)?;
+        // Over the cable the service sends the key, from the new session file.
+        if adb::is_cable(&serial) {
+            daemon_start_connect(
+                &serial,
+                stream_port,
+                port,
+                &normalized_mode,
+                &start_patch,
+                Some(supported_backend),
+                monitor.as_deref().filter(|_| !extends && supported_backend == "gnome"),
+            )?;
+        }
         effective_stream_port = port;
     }
     ui_service_log(
@@ -1198,6 +1210,29 @@ fn device_connect_blocking(
         &format!("device_connect ok response='{}'", resp),
     );
     Ok(resp)
+}
+
+/// "Connect" for a device on the cable without USB debugging: the service
+/// switches it over, and its app answers.
+#[tauri::command]
+async fn usb_connect(serial: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service_ready_for_device_actions()?;
+        let id = encode_query_component(&serial);
+        let url = format!("http://127.0.0.1:{}/v1/usb-connect?id={id}", wbeam_control_port());
+        let output = curl()
+            .args(["-fsS", "--max-time", "5", "-X", "POST", &url])
+            .output()
+            .map_err(|e| format!("curl failed: {e}"))?;
+        adb::invalidate_devices_cache();
+        if !output.status.success() {
+            connect_log(&serial, 0, &format!("usb-connect failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+            return Err("@usb-connect-failed".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("usb_connect worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1410,6 +1445,7 @@ fn main() {
             virtual_install_deps_status,
             device_connect,
             device_disconnect,
+            usb_connect,
             device_install_app,
             device_stream_stats,
             touch::touch_allow,
