@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+
 env:
   WBEAM_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
@@ -36,6 +39,7 @@ jobs:
           WBEAM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           WBEAM_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
         run: |
+          [[ -n "$KEYSTORE" ]] || { echo "::error::The secret ANDROID_KEYSTORE_BASE64 is missing, see docs/RELEASING.md"; exit 1; }
           base64 -d <<< "$KEYSTORE" > "$WBEAM_ANDROID_KEYSTORE_PATH"
           bash scripts/ci/build_apk_release.sh
           rm "$WBEAM_ANDROID_KEYSTORE_PATH"
@@ -120,5 +124,13 @@ jobs:
           (cd files && sha256sum -- * > SHA256SUMS)
           flags=(--draft --verify-tag --title "WayBeam ${WBEAM_TAG#v}")
           [[ "$WBEAM_TAG" != *-* ]] || flags+=(--prerelease)
-          awk -v version="${WBEAM_TAG#v}" '/^## /{on = ($2 == version); next} on' CHANGELOG.md > notes.md
+          version="${WBEAM_TAG#v}"
+          section() { awk -v version="$1" '/^## /{on = ($2 == version); next} on' CHANGELOG.md; }
+          section "$version" > notes.md
+          # A test version without notes of its own gets those of the version that it leads to.
+          [[ -s notes.md ]] || section "${version%%-*}" > notes.md
+          # A second run of a tag replaces its draft. What was published stays.
+          draft="$(gh release view "$WBEAM_TAG" --json isDraft --jq .isDraft 2> /dev/null || true)"
+          [[ "$draft" != false ]] || { echo "::error::$WBEAM_TAG is already published. Make a new tag."; exit 1; }
+          [[ "$draft" != true ]] || gh release delete "$WBEAM_TAG" --yes
           gh release create "$WBEAM_TAG" "${flags[@]}" --notes-file notes.md files/*

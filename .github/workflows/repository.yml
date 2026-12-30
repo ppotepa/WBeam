@@ -26,6 +26,7 @@ jobs:
           mkdir stable beta
           final="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
           newest="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          [[ -n "$newest" ]] || { echo "::error::No release is published yet."; exit 1; }
           [[ -z "$final" ]] || gh release download "$final" --dir stable --pattern '*.deb' --pattern '*.rpm'
           gh release download "$newest" --dir beta --pattern '*.deb' --pattern '*.rpm'
       - name: Build and sign
@@ -33,6 +34,7 @@ jobs:
           KEY: ${{ secrets.REPOSITORY_GPG_KEY }}
           WBEAM_REPOSITORY_PASSPHRASE: ${{ secrets.REPOSITORY_GPG_PASSPHRASE }}
         run: |
+          [[ -n "$KEY" ]] || { echo "::error::The secret REPOSITORY_GPG_KEY is missing, see docs/RELEASING.md"; exit 1; }
           gpg --batch --import <<< "$KEY"
           bash scripts/ci/build_repository.sh site stable beta
       - uses: actions/upload-pages-artifact@v3
