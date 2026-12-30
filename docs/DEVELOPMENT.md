@@ -75,7 +75,8 @@ App, panel and service always have the same version, so nothing old has to be un
 
 The panel writes `$XDG_RUNTIME_DIR/wbeam-session-<stream port>` before a start, readable only by the user, with
 `name=value` lines: `display_id`, `key` (32 hex digits), and `touch`, `main_screen`, `clipboard`, `audio` as 0 or 1.
-The app gets the same key when the panel opens it.
+The app gets the same key when the panel opens it, by the activity-alias `.PanelLaunch`, which needs
+`android.permission.DUMP` (adb has it, apps do not). A session named by any other launch is ignored.
 
 ### HTTP API
 
@@ -85,8 +86,9 @@ The service writes a new secret to `$XDG_RUNTIME_DIR/wbeam-api-header` at each s
 curl -H @"$XDG_RUNTIME_DIR/wbeam-api-header" http://127.0.0.1:5001/v1/status
 ```
 
-`/health` works without it. With the key of its own session the app may read the status, report how it plays, and
-stop. Requests from web pages are refused. The routes are in `wbeamd-server/src/server/routes.rs`.
+`/health` works without it. The app never sends its key: with the first 32 characters of
+`hex(HMAC-SHA256(key, "api"))` as bearer it may read the status of its own session, report how it plays, stop it, and
+send files while the picture runs. Requests from web pages are refused. The routes are in `wbeamd-server/src/server/routes.rs`.
 
 ### Picture connection
 
@@ -94,6 +96,10 @@ The app connects through `adb reverse`. The streamer sends a HELLO with the size
 0x04 input allowed, 0x08 the app must prove the key, 0x40 audio, 0x80 clipboard. Frames follow as described in
 `shared/protocol`. A frame with the flag 0x08 is no picture: its first byte says clipboard text (1) or audio (2,
 a time in ms and one Opus packet of 20 ms).
+
+The first frame after a correct proof of the key is the computer's own proof, such a frame with the first byte 0 and
+the first 16 bytes of HMAC-SHA256(key, "computer" || session id as u64). The app shows nothing and sends nothing but
+its proof before it. Without a key the streamer closes every connection.
 
 The app sends messages signed with the key, all numbers big endian:
 
@@ -131,7 +137,8 @@ The service may ask for a new hello with `{"hello":1}`. `scripts/ci/try-usb.sh` 
 
 ### Service and streamer
 
-The service writes lines such as `bitrate 20000` to the streamer's input. The streamer prints lines that begin with
+The first line that the service writes to the streamer's input is `attached`: from then on the end of the input ends the
+streamer. Lines such as `bitrate 20000` follow. The streamer prints lines that begin with
 `WBEAM_EVENT:` and contain JSON.
 
 ## Where the picture comes from
