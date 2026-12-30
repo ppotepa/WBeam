@@ -135,7 +135,8 @@ pub(crate) fn systemctl_show_prop(prop: &str) -> Option<String> {
 }
 
 pub(crate) fn daemon_lock_hint() -> Option<String> {
-    for lock_path in ["/tmp/wbeamd-service-5001.lock", "/tmp/wbeamd.lock"] {
+    let dir = crate::touch::runtime_dir()?;
+    for lock_path in ["wbeamd-service-5001.lock", "wbeamd.lock"].map(|name| dir.join(name)) {
         let pid_text = match fs::read_to_string(lock_path) {
             Ok(v) => v,
             Err(_) => continue,
@@ -291,7 +292,8 @@ fn render_unit(
     preserved_env: &str,
 ) -> String {
     let app_name = crate::branding::APP_NAME;
-    let service_lock_file = format!("/tmp/wbeamd-service-{control_port}.lock");
+    // %t is the user's runtime directory: nobody else can hold the lock there.
+    let service_lock_file = format!("%t/wbeamd-service-{control_port}.lock");
     let (program, args) = if let Some(bin) = daemon_bin {
         // Backward compatible override for prebuilt daemon binaries.
         let root = unit_quoted(root);
@@ -440,6 +442,7 @@ mod service_unit_migration_tests {
         let start = "ExecStart=\"/opt/w beam/wbeamd\" --control-port 5001 --stream-port 5000 --root \"/srv/w beam\"";
         assert!(has_line(&unit, start), "{unit}");
         assert!(has_line(&unit, "ConditionPathExists=/opt/w beam/wbeamd"), "{unit}");
+        assert!(has_line(&unit, "Environment=WBEAM_LOCK_FILE=%t/wbeamd-service-5001.lock"), "{unit}");
         // A name that is looked up in PATH has no path to check.
         let unit = render_unit("/srv/wbeam", Some("wbeamd"), 5001, 5000, "");
         assert!(!unit.contains("ConditionPathExists"), "{unit}");

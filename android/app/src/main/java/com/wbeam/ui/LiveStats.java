@@ -38,6 +38,11 @@ public final class LiveStats {
         return current == null ? 0.0 : current.bytesPerSec * 8.0 / 1_000_000.0;
     }
 
+    /** Below a tenth the number says nothing, as while the screen stands still. */
+    public boolean hasRate(long nowMs) {
+        return mbps(nowMs) >= 0.1;
+    }
+
     private Sample fresh(long nowMs) {
         Sample current = sample;
         return current != null && nowMs - current.atMs <= STALE_MS ? current : null;

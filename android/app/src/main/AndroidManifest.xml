@@ -35,6 +35,14 @@
                 android:resource="@xml/accessory_filter" />
         </activity>
 
+        <!-- The panel starts the app through this name, with adb, which holds DUMP. No other app
+             does, so only launches by this name may name a session. -->
+        <activity-alias
+            android:name=".PanelLaunch"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:targetActivity=".MainActivity" />
+
         <!-- "Send to computer" in the share sheet. -->
         <activity
             android:name=".share.SendActivity"
@@ -42,7 +50,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/send_label"
-            android:theme="@style/Theme.MaterialComponents.DayNight.Dialog.Alert">
+            android:theme="@style/Theme.WBeam.Share">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

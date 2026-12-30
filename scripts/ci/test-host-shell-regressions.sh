@@ -31,6 +31,23 @@ grep -Fq './waybeam host start' "$tmp/probe.err"
 status=0; "$runtime/wbeam" host probe --unknown 2>/dev/null || status=$?
 [[ "$status" -eq 2 ]]
 
+# A port that another account listens on gets no request, and so no secret. The
+# listener is real; a stand-in for `id` makes this user another one.
+python3 -c 'import socket, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
+print(s.getsockname()[1], flush=True); time.sleep(30)' > "$tmp/port" &
+listener=$!
+for _ in $(seq 100); do [[ -s "$tmp/port" ]] && break; sleep 0.1; done
+port="$(cat "$tmp/port")"
+WBEAM_CONTROL_PORT="$port" "$runtime/wbeam" host probe > /dev/null
+rm "$tmp/curl.log"
+printf '#!/bin/sh\necho 4242\n' > "$tmp/bin/id"; chmod +x "$tmp/bin/id"
+if WBEAM_CONTROL_PORT="$port" "$runtime/wbeam" host probe 2> "$tmp/probe.err"; then false; fi
+[[ ! -e "$tmp/curl.log" ]]
+grep -Fq 'another account' "$tmp/probe.err"
+rm "$tmp/bin/id"
+kill "$listener"
+
 # The user's settings go before the defaults, but never decide the version.
 mkdir -p "$XDG_CONFIG_HOME/wbeam"
 printf 'WBEAM_CONTROL_PORT = "5600"\nWBEAM_VERSION_BASE=9.9.9\n' > "$XDG_CONFIG_HOME/wbeam/wbeam.conf"

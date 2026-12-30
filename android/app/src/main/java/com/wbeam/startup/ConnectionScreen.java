@@ -86,6 +86,9 @@ public final class ConnectionScreen {
         if (in.cable != null) {
             return of(in.cable);
         }
+        if (in.video.isComputerUnknown()) {
+            return of(Kind.NOT_FOUND);
+        }
         if (!in.reachable) {
             return of(in.polled ? Kind.NOT_FOUND : Kind.LOOKING);
         }

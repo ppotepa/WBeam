@@ -711,13 +711,17 @@ impl Session {
         self.core.on_stream_output(run_id, &line).await;
     }
 
+    /// The lines that the streamer got after `attached`, which ties it to the
+    /// service and so has to come first.
     async fn heard(&self, lines: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.lines("heard").len() < lines {
+        while self.lines("heard").len() <= lines {
             assert!(Instant::now() < deadline, "{:?}", self.lines("heard"));
             sleep(Duration::from_millis(5)).await;
         }
-        self.lines("heard")
+        let mut heard = self.lines("heard");
+        assert_eq!(heard.remove(0), "attached");
+        heard
     }
 }
 
@@ -777,7 +781,7 @@ async fn a_chosen_data_rate_never_changes() {
         session.report_queued(5).await;
     }
     sleep(Duration::from_millis(100)).await;
-    assert!(session.lines("heard").is_empty());
+    assert!(session.heard(0).await.is_empty());
     let metrics = session.core.metrics().await;
     assert_eq!(metrics.base.active_config.bitrate_kbps, 9_000);
     assert_eq!(metrics.metrics.adaptive_action, "fixed");

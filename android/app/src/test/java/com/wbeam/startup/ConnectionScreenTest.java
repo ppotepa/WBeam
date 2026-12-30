@@ -61,6 +61,16 @@ public class ConnectionScreenTest {
         assertEquals(R.string.screen_releases, kind().action);
     }
 
+    @Test public void whatCannotProveTheKeyIsNotTakenForTheComputer() {
+        daemon("STREAMING");
+        video.onPlayerStatus(H264TcpPlayer.STATE_UNKNOWN_COMPUTER, "");
+        video.onPlayerStatus("connecting", "");
+        assertEquals(Kind.NOT_FOUND, kind());
+        // The next picture comes from a computer that proved it.
+        video.onPlayerStatus("streaming", "");
+        assertEquals(Kind.HIDDEN, kind());
+    }
+
     @Test public void onlyAMissingComputerIsTriedAgain() {
         for (Kind kind : Kind.values()) {
             assertEquals(kind.name(), kind == Kind.NOT_FOUND, kind.action == R.string.screen_try_again);

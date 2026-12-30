@@ -11,6 +11,8 @@ use axum::{
     Json, Router,
 };
 
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use wbeamd_core::infra::process::build_revision;
 
 use crate::server::files::post_file;
@@ -128,8 +130,8 @@ async fn require_key(State(state): State<AppState>, request: Request, next: Next
         (request.method().as_str(), path),
         ("GET", "/status") | ("POST", "/client-metrics") | ("POST", "/stop") | ("POST", "/files")
     );
-    if let Some(key) = sent.filter(|_| of_a_device) {
-        if is_own_session(&state, request.uri(), &key).await {
+    if let Some(sent) = sent.filter(|_| of_a_device) {
+        if is_own_session(&state, request.uri(), &sent).await {
             return next.run(request).await;
         }
     }
@@ -140,8 +142,16 @@ async fn require_key(State(state): State<AppState>, request: Request, next: Next
     (StatusCode::UNAUTHORIZED, Json(body)).into_response()
 }
 
-/// Whether `key` belongs to the session that the request is about.
-async fn is_own_session(state: &AppState, uri: &Uri, key: &str) -> bool {
+/// What a device sends to the API in place of its session's key, which opens
+/// the picture and signs the input and so is never sent anywhere.
+fn api_token(key: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("a key of any length");
+    mac.update(b"api");
+    mac.finalize().into_bytes()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether `sent` belongs to the session that the request is about.
+async fn is_own_session(state: &AppState, uri: &Uri, sent: &str) -> bool {
     let Ok(Query(query)) = Query::<SessionQuery>::try_from_uri(uri) else {
         return false;
     };
@@ -149,7 +159,7 @@ async fn is_own_session(state: &AppState, uri: &Uri, key: &str) -> bool {
     let (Some(serial), Some(port)) = (serial, query.stream_port) else {
         return false;
     };
-    if state.access.session_key(port).as_deref() != Some(key) {
+    if state.access.session_key(port).map(|key| api_token(&key)).as_deref() != Some(sent) {
         return false;
     }
     // The serial picks the session, so it has to be the one on this port.

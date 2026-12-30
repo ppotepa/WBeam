@@ -195,13 +195,7 @@ pub(crate) async fn adb_pair_device(address: String, code: String) -> Result<Str
     let address = validated_address(&address)?;
     let code = validated_pairing_code(&code)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let output = command_output_timeout(
-            Command::new("adb").args(["pair", &address, &code]),
-            PAIR_TIMEOUT,
-            "adb pair",
-        )?;
-        invalidate_devices_cache();
-        let result = pair_result(&combined_output(&output));
+        let result = pair(Path::new("adb"), &address, &code);
         log_result("adb_pair_device", &result);
         result.map(|()| address)
     })
@@ -318,8 +312,21 @@ pub(crate) fn pairing_qr() -> Result<PairingQr, String> {
     Ok(PairingQr { name, password, size, path })
 }
 
-/// Pairs with the password of the QR code. It goes through adb's input,
-/// because every user of this computer can read the arguments of a process.
+/// Pairs with `secret`, the six digits or the password of the QR code. It goes
+/// through adb's input, because every user of this computer can read the
+/// arguments of a process.
+fn pair(adb: &Path, address: &str, secret: &str) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("@pair-failed|{e}");
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
+    std::io::Write::write_all(&mut ours, format!("{secret}\n").as_bytes()).map_err(failed)?;
+    drop(ours);
+    let mut command = Command::new(adb);
+    command.args(["pair", address]).stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)));
+    let output = command_output_timeout(&mut command, PAIR_TIMEOUT, "adb pair")?;
+    invalidate_devices_cache();
+    pair_result(&combined_output(&output).replace(secret, "***"))
+}
+
 #[tauri::command]
 pub(crate) async fn adb_pair_qr(address: String, password: String) -> Result<(), String> {
     let address = validated_address(&address)?;
@@ -327,15 +334,7 @@ pub(crate) async fn adb_pair_qr(address: String, password: String) -> Result<(),
         return Err("@bad-code".to_string());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let failed = |e: std::io::Error| format!("@pair-failed|{e}");
-        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
-        std::io::Write::write_all(&mut ours, format!("{password}\n").as_bytes()).map_err(failed)?;
-        drop(ours);
-        let mut command = Command::new("adb");
-        command.args(["pair", &address]).stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)));
-        let output = command_output_timeout(&mut command, PAIR_TIMEOUT, "adb pair")?;
-        invalidate_devices_cache();
-        let result = pair_result(&combined_output(&output).replace(&password, "***"));
+        let result = pair(Path::new("adb"), &address, &password);
         log_result("adb_pair_qr", &result);
         result
     })
@@ -389,6 +388,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "install\n");
         install_package(&adb, "TESTPAD1", &package, true).unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "install\nuninstall\ninstall\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_pairing_code_is_not_on_the_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wbeam-pair-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let adb = dir.join("adb");
+        let log = dir.join("log");
+        std::fs::write(&adb, format!(
+            "#!/bin/sh\necho \"$*\" > '{log}'\nread -r code\necho \"$code\" >> '{log}'\necho 'Successfully paired'\n",
+            log = log.display(),
+        )).unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        pair(&adb, "192.168.1.20:41234", "123456").unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "pair 192.168.1.20:41234\n123456\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -42,8 +42,9 @@ struct Args {
     control_port: u16,
     #[arg(long, default_value_t = 5000)]
     stream_port: u16,
-    #[arg(long, default_value = "/tmp/wbeamd.lock")]
-    lock_file: String,
+    /// `wbeamd.lock` in XDG_RUNTIME_DIR without it.
+    #[arg(long)]
+    lock_file: Option<String>,
     #[arg(long)]
     root: Option<String>,
     #[arg(long)]
@@ -133,6 +134,26 @@ mod daemon_log_dir_tests {
         let error = resolve_daemon_log_dir(root, true, None, None, None).unwrap_err();
         assert!(error.contains("XDG_STATE_HOME"));
         assert!(error.contains("--log-dir"));
+    }
+}
+
+/// In the user's own directory: any account could hold a fixed name in /tmp.
+fn lock_path(given: Option<String>, runtime_dir: &Path) -> PathBuf {
+    given.map_or_else(|| runtime_dir.join("wbeamd.lock"), PathBuf::from)
+}
+
+#[cfg(test)]
+mod lock_path_tests {
+    use super::{lock_path, Args};
+    use clap::Parser;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn without_a_name_the_lock_is_where_only_this_user_writes() {
+        let runtime = Path::new("/run/user/1000");
+        let args = Args::parse_from(["wbeamd-server"]);
+        assert_eq!(lock_path(args.lock_file, runtime), runtime.join("wbeamd.lock"));
+        assert_eq!(lock_path(Some("/home/test/lock".into()), runtime), PathBuf::from("/home/test/lock"));
     }
 }
 
@@ -243,7 +264,7 @@ async fn main() {
         std::process::exit(2);
     };
 
-    let lock_path = PathBuf::from(&args.lock_file);
+    let lock_path = lock_path(args.lock_file, &runtime_dir);
     let _lock_guard = match DaemonCore::acquire_lock(&lock_path) {
         Ok(lock) => lock,
         Err(err) => {
