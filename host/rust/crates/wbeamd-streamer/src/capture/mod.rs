@@ -1,12 +1,18 @@
 mod backend;
 mod portal;
 
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result};
 use gstreamer as gst;
 
 use crate::cli::{CaptureBackend, ResolvedConfig, WaylandSourceType};
+use crate::gnome;
 
-pub(crate) use portal::{request_portal_stream, PortalStream};
+pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, PipeWireStream, Source};
 
 // ─── Structured machine-readable event protocol ──────────────────────────────
 // Lines prefixed with `WBEAM_EVENT:` carry JSON payloads consumed by wbeamd-core.
@@ -14,7 +20,8 @@ pub(crate) use portal::{request_portal_stream, PortalStream};
 
 #[derive(Debug)]
 pub enum PreparedCapture {
-    Wayland(PortalStream),
+    /// Through PipeWire, from the portal or from GNOME itself.
+    Wayland(PipeWireStream),
     Evdi,
     // Never used. pipeline/ still names these two, and its test takes the
     // second one for a source that needs no desktop.
@@ -41,6 +48,13 @@ impl PreparedCapture {
     pub fn announce_startup(&self) {
         match self {
             PreparedCapture::Wayland(stream) => {
+                if let Source::Gnome(gnome) = &stream.source {
+                    let what = match gnome.view {
+                        GnomeView::NewDisplay { .. } => "a new display",
+                        GnomeView::Mirror(_) => "the main screen",
+                    };
+                    println!("[wbeam] GNOME shares {what} without asking");
+                }
                 println!("[wbeam] Got PipeWire node id: {}", stream.node_id);
             }
             PreparedCapture::Evdi => {
@@ -54,6 +68,9 @@ impl PreparedCapture {
     /// into STATE_STREAMING: the event, or the text of older streamers.
     pub fn streaming_announcement(&self, address: std::net::SocketAddr) -> String {
         let (backend, label) = match self {
+            PreparedCapture::Wayland(PipeWireStream { source: Source::Gnome(_), .. }) => {
+                ("gnome", "GNOME screencast")
+            }
             PreparedCapture::Wayland(_) => ("wayland_portal", "Wayland screencast"),
             PreparedCapture::Evdi => ("evdi", "EVDI capture"),
             PreparedCapture::X11 | PreparedCapture::BenchmarkGame => ("none", "nothing"),
@@ -68,7 +85,14 @@ impl PreparedCapture {
 
 pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
     match cfg.capture_backend {
+        CaptureBackend::Gnome => new_gnome_display().await,
         CaptureBackend::WaylandPortal => {
+            // GNOME itself mirrors its main screen without a question.
+            if cfg.wayland_source_type == WaylandSourceType::Monitor
+                && backend::mutter::available().await
+            {
+                return gnome_main_screen().await;
+            }
             let source_type = match cfg.wayland_source_type {
                 WaylandSourceType::Monitor => "monitor",
                 WaylandSourceType::Virtual => "virtual",
@@ -76,7 +100,7 @@ pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
             println!(
                 "[wbeam] Requesting ScreenCast portal session source_type={source_type} (KDE prompt expected)..."
             );
-            let stream = backend::wayland::prepare(cfg).await?;
+            let stream = request_portal_stream(cfg).await?;
             Ok(PreparedCapture::Wayland(stream))
         }
         CaptureBackend::Evdi => {
@@ -84,7 +108,47 @@ pub async fn prepare_capture(cfg: &ResolvedConfig) -> Result<PreparedCapture> {
             Ok(PreparedCapture::Evdi)
         }
         CaptureBackend::Auto => anyhow::bail!(
-            "unresolved AUTO capture backend; select EVDI or Wayland Portal"
+            "unresolved AUTO capture backend; select GNOME, EVDI or Wayland Portal"
         ),
     }
+}
+
+async fn new_gnome_display() -> Result<PreparedCapture> {
+    // Held until the new display is known by its size.
+    let lock = lock_new_displays();
+    let before = gnome::connectors()
+        .await
+        .context("A new display needs the GNOME desktop. Use the EVDI driver, or mirror a screen.")?;
+    gnome_stream(backend::mutter::Record::NewDisplay, GnomeView::NewDisplay { before, lock }).await
+}
+
+async fn gnome_main_screen() -> Result<PreparedCapture> {
+    let monitor = gnome::main_monitor().await?;
+    let connector = monitor.connector().context("GNOME names no screen")?.to_string();
+    gnome_stream(backend::mutter::Record::Monitor(connector), GnomeView::Mirror(monitor)).await
+}
+
+async fn gnome_stream(record: backend::mutter::Record, view: GnomeView) -> Result<PreparedCapture> {
+    let cast = backend::mutter::start(record).await?;
+    let gnome = Gnome { remote: cast.remote, ended: cast.ended, view };
+    Ok(PreparedCapture::Wayland(PipeWireStream {
+        node_id: cast.node_id,
+        source: Source::Gnome(gnome),
+    }))
+}
+
+/// One streamer at a time adds a display, or two of one size could take each
+/// other's. None after a while: then only that rare mix-up is possible.
+fn lock_new_displays() -> Option<File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    let file = File::create(dir.join("wbeam-new-display.lock")).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Safety: the descriptor is that of the open file.
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(file)
 }

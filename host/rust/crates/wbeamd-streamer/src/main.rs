@@ -22,7 +22,7 @@ use gst::glib;
 use gst::prelude::*;
 use gstreamer as gst;
 
-use capture::{prepare_capture, PreparedCapture};
+use capture::{prepare_capture, GnomeView, PipeWireStream, PreparedCapture, Source};
 use cli::{resolve_profile, Args, CaptureBackend, ResolvedConfig};
 use encode::{backend_is_hevc, pick_encoder};
 use input::{Picture, TouchInput};
@@ -57,10 +57,46 @@ fn listen(port: u16) -> Result<TcpListener> {
     Ok(listener)
 }
 
+/// Keeps a display that GNOME added for us where the user put it, and makes it
+/// the main screen when the user wants that.
+fn follow_new_display(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) {
+    let PreparedCapture::Wayland(PipeWireStream { source: Source::Gnome(cast), .. }) = capture else {
+        return;
+    };
+    let GnomeView::NewDisplay { before, lock } = &mut cast.view else {
+        return;
+    };
+    let main_screen = input::session::read(port)
+        .filter(|session| session.main_screen)
+        .map(|session| forget_main_screen(port, session));
+    gnome::follow(gnome::Follow {
+        target: gnome::Target::New {
+            before: std::mem::take(before),
+            size: (cfg.width, cfg.height),
+            lock: lock.take(),
+        },
+        main_screen,
+        memory: gnome::memory_file(cfg.display_id),
+        found: None,
+    });
+}
+
+/// Called when the user moves the top bar back.
+fn forget_main_screen(port: u16, session: input::session::Session) -> Box<dyn FnMut() + Send> {
+    Box::new(move || {
+        if let Err(err) = input::session::forget_main_screen(port, &session) {
+            eprintln!("[wbeam-display] a restart will make it the main screen again: {err}");
+        }
+    })
+}
+
 /// A missing permission or an unknown desktop must not cost the picture.
 async fn start_touch(
     address: SocketAddr, cfg: &ResolvedConfig, capture: &PreparedCapture,
 ) -> Option<TouchInput> {
+    if matches!(capture, PreparedCapture::Wayland(PipeWireStream { source: Source::Gnome(_), .. })) {
+        return None;
+    }
     let session = input::session::read(address.port())?;
     let extends = cfg.capture_backend == CaptureBackend::Evdi;
     let main_screen = session.main_screen && extends;
@@ -83,15 +119,12 @@ async fn start_touch(
             }
         }
     };
-    let port = address.port();
-    let forget = main_screen.then(|| {
-        move || {
-            if let Err(err) = input::session::forget_main_screen(port, &session) {
-                eprintln!("[wbeam-display] a restart will make it the main screen again: {err}");
-            }
-        }
+    let placement = gnome::follow(gnome::Follow {
+        target: gnome::Target::Known(monitor.clone()),
+        main_screen: main_screen.then(|| forget_main_screen(address.port(), session)),
+        memory: None,
+        found: None,
     });
-    let placement = gnome::follow(monitor.clone(), forget);
     if !touch {
         return None;
     }
@@ -108,10 +141,12 @@ async fn start_touch(
 
 /// The screen that the user picked in the desktop's sharing window.
 async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
-    let PreparedCapture::Wayland(stream) = capture else {
+    let PreparedCapture::Wayland(PipeWireStream { source: Source::Portal { position, .. }, .. }) =
+        capture
+    else {
         anyhow::bail!("this picture does not show a display");
     };
-    let position = stream.position.context("the desktop does not say which screen it shares")?;
+    let position = position.context("the desktop does not say which screen it shares")?;
     gnome::monitor_at(position).await
 }
 
@@ -149,8 +184,9 @@ async fn run() -> Result<()> {
     );
     // Before capture, which may ask the user to pick a screen.
     let selected_encoder = pick_encoder(&cfg.encoder)?;
-    let capture = prepare_capture(&cfg).await?;
+    let mut capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
+    follow_new_display(listen_address.port(), &cfg, &mut capture);
 
     // pipeline/ still takes a place and a rate for debug pictures: none.
     let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, "", 0, args.framed)?;
