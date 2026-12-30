@@ -220,6 +220,12 @@ impl DaemonCore {
             match event["event"].as_str() {
                 Some("latency") => return Self::note_latency(inner, &event),
                 Some("size") => return Self::note_size(inner, run_id, &event),
+                // The rest of this one is read below.
+                Some("transport_stats") => {
+                    if let (Some(rate), Some(frames)) = (inner.rate.as_mut(), event["left_out"].as_u64()) {
+                        rate.left_out(frames, Instant::now());
+                    }
+                }
                 _ => {}
             }
         }

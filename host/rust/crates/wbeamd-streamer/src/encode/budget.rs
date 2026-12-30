@@ -5,7 +5,7 @@
 //! The one left out last is kept: when nothing newer comes, it is encoded once
 //! it fits, so a still screen shows where the movement ended.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -100,9 +100,11 @@ fn lock<F>(budget: &Mutex<Budget<F>>) -> MutexGuard<'_, Budget<F>> {
     budget.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
+/// Returns the count of the frames left out, for whoever reports it.
+pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) -> Arc<AtomicU64> {
+    let left_out = Arc::new(AtomicU64::new(0));
     let (Some(input), Some(output)) = (enc.static_pad("sink"), enc.static_pad("src")) else {
-        return;
+        return left_out;
     };
     let budget = Arc::new(Mutex::new(Budget::<gst::Buffer>::new()));
     // Set while the held frame goes in, past the budget.
@@ -111,6 +113,7 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
     release_held_frames(&input, holds, Arc::clone(&budget), Arc::clone(&bitrate_kbps), Arc::clone(&releasing));
     let (at_input, limit) = (Arc::clone(&budget), Arc::clone(&bitrate_kbps));
     let started = Instant::now();
+    let count = Arc::clone(&left_out);
     input.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         if releasing.load(Ordering::Relaxed) {
             return gst::PadProbeReturn::Ok;
@@ -125,6 +128,7 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
             budget.hold(now, buffer.clone());
             let _ = held.send(());
         }
+        count.fetch_add(1, Ordering::Relaxed);
         gst::PadProbeReturn::Drop
     });
     // The request for a full picture comes from downstream.
@@ -143,6 +147,7 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) {
         }
         gst::PadProbeReturn::Ok
     });
+    left_out
 }
 
 /// Ends with the encoder, whose probe holds the other end of `holds`.

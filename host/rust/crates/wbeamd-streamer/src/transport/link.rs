@@ -1,7 +1,7 @@
 //! What the pipeline and the sender tell each other while the stream runs.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -12,6 +12,8 @@ use super::latency::{lock, CaptureTimes};
 pub(crate) struct Link {
     pub(crate) captures: CaptureTimes,
     pub(crate) aux: AuxQueue,
+    /// Frames left out before the encoder since they were last reported.
+    pub(crate) left_out: Arc<AtomicU64>,
     /// Width and height of the newest encoded picture, which HELLO names.
     size: Mutex<(u32, u32)>,
     /// A client is being served.

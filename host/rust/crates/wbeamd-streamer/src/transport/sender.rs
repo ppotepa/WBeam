@@ -202,7 +202,7 @@ impl SessionStats {
         }
     }
 
-    fn maybe_emit(&mut self, fps_counter: &Arc<AtomicU64>, queue_stats: &QueueStats, seq: u32) {
+    fn maybe_emit(&mut self, fps_counter: &Arc<AtomicU64>, left_out: &AtomicU64, queue_stats: &QueueStats, seq: u32) {
         let elapsed = self.started_at.elapsed().as_secs_f64();
         if elapsed < 1.0 {
             return;
@@ -210,6 +210,8 @@ impl SessionStats {
 
         let sent_fps = self.frames as f64 / elapsed;
         let pipe_fps = fps_counter.swap(0, Ordering::Relaxed);
+        // Few frames with some left out are a slow connection, not a still screen.
+        let left_out = left_out.swap(0, Ordering::Relaxed);
         let (qdepth, qpeak) = queue_stats.snapshot_and_reset();
         // The daemon reads all of these. No frame is retried once and then
         // given up, or dropped from the queue, so those stay zero.
@@ -221,7 +223,7 @@ impl SessionStats {
             self.soft_timeout_delta
         );
         println!(
-            "WBEAM_EVENT:{{\"event\":\"transport_stats\",\"pipeline_fps\":{pipe_fps},\"sender_fps\":{sent_fps:.1},\"timeout_misses\":{},\"send_timeouts\":{},\"timeout_key\":{},\"timeout_delta\":{},\"key_retry_ok\":0,\"key_retry_fail\":0,\"queue_depth\":{qdepth},\"queue_peak\":{qpeak},\"queue_drops\":0,\"seq\":{seq}}}",
+            "WBEAM_EVENT:{{\"event\":\"transport_stats\",\"pipeline_fps\":{pipe_fps},\"sender_fps\":{sent_fps:.1},\"timeout_misses\":{},\"send_timeouts\":{},\"timeout_key\":{},\"timeout_delta\":{},\"key_retry_ok\":0,\"key_retry_fail\":0,\"queue_depth\":{qdepth},\"queue_peak\":{qpeak},\"queue_drops\":0,\"left_out\":{left_out},\"seq\":{seq}}}",
             self.dropped,
             self.send_timeouts,
             self.soft_timeout_key,
@@ -756,7 +758,7 @@ fn stream_to_client(
             if repair.update(false, Instant::now()) {
                 request_keyframe();
             }
-            stats.maybe_emit(fps_counter, queue_stats, seq);
+            stats.maybe_emit(fps_counter, &link.left_out, queue_stats, seq);
             if let Some(reason) = send_aux(&mut conn, &link.aux) {
                 return reason;
             }
@@ -792,7 +794,7 @@ fn stream_to_client(
         if repair.update(lost, Instant::now()) {
             request_keyframe();
         }
-        stats.maybe_emit(fps_counter, queue_stats, seq);
+        stats.maybe_emit(fps_counter, &link.left_out, queue_stats, seq);
     }
     "the stream stopped".into()
 }

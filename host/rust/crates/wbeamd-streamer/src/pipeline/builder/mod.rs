@@ -372,7 +372,9 @@ pub fn make_pipeline(
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
 
-    let link = Arc::new(Link::new(cfg.width, cfg.height));
+    let mut link = Link::new(cfg.width, cfg.height);
+    link.left_out = rate.left_out();
+    let link = Arc::new(link);
     attach_capture_probe(&elements.q1, Arc::clone(&link));
     let fps_counter = attach_fps_probe(&elements.sink);
     let scaled = Scaled {

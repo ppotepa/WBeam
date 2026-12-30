@@ -25,6 +25,10 @@ struct Way {
     floor_kbps: u32,
     /// Frames are left out before the encoder, as the streamer does.
     budget: bool,
+    /// The streamer says how many; an older one does not.
+    tells: bool,
+    /// From this second on somebody types: three pictures a second.
+    typing_from: Option<u64>,
     /// How long a frame takes to encode, when the screen moves and when not.
     encode_ms: (f64, f64),
     /// Beyond so many waiting frames the device drops the oldest.
@@ -40,6 +44,8 @@ const FAST: Way = Way {
     decode_ms: 6.0,
     floor_kbps: 3_800,
     budget: true,
+    tells: true,
+    typing_from: None,
     encode_ms: (8.0, 8.0),
     device_holds: 60,
     rests: true,
@@ -85,6 +91,7 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
     let mut way_ms = f64::INFINITY;
     // Kbit that came out of the encoder and that the rate has not carried off.
     let mut owed = 0.0_f64;
+    let mut skipped = 0;
     let mut run = Vec::new();
 
     for ms in 0..seconds * 1_000 {
@@ -92,12 +99,18 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         let second = ms / 1_000;
         owed = (owed - f64::from(rate.rate()) / 1_000.0).max(0.0);
         if t >= next_capture {
-            let moving = !way.rests || second % 15 < 12;
-            next_capture += if moving { 1_000.0 / FPS } else { 500.0 };
+            let typing = way.typing_from.is_some_and(|from| second >= from);
+            let moving = !typing && (!way.rests || second % 15 < 12);
+            next_capture += match () {
+                () if typing => 1_000.0 / 3.0,
+                () if moving => 1_000.0 / FPS,
+                () => 500.0,
+            };
             let size = f64::from(rate.rate()) / FPS * (0.7 + 0.6 * random());
             let kbit = if moving { size.max(f64::from(way.floor_kbps) / FPS) } else { size / 10.0 };
             let backlog: f64 = to_send.iter().map(|frame| frame.unsent).sum();
             let left_out = way.budget && owed > f64::from(rate.rate()) * 0.15;
+            skipped += u64::from(left_out);
             if !left_out && backlog + kbit <= HIDDEN_KBIT + SOCKET_KBIT {
                 owed = (owed + kbit).min(f64::from(rate.rate()) * 1.5);
                 let handed = t + if moving { way.encode_ms.0 } else { way.encode_ms.1 };
@@ -167,6 +180,10 @@ fn run(way: &Way, seconds: u64) -> Vec<Second> {
         let backlog: f64 = to_send.iter().map(|frame| frame.unsent).sum();
         let waiting = ((backlog - HIDDEN_KBIT).max(0.0) * 125.0) as u64;
         let mut now_at = Second { rate: rate.rate(), p95_ms, shown: delays.len(), link: false, other: false };
+        if way.tells {
+            rate.left_out(skipped, now);
+        }
+        skipped = 0;
         // As the service does: the first seconds of a stream change nothing.
         if second >= 8 {
             let queued = rate.queued(now);
@@ -236,6 +253,40 @@ fn the_rate_comes_back_when_the_connection_does() {
     let again = back.iter().skip(40).position(|second| second.rate >= DEFAULT_KBPS * 8 / 10);
     println!("80 % of the default again {again:?} s after the connection");
     assert!(again.is_some_and(|seconds| seconds <= 90), "{again:?}");
+}
+
+/// Seconds after `from` until the rate is 80 % of the default.
+fn back_after(run: &[Second], from: usize) -> Option<usize> {
+    run.iter().skip(from).position(|second| second.rate >= DEFAULT_KBPS * 8 / 10)
+}
+
+/// Pictures so large that a slow connection shows fewer than ten a second.
+const LARGE: Way = Way { floor_kbps: 18_000, rests: false, ..FAST };
+
+#[test]
+fn fewer_than_ten_pictures_a_second_are_no_still_screen() {
+    let capacity = |s| if (10..40).contains(&s) { 3_000 } else { 200_000 };
+    let told = run(&Way { capacity, ..LARGE }, 200);
+    let slow = &told[25..40];
+    assert!(slow.iter().all(|second| second.shown < 10), "{:?}", slow.iter().map(|s| s.shown).max());
+    row("30 to 3 to fast, busy", &told, 300.0);
+    let again = back_after(&told, 40);
+    println!("80 % of the default again {again:?} s after the connection");
+    assert!(again.is_some_and(|seconds| seconds <= 150), "{again:?}");
+    // An older streamer does not say: as before, the rate stays where it is.
+    let older = run(&Way { capacity, tells: false, ..LARGE }, 200);
+    row("the same, older streamer", &older, 300.0);
+    assert_eq!(back_after(&older, 40), None);
+}
+
+#[test]
+fn the_rate_recovers_while_somebody_only_types() {
+    let capacity = |s| if (10..70).contains(&s) { 3_000 } else { 200_000 };
+    let typed = run(&Way { capacity, typing_from: Some(70), ..LARGE }, 370);
+    row("bad minute, then typing", &typed, 300.0);
+    let (bad, after) = (typed[69].rate, typed[369].rate);
+    println!("after the bad minute {bad}, after five minutes of typing {after}");
+    assert!(after >= 3 * bad, "{bad} then {after}");
 }
 
 #[test]
