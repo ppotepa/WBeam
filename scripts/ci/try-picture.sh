@@ -29,6 +29,11 @@ with_session_bus "$@"
 
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 start_desktop
+# A stand-in adb: it knows no device until the pass with a scale, at the end.
+mkdir -p "$log/bin" "$log/adb"
+cp "$here/panel_adb.py" "$log/bin/adb"
+chmod 755 "$log/bin/adb"
+export PATH="$log/bin:$PATH" WBEAM_FAKE_ADB="$log/adb"
 start_service
 main_screen=0
 if [[ "$desktop" == kde ]]; then
@@ -141,4 +146,87 @@ if [[ "$desktop" == sway ]]; then
   until_true eval '[[ "$(displays)" == 1 ]]'
   grep -h 'removing the display' ~/.local/state/wbeam/logs/wbeamd-rust.log.* | cut -d' ' -f2-
 fi
+# A device with a size of text of its own: the new display takes it over, beside a
+# main screen of another scale, and touches, the pen, the mouse and the pointer in
+# the picture still hit.
+ours() { python3 "$here/screens.py" ours; }
+# GNOME offers only some scales: the largest of them that is not above the wanted one.
+at_scale() { python3 -c 'import sys; is_, wanted = map(float, sys.argv[1:]); sys.exit(not 0.9 * wanted <= is_ <= wanted + 0.01)' "$(ours)" "$1"; }
+start_scaled() {
+  start_stream
+  rm -f $log/picture.h264
+  python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --pen 0.8 0.2 --click 0.6 0.3 \
+    --save $log/picture.h264 > $log/scaled.json &
+  client=$!
+  until_true eval '[[ "$(displays)" == 2 ]]'
+  until_true at_scale "$1" || { echo "[picture] the scale is $(ours), wanted $1" >&2; false; }
+}
+stop_scaled() {
+  ask -X POST "http://127.0.0.1:5001/v1/stop?$session" > /dev/null
+  until_true eval '[[ "$(displays)" == 1 ]]'
+}
+main_scale=1.5
+[[ "$desktop" != gnome ]] || main_scale=1.25
+python3 "$here/screens.py" main $main_scale > /dev/null
+printf 'TESTPAD1\tdevice\n' > $log/adb/devices
+for scale in ${WBEAM_TEST_SCALES:-1.75}; do
+  # Android's density for that scale, on a screen as large as the picture.
+  echo "1600x1000 $(python3 -c "print(round(160 * $scale))")" > $log/adb/screen
+  start_scaled $scale
+  python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.log &
+  window=$!
+  wait $client
+  wait $window
+  # To watch that a size of text does not make the start slower.
+  echo "[picture] first picture after $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["first_ms"])' $log/scaled.json) ms"
+  # The last picture, as the device sees it.
+  gst-launch-1.0 -q filesrc location=$log/picture.h264 ! h264parse ! decodebin ! videoconvert \
+    ! video/x-raw,format=RGB ! multifilesink location=$log/picture.rgb
+  [[ -z "${WBEAM_TEST_PICTURES:-}" ]] || cp $log/picture.rgb "$WBEAM_TEST_PICTURES/scale-$scale.rgb"
+  echo "[picture] scale $(ours) beside $(python3 "$here/screens.py" main): $(tr '\n' ';' < $log/window.txt)"
+  python3 - $desktop "$(ours)" $log/window.txt $log/picture.rgb <<'PY'
+import sys
+desktop, scale = sys.argv[1], float(sys.argv[2])
+lines = [line.split() for line in open(sys.argv[3])]
+window = [int(side) for side in [line for line in lines if line[0] == "window"][-1][1:]]
+assert abs(window[0] * scale - 1600) < 4 and abs(window[1] * scale - 1000) < 4, f"a window of {window}"
+def hit(name, x, y):
+    return any(line[0] == name and abs(float(line[1]) - x) < 0.004 and abs(float(line[2]) - y) < 0.004
+               for line in lines if len(line) == 3)
+# Sway has no touch screen. A pen without a tablet of its own is the mouse.
+assert hit("button-1" if desktop == "sway" else "touch-begin", 0.25, 0.75), "the touch missed"
+assert hit("button-1", 0.8, 0.2), "the pen missed"
+assert hit("button-1", 0.6, 0.3), "the mouse missed"
+# The pointer: what is not background around it starts at its tip.
+picture = open(sys.argv[4], "rb").read()[-1600 * 1000 * 3:]
+def colour(x, y):
+    return picture[(y * 1600 + x) * 3:(y * 1600 + x) * 3 + 3]
+left, top = 960, 300
+ground = colour(left - 60, top - 30)
+drawn = [(x, y) for x in range(left - 40, left + 60) for y in range(top - 30, top + 60)
+         if sum(abs(a - b) for a, b in zip(colour(x, y), ground)) > 90]
+assert drawn, "no pointer in the picture"
+tip = min(x for x, _ in drawn), min(y for _, y in drawn)
+print(f"[picture] the pointer is drawn from {tip} on, moved to {(left, top)}")
+assert abs(tip[0] - left) <= 4 * scale + 2 and abs(tip[1] - top) <= 4 * scale + 2, "the pointer is elsewhere"
+PY
+  stop_scaled
+done
+if [[ "$desktop" != sway ]]; then
+  # What the user sets since then wins, also at the next start.
+  start_scaled $scale
+  python3 "$here/screens.py" ours 1.25 > /dev/null
+  sleep 3
+  kill $client
+  stop_scaled
+  # With the device turned; then with a picture of four fifths, which keeps the
+  # user's proportion to the device's size of text.
+  for next in 1600x1000:1.25 1000x1600:1.25 1280x800:1; do
+    WBEAM_TEST_SIZE=${next%:*} start_scaled ${next#*:}
+    echo "[picture] the user's 1.25 at a picture of ${next%:*}: $(ours)"
+    kill $client
+    stop_scaled
+  done
+fi
+grep -h 'wbeam-display' ~/.local/state/wbeam/logs/wbeamd-rust.log.* | cut -d' ' -f2- || true
 echo "[picture][PASS] $(. /etc/os-release && echo "$PRETTY_NAME"), $desktop"

@@ -35,8 +35,15 @@ def make_noise(width, height, grain=8):
         noise.append(large)
 
 
+shown = []
+
+
 def draw(widget, context):
     width, height = widget.get_allocated_width(), widget.get_allocated_height()
+    if shown != [width, height]:
+        # In the units of the desktop: pixels divided by the scale.
+        shown[:] = width, height
+        print("window", width, height, flush=True)
     if "busy" in sys.argv:
         if not noise:
             part = int(sys.argv[3]) if len(sys.argv) > 3 else 4
