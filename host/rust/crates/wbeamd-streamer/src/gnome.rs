@@ -221,11 +221,16 @@ fn parse_places(places: &str) -> HashMap<&str, Saved> {
     places.lines().filter_map(line).collect()
 }
 
-/// The largest of the offered scales that does not enlarge more than `wanted`.
-fn largest_up_to(scales: &[f64], wanted: f64) -> Option<f64> {
+/// The offered scale for text about as large as `wanted` makes it: the largest
+/// that does not enlarge more. Where that leaves the text much smaller, as with
+/// a GNOME that offers only 1 and 2, the next one if it is not much too large.
+fn best_scale(scales: &[f64], wanted: f64) -> Option<f64> {
     // GNOME's scales are a little off the round numbers.
-    let fitting = scales.iter().filter(|scale| (0.99..=wanted + 0.01).contains(*scale));
-    fitting.copied().reduce(f64::max)
+    let offered = || scales.iter().copied().filter(|scale| *scale >= 0.99);
+    let below = offered().filter(|scale| *scale <= wanted + 0.01).reduce(f64::max);
+    let above = offered().filter(|scale| *scale > wanted + 0.01).reduce(f64::min);
+    let much_smaller = below.is_none_or(|scale| scale < wanted * 0.67);
+    above.filter(|scale| much_smaller && *scale <= wanted * 1.25).or(below)
 }
 
 /// The offered scale closest to `wanted`, or `wanted` if none are told.
@@ -238,7 +243,7 @@ fn nearest(scales: &[f64], wanted: f64) -> f64 {
 /// The scale for our display. `wanted` makes its text as large as the device's
 /// own; a scale that the user chose instead keeps its proportion to that.
 fn scale_for(screen: &Screen, saved: Option<&Saved>, wanted: Option<f64>) -> f64 {
-    let automatic = || wanted.and_then(|wanted| largest_up_to(&screen.scales, wanted));
+    let automatic = || wanted.and_then(|wanted| best_scale(&screen.scales, wanted));
     let Some(saved) = saved else {
         return automatic().unwrap_or(screen.scale);
     };
@@ -418,7 +423,7 @@ impl Layout {
             let (x, y) = screen.position;
             let ours = |scale: f64| (scale - screen.scale).abs() < 0.001;
             let text = match wanted.filter(|_| screen.shows(monitor)) {
-                Some(wanted) if largest_up_to(&screen.scales, wanted).is_some_and(ours) => {
+                Some(wanted) if best_scale(&screen.scales, wanted).is_some_and(ours) => {
                     " auto".to_string()
                 }
                 Some(wanted) => format!(" {wanted}"),
@@ -1027,7 +1032,8 @@ mod tests {
         let whole = [1.0, 2.0];
         // The picture's pixels per inch on the device, and the scales chosen.
         let cases = [
-            ("a tablet of 320 dpi, a picture of nine tenths", 288, 1.7518248558044434, 1.0),
+            ("a tablet of 320 dpi, a picture of nine tenths", 288, 1.7518248558044434, 2.0),
+            ("a tablet of 240 dpi, at 2 only two thirds would fit", 240, 1.5, 1.0),
             ("a phone of 420 dpi", 420, 2.5, 2.0),
             ("an old tablet of 160 dpi", 160, 1.0, 1.0),
             ("a tablet of 320 dpi, a picture of half its size", 160, 1.0, 1.0),
