@@ -57,7 +57,7 @@ until_true curl -fsS http://127.0.0.1:5001/v1/health > $log/health.json 2> /dev/
 ask() { curl -sS --fail-with-body --noproxy '*' -H @"$XDG_RUNTIME_DIR/wbeam-api-header" "$@"; }
 
 key=00112233445566778899aabbccddeeff
-(umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=0 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
+(umask 077; printf '%s\n' display_id=1 key=$key touch=1 main_screen=0 clipboard=1 audio=1 > "$XDG_RUNTIME_DIR/wbeam-session-5000")
 
 # The speakers that the user listens to, and a streamer of before that left the
 # sound on its own sink.
@@ -71,13 +71,16 @@ for sound in silence:0 tone:0.5; do
   gst-launch-1.0 -q audiotestsrc num-buffers=100 samplesperbuffer=960 volume="${sound#*:}" \
     ! audio/x-raw,rate=48000,channels=2,format=S16LE ! wavenc ! filesink location="$log/${sound%:*}.wav"
 done
+# What was copied before the start stays on the computer.
+if [[ "$desktop" == gnome ]]; then python3 "$here/seat_keyboard.py" & sleep 1; fi
+timeout 10 wl-copy "copied before"
 ask -X POST "http://127.0.0.1:5001/v1/start?capture_backend=$desktop&display_mode=virtual_monitor" -H 'Content-Type: application/json' \
   -d '{"encoder":"h264","size":"1600x1000","fps":60}' > $log/start.json || { cat $log/start.json; false; }
 until_true eval '[[ "$(default_sink)" == speakers ]]'
 
 # Somebody without the key gets no picture and does not disturb the real app.
 if python3 "$here/picture_client.py" 5000 ffffffffffffffffffffffffffffffff 3 > $log/stranger.json; then false; fi
-python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 > $log/client.json &
+python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from the device" > $log/client.json &
 client=$!
 until_true eval '[[ "$(displays)" == 2 ]]'
 python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.log &
@@ -85,6 +88,7 @@ python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.lo
 until_true eval '[[ "$(default_sink)" == wbeam-sink-1 ]]'
 pw-play "$log/silence.wav"
 pw-play "$log/tone.wav"
+timeout 10 wl-copy "from the computer"
 wait $client
 cat $log/client.json
 python3 - $log/client.json <<'PY'
@@ -99,10 +103,15 @@ assert "audio" in seen["offers"], seen["offers"]
 # The tone and its tail, at 50 packets a second, and nothing of the silence.
 assert 90 <= seen["audio"] <= 130, f"{seen['audio']} sound packets for 2 s of tone"
 assert seen["loudest"] > 5000, f"the tone arrived as {seen['loudest']}"
+assert "clipboard" in seen["offers"], seen["offers"]
+# Not what was copied before, and not the device's own text back.
+assert seen["clipboard"] == ["from the computer"], seen["clipboard"]
 PY
 cat $log/window.txt
 grep -q '^touch-begin 0.25 0.75$' $log/window.txt
 grep -q '^touch-end' $log/window.txt
+pasted="$(timeout 10 wl-paste --no-newline)"
+[[ "$pasted" == "from the device" ]] || { echo "[picture] the desktop pastes: $pasted" >&2; false; }
 
 ask -X POST http://127.0.0.1:5001/v1/stop > /dev/null
 until_true eval '[[ "$(default_sink)" == speakers ]]'

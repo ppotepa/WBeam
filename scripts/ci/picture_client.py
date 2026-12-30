@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays the part of the app: takes a picture from the streamer, proves the key and sends input.
 
-picture_client.py PORT KEY SECONDS [--touch X Y] [--save FILE]     (X and Y from 0 to 1)
+picture_client.py PORT KEY SECONDS [--touch X Y] [--copy TEXT] [--save FILE]     (X and Y from 0 to 1)
 Prints one line of JSON about what arrived.
 """
 from __future__ import annotations
@@ -92,7 +92,7 @@ def loudest(packets: list[bytes]) -> int:
 
 def play(arguments) -> dict:
     began = time.monotonic()
-    result = {"frames": 0, "keyframes": 0, "bytes": 0, "audio": 0, "clipboard": None, "first_ms": None, "closed": None}
+    result = {"frames": 0, "keyframes": 0, "bytes": 0, "audio": 0, "clipboard": [], "first_ms": None, "closed": None}
     link = None
     while link is None:
         try:
@@ -115,13 +115,17 @@ def play(arguments) -> dict:
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
     sound = []
+    copy = arguments.copy
     try:
         while True:
             _, _, flags, number, _, size = FRAME.unpack(link.read(FRAME.size))
             payload = link.read(size)
+            if copy and pictures_from is not None and time.monotonic() - pictures_from >= 8.5:
+                link.send(CLIPBOARD, copy.encode())
+                copy = None
             if flags & AUX:
                 if payload[0] == 1:
-                    result["clipboard"] = payload[1:].decode()
+                    result["clipboard"].append(payload[1:].decode())
                 elif payload[0] == 2:
                     result["audio"] += 1
                     sound.append(payload[5:])
@@ -153,6 +157,7 @@ def main() -> int:
     parser.add_argument("key")
     parser.add_argument("seconds", type=float)
     parser.add_argument("--touch", type=float, nargs=2)
+    parser.add_argument("--copy")
     parser.add_argument("--save")
     result = play(parser.parse_args())
     print(json.dumps(result))
