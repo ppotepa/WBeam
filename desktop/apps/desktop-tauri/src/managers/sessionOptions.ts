@@ -232,9 +232,13 @@ export function defaultMbps(size: string | undefined, fps: number, codec: Connec
 
 // The rate that fixed quality uses with these options on this device.
 export function fixedMbps(options: SessionOptions, device: DeviceBasic): number {
-  return options.mbps
+  const rate = options.mbps
     || defaultMbps(sizeForPreset(device, options.sizeId), options.fps, options.codec, isWirelessSerial(device.serial));
+  // A rate saved for H.264 may be more than the service takes for H.265.
+  return Math.min(rate, mostMbps(options.codec));
 }
+
+export const mostMbps = (codec: ConnectEncoderMode): number => (codec === "h265" ? 100 : 200);
 
 export function buildSessionConfig(
   use: SessionUse,
