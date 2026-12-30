@@ -172,7 +172,9 @@ fn configure_queue(q: &gst::Element, profile: &BufferProfile) {
     let _ = q.set_property("flush-on-eos", true);
     let _ = q.set_property("silent", true);
     let _ = q.set_property("max-size-time", profile.queue_time_ns);
-    let _ = q.set_property_from_str("leaky", profile.queue_leaky);
+    // When it is full the oldest frame goes, never the newest: that one may be
+    // the last for a long while.
+    q.set_property_from_str("leaky", "downstream");
 }
 
 fn configure_videorate(rate: &gst::Element, fps: u32, drop_only: bool) {
@@ -308,7 +310,7 @@ fn log_encoder_selection(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
 fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     log_encoder_selection(cfg, runtime);
     println!(
-        "[wbeam-effective] requested_encoder={} resolved_backend={} raw_format={} size={}x{} fps={} bitrate_kbps={} cursor_mode={:?} gop={} intra_only={} stream_mode={:?} queue_max_buffers={} queue_max_time_ms={} appsink_max_buffers={} appsink_sync={} capture_backend={} parse_mode={} timeout_pull_ms={} timeout_write_ms={} timeout_disconnect={} videorate_drop_only={} pipewire_keepalive_ms={} portal_queue_leaky={} portal_queue_time_ns={}",
+        "[wbeam-effective] requested_encoder={} resolved_backend={} raw_format={} size={}x{} fps={} bitrate_kbps={} cursor_mode={:?} gop={} intra_only={} stream_mode={:?} queue_max_buffers={} queue_max_time_ms={} appsink_max_buffers={} appsink_sync={} capture_backend={} parse_mode={} timeout_pull_ms={} timeout_write_ms={} timeout_disconnect={} videorate_drop_only={} pipewire_keepalive_ms={} portal_queue_time_ns={}",
         cfg.encoder,
         runtime.encoder.factory,
         runtime.encoder.raw_format(),
@@ -331,7 +333,6 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
         cfg.disconnect_on_timeout,
         runtime.effective_drop_only,
         cfg.pipewire_keepalive_ms,
-        runtime.profile.queue_leaky,
         runtime.profile.queue_time_ns
     );
 }
@@ -386,7 +387,9 @@ pub fn make_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::StreamMode;
     use crate::encode::{pick_encoder, Kind};
+    use crate::pipeline::profile::buffer_profile;
     use std::sync::Once;
 
     static GST_INIT: Once = Once::new();
@@ -401,7 +404,6 @@ mod tests {
         BufferProfile {
             queue_buffers: 1,
             appsink_buffers: 1,
-            queue_leaky: "downstream",
             appsink_sync: false,
             use_videorate,
             queue_time_ns: 8_000_000,
@@ -507,6 +509,42 @@ mod tests {
             .and_then(|segment| segment.to_running_time(frame.buffer().unwrap().pts()))
             .unwrap();
         assert!(control.link().captures.of(running_time.nseconds()).is_some());
+    }
+
+    #[test]
+    fn a_full_capture_queue_keeps_the_newest_frame_in_every_mode() {
+        init_gst();
+        for mode in [StreamMode::Ultra, StreamMode::Stable, StreamMode::Quality] {
+            let src = build_element("appsrc", "src").unwrap();
+            let queue = build_element("queue", "q").unwrap();
+            configure_queue(&queue, &buffer_profile(mode, 60));
+            let sink = build_element("appsink", "sink").unwrap();
+            let pipeline = gst::Pipeline::new();
+            pipeline.add_many([&src, &queue, &sink]).unwrap();
+            gst::Element::link_many([&src, &queue, &sink]).unwrap();
+            // Nothing leaves the queue for now.
+            let out = queue.static_pad("src").unwrap();
+            let blocked = out
+                .add_probe(gst::PadProbeType::BLOCK_DOWNSTREAM, |_, _| gst::PadProbeReturn::Ok)
+                .unwrap();
+            let src = src.dynamic_cast::<gst_app::AppSrc>().unwrap();
+            src.set_format(gst::Format::Time);
+            let sink = sink.dynamic_cast::<gst_app::AppSink>().unwrap();
+            sink.set_sync(false);
+            pipeline.set_state(gst::State::Playing).unwrap();
+            for n in 0..30u64 {
+                let mut frame = gst::Buffer::from_slice(vec![0u8; 16]);
+                frame.get_mut().unwrap().set_pts(gst::ClockTime::from_mseconds(n));
+                src.push_buffer(frame).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            out.remove_probe(blocked);
+            let last = std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_seconds(1)))
+                .filter_map(|sample| sample.buffer().and_then(|buffer| buffer.pts()))
+                .last();
+            pipeline.set_state(gst::State::Null).unwrap();
+            assert_eq!(last, Some(gst::ClockTime::from_mseconds(29)), "{mode:?}");
+        }
     }
 
     /// The size and whether it is a full picture, of the next encoded frame.

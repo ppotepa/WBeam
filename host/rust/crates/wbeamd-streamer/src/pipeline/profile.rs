@@ -3,7 +3,6 @@ use crate::cli::StreamMode;
 pub(super) struct BufferProfile {
     pub(super) queue_buffers: u32,
     pub(super) appsink_buffers: u32,
-    pub(super) queue_leaky: &'static str,
     pub(super) appsink_sync: bool,
     pub(super) use_videorate: bool,
     pub(super) queue_time_ns: u64,
@@ -13,13 +12,11 @@ fn profile_with_buffers(
     frame_ns: u64,
     queue_buffers: u32,
     appsink_buffers: u32,
-    queue_leaky: &'static str,
     use_videorate: bool,
 ) -> BufferProfile {
     BufferProfile {
         queue_buffers,
         appsink_buffers,
-        queue_leaky,
         appsink_sync: false,
         use_videorate,
         queue_time_ns: frame_ns.saturating_mul(queue_buffers as u64),
@@ -42,7 +39,6 @@ fn build_ultra_profile(frame_ns: u64) -> BufferProfile {
         frame_ns,
         queue_buffers,
         appsink_buffers,
-        "downstream",
         false, // videorate adds ~16ms latency in Ultra; capture timestamps suffice
     )
 }
@@ -54,7 +50,6 @@ fn build_stable_profile(frame_ns: u64) -> BufferProfile {
         frame_ns,
         queue_buffers,
         appsink_buffers,
-        "upstream",
         false,
     )
 }
@@ -66,7 +61,6 @@ fn build_quality_profile(frame_ns: u64) -> BufferProfile {
         frame_ns,
         queue_buffers,
         appsink_buffers,
-        "upstream",
         false,
     )
 }

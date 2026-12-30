@@ -95,9 +95,6 @@ impl KeyframeRepair {
 
 #[derive(Clone)]
 struct QueueStats {
-    drops: Arc<AtomicU64>,
-    /// A frame was dropped since the client session last looked.
-    lost: Arc<AtomicBool>,
     /// Below zero for a moment when the writer takes a frame out before the
     /// other thread has counted it in.
     depth: Arc<AtomicI64>,
@@ -107,8 +104,6 @@ struct QueueStats {
 impl QueueStats {
     fn new() -> Self {
         Self {
-            drops: Arc::new(AtomicU64::new(0)),
-            lost: Arc::new(AtomicBool::new(false)),
             depth: Arc::new(AtomicI64::new(0)),
             peak: Arc::new(AtomicU64::new(0)),
         }
@@ -119,24 +114,14 @@ impl QueueStats {
         self.peak.fetch_max(depth.max(0) as u64, Ordering::Relaxed);
     }
 
-    fn record_drop(&self) {
-        self.drops.fetch_add(1, Ordering::Relaxed);
-        self.lost.store(true, Ordering::Relaxed);
-    }
-
-    fn take_lost(&self) -> bool {
-        self.lost.swap(false, Ordering::Relaxed)
-    }
-
     fn record_dequeue(&self) {
         self.depth.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn snapshot_and_reset(&self) -> (u64, u64, u64) {
+    fn snapshot_and_reset(&self) -> (u64, u64) {
         let depth = self.depth.load(Ordering::Relaxed).max(0) as u64;
         let peak = self.peak.swap(depth, Ordering::Relaxed);
-        let drops = self.drops.swap(0, Ordering::Relaxed);
-        (depth, peak, drops)
+        (depth, peak)
     }
 }
 
@@ -199,8 +184,6 @@ struct SessionStats {
     send_timeouts: u64,
     soft_timeout_key: u64,
     soft_timeout_delta: u64,
-    key_retry_ok: u64,
-    key_retry_fail: u64,
     started_at: Instant,
     /// Since when the client accepts no data at all.
     stalled_since: Option<Instant>,
@@ -214,8 +197,6 @@ impl SessionStats {
             send_timeouts: 0,
             soft_timeout_key: 0,
             soft_timeout_delta: 0,
-            key_retry_ok: 0,
-            key_retry_fail: 0,
             started_at: Instant::now(),
             stalled_since: None,
         }
@@ -229,32 +210,28 @@ impl SessionStats {
 
         let sent_fps = self.frames as f64 / elapsed;
         let pipe_fps = fps_counter.swap(0, Ordering::Relaxed);
-        let (qdepth, qpeak, qdrop) = queue_stats.snapshot_and_reset();
+        let (qdepth, qpeak) = queue_stats.snapshot_and_reset();
+        // The daemon reads all of these. No frame is retried once and then
+        // given up, or dropped from the queue, so those stay zero.
         println!(
-            "[wbeam-framed] pipeline_fps={pipe_fps} sender_fps={sent_fps:.1} timeout_misses={} send_timeouts={} timeout_key={} timeout_delta={} key_retry_ok={} key_retry_fail={} queue_depth={qdepth} queue_peak={qpeak} queue_drops={qdrop} seq={seq}",
+            "[wbeam-framed] pipeline_fps={pipe_fps} sender_fps={sent_fps:.1} timeout_misses={} send_timeouts={} timeout_key={} timeout_delta={} key_retry_ok=0 key_retry_fail=0 queue_depth={qdepth} queue_peak={qpeak} queue_drops=0 seq={seq}",
             self.dropped,
             self.send_timeouts,
             self.soft_timeout_key,
-            self.soft_timeout_delta,
-            self.key_retry_ok,
-            self.key_retry_fail
+            self.soft_timeout_delta
         );
         println!(
-            "WBEAM_EVENT:{{\"event\":\"transport_stats\",\"pipeline_fps\":{pipe_fps},\"sender_fps\":{sent_fps:.1},\"timeout_misses\":{},\"send_timeouts\":{},\"timeout_key\":{},\"timeout_delta\":{},\"key_retry_ok\":{},\"key_retry_fail\":{},\"queue_depth\":{qdepth},\"queue_peak\":{qpeak},\"queue_drops\":{qdrop},\"seq\":{seq}}}",
+            "WBEAM_EVENT:{{\"event\":\"transport_stats\",\"pipeline_fps\":{pipe_fps},\"sender_fps\":{sent_fps:.1},\"timeout_misses\":{},\"send_timeouts\":{},\"timeout_key\":{},\"timeout_delta\":{},\"key_retry_ok\":0,\"key_retry_fail\":0,\"queue_depth\":{qdepth},\"queue_peak\":{qpeak},\"queue_drops\":0,\"seq\":{seq}}}",
             self.dropped,
             self.send_timeouts,
             self.soft_timeout_key,
-            self.soft_timeout_delta,
-            self.key_retry_ok,
-            self.key_retry_fail
+            self.soft_timeout_delta
         );
         self.frames = 0;
         self.dropped = 0;
         self.send_timeouts = 0;
         self.soft_timeout_key = 0;
         self.soft_timeout_delta = 0;
-        self.key_retry_ok = 0;
-        self.key_retry_fail = 0;
         self.started_at = Instant::now();
     }
 }
@@ -293,12 +270,6 @@ enum FrameSendOutcome {
     Continue,
     /// Why the client is dropped.
     Disconnect(String),
-}
-
-enum KeyframeRetryOutcome {
-    Recovered,
-    Dropped,
-    Failed(io::Error),
 }
 
 enum WriteOutcome {
@@ -366,21 +337,6 @@ fn client_closed(_conn: &TcpStream) -> bool {
     false
 }
 
-#[derive(Clone, Copy)]
-enum QueueMode {
-    DropWhenFull,
-    BlockWhenFull,
-}
-
-impl SenderRuntime {
-    fn queue_mode(self) -> QueueMode {
-        match self.stream_mode {
-            StreamMode::Ultra => QueueMode::DropWhenFull,
-            StreamMode::Stable | StreamMode::Quality => QueueMode::BlockWhenFull,
-        }
-    }
-}
-
 fn producer_frame(
     sample: gst::Sample,
     last_keyframe: &Arc<Mutex<Option<CachedKeyframe>>>,
@@ -433,25 +389,9 @@ fn producer_frame(
     })
 }
 
-fn enqueue_drop_frame(
-    tx: &mpsc::SyncSender<EncodedFrame>,
-    frame: EncodedFrame,
-    queue_stats: &QueueStats,
-) -> bool {
-    match tx.try_send(frame) {
-        Ok(()) => {
-            queue_stats.record_enqueue();
-            true
-        }
-        Err(TrySendError::Full(_)) => {
-            queue_stats.record_drop();
-            true
-        }
-        Err(TrySendError::Disconnected(_)) => false,
-    }
-}
-
-fn enqueue_blocking_frame(
+/// Waits while the writer is busy, and never drops: later frames build on this
+/// one. Meanwhile the queue in front of the encoder keeps the newest picture.
+fn enqueue_frame(
     tx: &mpsc::SyncSender<EncodedFrame>,
     frame: EncodedFrame,
     stop: &Arc<AtomicBool>,
@@ -476,19 +416,6 @@ fn enqueue_blocking_frame(
     }
 }
 
-fn enqueue_frame(
-    tx: &mpsc::SyncSender<EncodedFrame>,
-    frame: EncodedFrame,
-    queue_mode: QueueMode,
-    stop: &Arc<AtomicBool>,
-    queue_stats: &QueueStats,
-) -> bool {
-    match queue_mode {
-        QueueMode::DropWhenFull => enqueue_drop_frame(tx, frame, queue_stats),
-        QueueMode::BlockWhenFull => enqueue_blocking_frame(tx, frame, stop, queue_stats),
-    }
-}
-
 fn spawn_producer(
     appsink: gst_app::AppSink,
     runtime: SenderRuntime,
@@ -499,7 +426,6 @@ fn spawn_producer(
     link: Arc<Link>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let queue_mode = runtime.queue_mode();
         while !stop.load(Ordering::Acquire) {
             let Some(sample) = appsink.try_pull_sample(runtime.pull_timeout()) else {
                 continue;
@@ -507,7 +433,7 @@ fn spawn_producer(
             let Some(frame) = producer_frame(sample, &last_keyframe, &link, runtime.announce) else {
                 continue;
             };
-            let queued = enqueue_frame(&tx, frame, queue_mode, &stop, &queue_stats);
+            let queued = enqueue_frame(&tx, frame, &stop, &queue_stats);
             if !queued {
                 break;
             }
@@ -665,73 +591,6 @@ fn complete_frame_send(seq: &mut u32, stats: &mut SessionStats) -> FrameSendOutc
     FrameSendOutcome::Sent
 }
 
-fn on_keyframe_timeout(
-    conn: &mut TcpStream,
-    runtime: SenderRuntime,
-    header: &[u8],
-    payload: &[u8],
-    seq: u32,
-    stats: &mut SessionStats,
-) -> KeyframeRetryOutcome {
-    stats.soft_timeout_key += 1;
-    for _ in 0..2 {
-        match write_frame(conn, header, payload) {
-            WriteOutcome::Complete => {
-                stats.key_retry_ok += 1;
-                return KeyframeRetryOutcome::Recovered;
-            }
-            WriteOutcome::NothingSent => {}
-            WriteOutcome::Failed(err) => {
-                stats.key_retry_fail += 1;
-                return KeyframeRetryOutcome::Failed(err);
-            }
-        }
-    }
-
-    stats.key_retry_fail += 1;
-    println!(
-        "[wbeam-framed] soft-timeout on keyframe seq={} size={} mode={:?}",
-        seq,
-        payload.len(),
-        runtime.stream_mode
-    );
-    KeyframeRetryOutcome::Dropped
-}
-
-fn timeout_send_outcome(
-    conn: &mut TcpStream,
-    runtime: SenderRuntime,
-    frame: &EncodedFrame,
-    header: &[u8],
-    payload: &[u8],
-    seq: &mut u32,
-    stats: &mut SessionStats,
-) -> FrameSendOutcome {
-    stats.send_timeouts += 1;
-    let stalled_since = *stats.stalled_since.get_or_insert_with(Instant::now);
-    if frame.is_key {
-        match on_keyframe_timeout(conn, runtime, header, payload, *seq, stats) {
-            KeyframeRetryOutcome::Recovered => return complete_frame_send(seq, stats),
-            KeyframeRetryOutcome::Dropped => {}
-            KeyframeRetryOutcome::Failed(err) => return hard_disconnect(err),
-        }
-    } else {
-        stats.soft_timeout_delta += 1;
-    }
-
-    if stalled_since.elapsed() >= STALLED_CLIENT_LIMIT {
-        return hard_disconnect(io::Error::new(
-            ErrorKind::TimedOut,
-            format!("client accepted no data for {} s", STALLED_CLIENT_LIMIT.as_secs()),
-        ));
-    }
-    if runtime.disconnect_on_timeout {
-        return FrameSendOutcome::Disconnect("it did not take a frame in time".into());
-    }
-    stats.dropped += 1;
-    FrameSendOutcome::Continue
-}
-
 fn hard_disconnect(err: io::Error) -> FrameSendOutcome {
     FrameSendOutcome::Disconnect(err.to_string())
 }
@@ -749,12 +608,30 @@ fn send_frame(
     };
     let payload = map.as_slice();
     let header = build_header(*seq, frame.pts_us, payload.len(), frame.is_key);
-    match write_frame(conn, &header, payload) {
-        WriteOutcome::Complete => complete_frame_send(seq, stats),
-        WriteOutcome::NothingSent => {
-            timeout_send_outcome(conn, runtime, &frame, &header, payload, seq, stats)
+    // A frame that does not go out is tried again, never dropped: later ones
+    // build on it, and it may be the last for a long while.
+    loop {
+        match write_frame(conn, &header, payload) {
+            WriteOutcome::Complete => return complete_frame_send(seq, stats),
+            WriteOutcome::Failed(err) => return hard_disconnect(err),
+            WriteOutcome::NothingSent => {}
         }
-        WriteOutcome::Failed(err) => hard_disconnect(err),
+        stats.send_timeouts += 1;
+        if frame.is_key {
+            stats.soft_timeout_key += 1;
+        } else {
+            stats.soft_timeout_delta += 1;
+        }
+        let stalled_since = *stats.stalled_since.get_or_insert_with(Instant::now);
+        if stalled_since.elapsed() >= STALLED_CLIENT_LIMIT {
+            return hard_disconnect(io::Error::new(
+                ErrorKind::TimedOut,
+                format!("client accepted no data for {} s", STALLED_CLIENT_LIMIT.as_secs()),
+            ));
+        }
+        if runtime.disconnect_on_timeout {
+            return FrameSendOutcome::Disconnect("it did not take a frame in time".into());
+        }
     }
 }
 
@@ -844,8 +721,6 @@ fn stream_to_client(
     if let Err(err) = send_cached_keyframe(&mut conn, last_keyframe, &mut seq, size) {
         return err.to_string();
     }
-    // Drops from before this client do not concern it.
-    queue_stats.take_lost();
     request_keyframe();
     let mut repair = KeyframeRepair::new(Instant::now());
     let mut stats = SessionStats::new();
@@ -868,7 +743,7 @@ fn stream_to_client(
             if client_closed(&conn) {
                 return "closed by the client".into();
             }
-            if repair.update(queue_stats.take_lost(), Instant::now()) {
+            if repair.update(false, Instant::now()) {
                 request_keyframe();
             }
             stats.maybe_emit(fps_counter, queue_stats, seq);
@@ -904,7 +779,7 @@ fn stream_to_client(
         if let Some(reason) = send_aux(&mut conn, &link.aux) {
             return reason;
         }
-        if repair.update(queue_stats.take_lost() || lost, Instant::now()) {
+        if repair.update(lost, Instant::now()) {
             request_keyframe();
         }
         stats.maybe_emit(fps_counter, queue_stats, seq);
@@ -931,6 +806,11 @@ fn run_accept_loop(
     let mut door = Door::new();
     let mut warned = false;
     while !stop.load(Ordering::Acquire) {
+        // Nobody is watching: the encoder goes on, so that the next client gets
+        // what is on the screen now.
+        while rx.try_recv().is_ok() {
+            queue_stats.record_dequeue();
+        }
         match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
             ConnectionOutcome::Connected(conn, address) => match key() {
                 Some(key) => {
@@ -1092,23 +972,17 @@ mod tests {
         assert!(!repair.update(true, at(9_200)));
         assert!(!repair.update(false, at(10_000)));
         assert!(repair.update(false, at(10_100)));
-
-        let stats = QueueStats::new();
-        assert!(!stats.take_lost());
-        stats.record_drop();
-        assert!(stats.take_lost());
-        assert!(!stats.take_lost());
     }
 
     #[test]
     fn a_frame_may_leave_the_queue_before_it_is_counted_in() {
         let stats = QueueStats::new();
         stats.record_dequeue();
-        assert_eq!(stats.snapshot_and_reset(), (0, 0, 0));
+        assert_eq!(stats.snapshot_and_reset(), (0, 0));
         stats.record_enqueue();
-        assert_eq!(stats.snapshot_and_reset(), (0, 0, 0));
+        assert_eq!(stats.snapshot_and_reset(), (0, 0));
         stats.record_enqueue();
-        assert_eq!(stats.snapshot_and_reset(), (1, 1, 0));
+        assert_eq!(stats.snapshot_and_reset(), (1, 1));
     }
 
     fn frame(is_key: bool, fill: u8, len: usize) -> EncodedFrame {
@@ -1142,6 +1016,22 @@ mod tests {
         host.set_write_timeout(Some(Duration::from_millis(40)))
             .unwrap();
         (host, client)
+    }
+
+    /// Write until a client that does not read can take not one byte more.
+    fn fill_up(mut host: &TcpStream) {
+        let mut took_some = true;
+        while took_some {
+            took_some = false;
+            // Linux 7 still takes a small write after it refused a larger one.
+            for size in [4096, 64, 1] {
+                while host.write(&vec![0u8; size]).is_ok() {
+                    took_some = true;
+                }
+            }
+            // What is on its way to the client frees room when it arrives.
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn test_runtime() -> SenderRuntime {
@@ -1251,17 +1141,7 @@ mod tests {
         let filler = host.try_clone().unwrap();
         // Asked for right after the hello: from then on nothing fits any more.
         let fill = move || {
-            let mut took_some = true;
-            while took_some {
-                took_some = false;
-                for size in [4096, 64, 1] {
-                    while (&filler).write(&vec![0u8; size]).is_ok() {
-                        took_some = true;
-                    }
-                }
-                // What is on its way to the client frees room when it arrives.
-                thread::sleep(Duration::from_millis(100));
-            }
+            fill_up(&filler);
             true
         };
         let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
@@ -1411,11 +1291,8 @@ mod tests {
     fn a_client_that_accepts_nothing_is_disconnected_after_a_while() {
         init_gst();
         let (mut host, _client) = narrow_connection();
-        // Fill both socket buffers between frames. Linux 7 still takes a small
-        // write after it refused a larger one.
-        for size in [4096, 64, 1] {
-            while host.write(&vec![0u8; size]).is_ok() {}
-        }
+        // Fill both socket buffers between frames.
+        fill_up(&host);
         let (mut seq, mut stats) = (0, SessionStats::new());
         let mut send = |stats: &mut SessionStats| {
             send_frame(
@@ -1426,9 +1303,12 @@ mod tests {
                 stats,
             )
         };
-        assert!(matches!(send(&mut stats), FrameSendOutcome::Continue));
-        stats.stalled_since = Some(Instant::now() - STALLED_CLIENT_LIMIT);
+        // As if it had taken nothing for all but the last moment of the limit.
+        stats.stalled_since =
+            Some(Instant::now() - STALLED_CLIENT_LIMIT + Duration::from_millis(300));
+        let started_at = Instant::now();
         assert!(matches!(send(&mut stats), FrameSendOutcome::Disconnect(_)));
+        assert!(started_at.elapsed() >= Duration::from_millis(200));
     }
 
     #[test]
@@ -1701,44 +1581,70 @@ mod tests {
     }
 
     #[test]
-    fn enqueue_drop_mode_counts_drop_without_blocking() {
+    fn a_slow_client_gets_every_picture_up_to_the_newest() {
+        use gstreamer::prelude::*;
+        use std::io::Read;
         init_gst();
-        let (tx, rx) = mpsc::sync_channel::<EncodedFrame>(1);
-        let queue_stats = QueueStats::new();
+        let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
+        let (src, sink) = (make("appsrc"), make("appsink"));
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&src, &sink]).unwrap();
+        src.link(&sink).unwrap();
+        let src = src.dynamic_cast::<gstreamer_app::AppSrc>().unwrap();
+        let sink = sink.dynamic_cast::<gst_app::AppSink>().unwrap();
+        sink.set_sync(false);
+        sink.set_max_buffers(1);
+        pipeline.set_state(gst::State::Playing).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        // The mode that used to throw frames away.
+        let runtime = SenderRuntime { stream_mode: StreamMode::Ultra, ..test_runtime() };
         let stop = Arc::new(AtomicBool::new(false));
-        let frame = EncodedFrame {
-            pts_us: 1,
-            captured: None,
-            size: (0, 0),
-            is_key: false,
-            buffer: Arc::new(gst::Buffer::from_slice(vec![1u8, 2, 3])),
-        };
-        let another = EncodedFrame {
-            pts_us: 2,
-            captured: None,
-            size: (0, 0),
-            is_key: false,
-            buffer: Arc::new(gst::Buffer::from_slice(vec![4u8, 5, 6])),
-        };
+        let (tx, rx) = mpsc::sync_channel(sender_queue_capacity(StreamMode::Ultra));
+        let last_keyframe = Arc::new(Mutex::new(None));
+        let (stats, link) = (QueueStats::new(), Arc::new(Link::default()));
+        let producer = spawn_producer(
+            sink,
+            runtime,
+            stop.clone(),
+            tx,
+            last_keyframe.clone(),
+            stats.clone(),
+            link.clone(),
+        );
+        let stopped = stop.clone();
+        let writer = thread::spawn(move || {
+            let frames = Arc::new(AtomicU64::new(0));
+            run_accept_loop(
+                &listener, runtime, &|| true, 30, &rx, &last_keyframe, &stopped, &frames, &stats,
+                None, &|| None, &link,
+            );
+        });
 
-        assert!(enqueue_frame(
-            &tx,
-            frame,
-            QueueMode::DropWhenFull,
-            &stop,
-            &queue_stats
-        ));
-        assert!(enqueue_frame(
-            &tx,
-            another,
-            QueueMode::DropWhenFull,
-            &stop,
-            &queue_stats
-        ));
-
-        assert!(rx.try_recv().is_ok());
-        let (_, _, drops) = queue_stats.snapshot_and_reset();
-        assert_eq!(drops, 1);
+        let mut client = TcpStream::connect(address).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.read_exact(&mut [0u8; 24]).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        // Far more than the socket takes while the client does not read.
+        for n in 0..30u8 {
+            let mut picture = gst::Buffer::from_slice(vec![n; 600_000]);
+            if n > 0 {
+                picture.get_mut().unwrap().set_flags(gst::BufferFlags::DELTA_UNIT);
+            }
+            src.push_buffer(picture).unwrap();
+        }
+        thread::sleep(Duration::from_millis(500));
+        for n in 0..30u8 {
+            let (seq, _, payload) = read_frame(&mut client);
+            assert_eq!((seq, payload[0]), (u32::from(n), n));
+        }
+        stop.store(true, Ordering::Release);
+        drop(client);
+        writer.join().unwrap();
+        pipeline.set_state(gst::State::Null).unwrap();
+        producer.join().unwrap();
     }
 
     #[test]
@@ -1762,20 +1668,8 @@ mod tests {
             buffer: Arc::new(gst::Buffer::from_slice(vec![2u8])),
         };
 
-        assert!(enqueue_frame(
-            &tx,
-            first,
-            QueueMode::BlockWhenFull,
-            &stop,
-            &queue_stats
-        ));
+        assert!(enqueue_frame(&tx, first, &stop, &queue_stats));
         stop.store(true, Ordering::Release);
-        assert!(!enqueue_frame(
-            &tx,
-            second,
-            QueueMode::BlockWhenFull,
-            &stop,
-            &queue_stats
-        ));
+        assert!(!enqueue_frame(&tx, second, &stop, &queue_stats));
     }
 }
