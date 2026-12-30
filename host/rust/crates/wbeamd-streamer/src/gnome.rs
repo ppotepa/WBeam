@@ -129,6 +129,8 @@ struct Screen {
     pixels: (u32, u32),
     /// In the units of `position`.
     size: (f64, f64),
+    /// The scales that GNOME offers for the current mode.
+    scales: Vec<f64>,
 }
 
 impl Screen {
@@ -185,10 +187,80 @@ fn is_set(properties: &Properties, name: &str) -> bool {
     properties.get(name).and_then(|value| bool::try_from(value).ok()) == Some(true)
 }
 
+/// A line of the file of `Layout::places`.
+#[derive(Clone, Copy)]
+struct Saved {
+    position: (i32, i32),
+    scale: f64,
+    transform: u32,
+    size_of_text: Option<SizeOfText>,
+}
+
+/// How the saved scale of our display came to be.
+#[derive(Clone, Copy)]
+enum SizeOfText {
+    /// Chosen by us from the device's own size of text.
+    Automatic,
+    /// Another one, chosen by the user while the device's was this.
+    Beside(f64),
+}
+
+fn parse_places(places: &str) -> HashMap<&str, Saved> {
+    let line = |line| {
+        let mut parts = str::split(line, ' ');
+        let key = parts.next()?;
+        let position = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let scale = parts.next()?.parse().ok()?;
+        let transform = parts.next()?.parse().ok()?;
+        let size_of_text = match parts.next() {
+            Some("auto") => Some(SizeOfText::Automatic),
+            other => other.and_then(|part| part.parse().ok()).map(SizeOfText::Beside),
+        };
+        Some((key, Saved { position, scale, transform, size_of_text }))
+    };
+    places.lines().filter_map(line).collect()
+}
+
+/// The largest of the offered scales that does not enlarge more than `wanted`.
+fn largest_up_to(scales: &[f64], wanted: f64) -> Option<f64> {
+    // GNOME's scales are a little off the round numbers.
+    let fitting = scales.iter().filter(|scale| (0.99..=wanted + 0.01).contains(*scale));
+    fitting.copied().reduce(f64::max)
+}
+
+/// The offered scale closest to `wanted`, or `wanted` if none are told.
+fn nearest(scales: &[f64], wanted: f64) -> f64 {
+    let off = |scale: &f64| (scale - wanted).abs();
+    let offered = scales.iter().filter(|scale| **scale >= 0.99);
+    offered.copied().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(wanted)
+}
+
+/// The scale for our display. `wanted` makes its text as large as the device's
+/// own; a scale that the user chose instead keeps its proportion to that.
+fn scale_for(screen: &Screen, saved: Option<&Saved>, wanted: Option<f64>) -> f64 {
+    let automatic = || wanted.and_then(|wanted| largest_up_to(&screen.scales, wanted));
+    let Some(saved) = saved else {
+        return automatic().unwrap_or(screen.scale);
+    };
+    match saved.size_of_text {
+        Some(SizeOfText::Automatic) => automatic(),
+        Some(SizeOfText::Beside(then)) => {
+            let grown = wanted.map_or(1.0, |now| now / then);
+            Some(nearest(&screen.scales, saved.scale * grown))
+        }
+        // Kept by a version that left every display at 1: nobody's choice.
+        None if saved.scale == 1.0 => automatic(),
+        None => None,
+    }
+    .unwrap_or_else(|| nearest(&screen.scales, saved.scale))
+}
+
 #[derive(Debug)]
 struct Layout {
     serial: u32,
     screens: Vec<Screen>,
+    /// Positions count pixels, whatever the scale.
+    in_pixels: bool,
     /// False if there is a screen that we could not read. A request without it
     /// would switch it off.
     complete: bool,
@@ -236,6 +308,7 @@ impl Layout {
                     monitors: specs,
                     pixels,
                     size: (f64::from(pixels.0) / unit, f64::from(pixels.1) / unit),
+                    scales: first.5.clone(),
                 })
             })
             .collect();
@@ -244,6 +317,7 @@ impl Layout {
             serial,
             complete: screens.len() == count,
             screens,
+            in_pixels,
             mode: mode.filter(|_| is_set(&properties, "supports-changing-layout-mode")),
             plugged_in: {
                 let mut specs: Vec<Spec> = monitors.iter().map(|(spec, _, _)| spec.clone()).collect();
@@ -337,49 +411,79 @@ impl Layout {
 
     /// Where every screen is, to restore it at the next start. Ours is `self`,
     /// as its connector changes with every start.
-    fn places(&self, monitor: &Monitor) -> Option<String> {
+    fn places(&self, monitor: &Monitor, wanted: Option<f64>) -> Option<String> {
         self.find(monitor)?;
         let lines = self.screens.iter().map(|screen| {
             let key = screen.key(monitor);
             let (x, y) = screen.position;
-            format!("{key} {x} {y} {} {}\n", screen.scale, screen.transform)
+            let ours = |scale: f64| (scale - screen.scale).abs() < 0.001;
+            let text = match wanted.filter(|_| screen.shows(monitor)) {
+                Some(wanted) if largest_up_to(&screen.scales, wanted).is_some_and(ours) => {
+                    " auto".to_string()
+                }
+                Some(wanted) => format!(" {wanted}"),
+                None => String::new(),
+            };
+            format!("{key} {x} {y} {} {}{text}\n", screen.scale, screen.transform)
         });
         Some(lines.collect())
     }
 
-    /// Puts our display, with its scale and turn, back where `places` found it.
-    /// Only with the same other screens, and only if something differs.
-    fn restored(&self, monitor: &Monitor, places: &str) -> Option<Vec<NewScreen<'_>>> {
-        let saved: HashMap<&str, (i32, i32, f64, u32)> = places
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split(' ');
-                let key = parts.next()?;
-                let x = parts.next()?.parse().ok()?;
-                let y = parts.next()?.parse().ok()?;
-                let scale = parts.next()?.parse().ok()?;
-                Some((key, (x, y, scale, parts.next()?.parse().ok()?)))
-            })
-            .collect();
-        self.find(monitor)?;
-        let same = saved.len() == self.screens.len()
+    /// Our display as `places` found it and the device wants it, and as the main
+    /// screen if `main`, in one change. Its place and turn come back only with
+    /// the same other screens, and if `place` asks for them. None if nothing
+    /// differs.
+    fn arranged(
+        &self, monitor: &Monitor, places: &str, wanted: Option<f64>, main: bool, place: bool,
+    ) -> Option<Vec<NewScreen<'_>>> {
+        let ours = self.find(monitor)?;
+        let saved = parse_places(places);
+        let same = place
+            && saved.len() == self.screens.len()
             && self.screens.iter().all(|screen| saved.contains_key(screen.key(monitor)));
-        let differs = |screen: &Screen| {
-            let (x, y, scale, transform) = saved[screen.key(monitor)];
-            screen.position != (x, y)
-                || screen.shows(monitor) && (screen.scale, screen.transform) != (scale, transform)
-        };
-        if !same || !self.screens.iter().any(differs) {
-            return None;
+        let back = |screen: &Screen| saved.get(screen.key(monitor)).filter(|_| same);
+        let scale = scale_for(ours, saved.get("self"), wanted);
+        let transform = back(ours).map_or(ours.transform, |saved| saved.transform);
+        let at = back(ours).map_or(ours.position, |saved| saved.position);
+        // As large as it will be on the desktop.
+        let (mut width, mut height) = ours.pixels;
+        if transform % 2 != ours.transform % 2 {
+            std::mem::swap(&mut width, &mut height);
         }
-        Some(self.request(|screen| {
-            let (x, y, scale, transform) = saved[screen.key(monitor)];
+        let unit = if self.in_pixels { 1.0 } else { scale };
+        let logical = |pixels: u32| (f64::from(pixels) / unit).round() as i32;
+        let size = (logical(width), logical(height));
+        // Screens right of ours, or below it, stay against it.
+        let others: Vec<(&Screen, (i32, i32))> = self
+            .screens
+            .iter()
+            .filter(|screen| !screen.shows(monitor))
+            .map(|screen| (screen, back(screen).map_or(screen.position, |saved| saved.position)))
+            .collect();
+        let right = others.iter().map(|(_, other)| other.0).min().filter(|left| *left > at.0);
+        let right = right.filter(|_| others.iter().all(|(_, other)| other.1 < at.1 + size.1));
+        let below = others.iter().map(|(_, other)| other.1).min().filter(|top| *top > at.1);
+        let below = below.filter(|_| others.iter().all(|(_, other)| other.0 < at.0 + size.0));
+        let shift = (
+            right.map_or(0, |left| at.0 + size.0 - left),
+            below.map_or(0, |top| at.1 + size.1 - top),
+        );
+        let placed = |screen: &Screen| {
+            let (x, y) = back(screen).map_or(screen.position, |saved| saved.position);
+            let main = if main { screen.shows(monitor) } else { screen.main };
             if screen.shows(monitor) {
-                (x, y, scale, transform, screen.main)
+                (x, y, scale, transform, main)
             } else {
-                (x, y, screen.scale, screen.transform, screen.main)
+                (x + shift.0, y + shift.1, screen.scale, screen.transform, main)
             }
-        }))
+        };
+        let differs = |screen: &Screen| {
+            let (x, y, scale, transform, main) = placed(screen);
+            screen.position != (x, y)
+                || (screen.scale - scale).abs() > 0.001
+                || (screen.transform, screen.main) != (transform, main)
+        };
+        self.screens.iter().any(differs).then(|| self.request(placed))
     }
 
     /// The display that GNOME added for our stream: it was not there `before`.
@@ -502,6 +606,8 @@ pub(crate) struct Follow {
     pub main_screen: Option<Box<dyn FnMut() + Send>>,
     /// Where to keep the place of a display that GNOME can't remember.
     pub memory: Option<PathBuf>,
+    /// The scale at which its text is as large as the device's own.
+    pub scale: Option<f64>,
     pub found: Option<Found>,
 }
 
@@ -598,7 +704,13 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                 if let Some(memory) = &job.memory {
                     if restored != Some(screen.pixels) {
                         restored = Some(screen.pixels);
-                        if restore(&proxy, &layout, monitor, memory).await {
+                        let places = std::fs::read_to_string(memory).unwrap_or_default();
+                        let main = *attempts > 0 && !screen.main;
+                        if arrange(&proxy, &layout, monitor, &places, job.scale, main).await {
+                            if main {
+                                *attempts = 0;
+                                println!("[wbeam-display] this is the main screen now");
+                            }
                             // The next change shows the result.
                             if changes.next().await.is_none() {
                                 return Ok(());
@@ -606,7 +718,7 @@ async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -
                             continue;
                         }
                     }
-                    remember(&layout, monitor, memory);
+                    remember(&layout, monitor, memory, job.scale);
                 }
                 if *attempts > 0 {
                     *attempts -= 1;
@@ -641,26 +753,27 @@ async fn apply(
     proxy.call("ApplyMonitorsConfig", &request).await
 }
 
-/// True when a new layout was asked for.
-async fn restore(proxy: &Proxy<'_>, layout: &Layout, monitor: &Monitor, memory: &Path) -> bool {
-    let Ok(places) = std::fs::read_to_string(memory) else {
-        return false;
-    };
-    let Some(screens) = layout.restored(monitor, &places) else {
-        return false;
-    };
-    match apply(proxy, layout, screens).await {
-        Ok(()) => true,
-        // Such as after a change of the other screens' sizes.
-        Err(err) => {
-            eprintln!("[wbeam-display] cannot put the display back where it was: {err}");
-            false
+/// True when a new layout was asked for, see `Layout::arranged`.
+async fn arrange(
+    proxy: &Proxy<'_>, layout: &Layout, monitor: &Monitor, places: &str, wanted: Option<f64>,
+    main: bool,
+) -> bool {
+    // The remembered places may no longer fit, as after a change of the other
+    // screens' sizes: then the size and the main screen come on their own.
+    for place in [true, false] {
+        let Some(screens) = layout.arranged(monitor, places, wanted, main, place) else {
+            break;
+        };
+        match apply(proxy, layout, screens).await {
+            Ok(()) => return true,
+            Err(err) => eprintln!("[wbeam-display] cannot put the display back where it was: {err}"),
         }
     }
+    false
 }
 
-fn remember(layout: &Layout, monitor: &Monitor, memory: &Path) {
-    let Some(places) = layout.places(monitor) else {
+fn remember(layout: &Layout, monitor: &Monitor, memory: &Path, wanted: Option<f64>) {
+    let Some(places) = layout.places(monitor, wanted) else {
         return;
     };
     if std::fs::read_to_string(memory).is_ok_and(|old| old == places) {
@@ -675,13 +788,18 @@ fn remember(layout: &Layout, monitor: &Monitor, memory: &Path) {
     }
 }
 
-/// `$XDG_STATE_HOME/wbeam/display-<id>`, or in `~/.local/state`.
+/// Where the place and the size of a device's display are kept.
 pub(crate) fn memory_file(display_id: u32) -> Option<PathBuf> {
+    state_file(&format!("display-{display_id}"))
+}
+
+/// `$XDG_STATE_HOME/wbeam/<name>`, or in `~/.local/state`.
+pub(crate) fn state_file(name: &str) -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute())
     };
     let state = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
-    Some(state.join("wbeam").join(format!("display-{display_id}")))
+    Some(state.join("wbeam").join(name))
 }
 
 #[cfg(test)]
@@ -698,7 +816,7 @@ mod tests {
         } else {
             HashMap::new()
         };
-        (id.into(), width, height, 60.0, 1.0, vec![1.0], properties)
+        (id.into(), width, height, 60.0, 1.0, vec![1.0, 1.25, 1.5, 1.75, 2.0], properties)
     }
 
     /// A laptop at 200 % on the left, the device on the right.
@@ -868,23 +986,119 @@ mod tests {
         moved.2[0].0 = 960;
         let layout = Layout::from_state(moved);
         let ours = layout.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
-        let places = layout.places(&ours).unwrap();
+        let places = layout.places(&ours, None).unwrap();
 
         // The next start: a new serial, and GNOME puts it on the right again.
         let next = Layout::from_state(virtual_state(1440, 1.0, "0x000002"));
         let ours = next.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
-        let request = next.restored(&ours, &places).unwrap();
+        let request = next.arranged(&ours, &places, None, false, true).unwrap();
         let short: Vec<_> = request
             .iter()
             .map(|(x, y, scale, _, main, monitors)| (*x, *y, *scale, *main, monitors[0].0))
             .collect();
         assert_eq!(short, [(960, 0, 2.0, true, "eDP-1"), (0, 0, 2.0, false, "Meta-0")]);
 
-        // In place already, or other screens now: nothing to do.
-        assert!(layout.restored(&ours, &places).is_none());
+        // In place already: nothing to do.
+        assert!(layout.arranged(&ours, &places, None, false, true).is_none());
+        assert!(next.arranged(&ours, "nonsense", None, false, true).is_none());
+        // Other screens now: the place stays GNOME's, the size is still the user's.
         let other = places.replace("eDP-1", "DP-1");
-        assert!(next.restored(&ours, &other).is_none());
-        assert!(next.restored(&ours, "nonsense").is_none());
+        assert_eq!(ours_in(next.arranged(&ours, &other, None, false, true)), Some((1440, 2.0)));
+    }
+
+    /// Where our display goes and at which scale, if anything changes.
+    fn ours_in(request: Option<Vec<NewScreen<'_>>>) -> Option<(i32, f64)> {
+        let ours = |screen: &&NewScreen<'_>| screen.5[0].0 == "Meta-0";
+        request?.iter().find(ours).map(|screen| (screen.0, screen.2))
+    }
+
+    /// GNOME's new display, right of the laptop, offering these scales.
+    fn added(scales: &[f64]) -> (Layout, Monitor) {
+        let mut desktop = virtual_state(1440, 1.0, "0x000001");
+        desktop.1[1].1[1].5 = scales.to_vec();
+        let layout = Layout::from_state(desktop);
+        let ours = layout.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
+        (layout, ours)
+    }
+
+    #[test]
+    fn text_on_a_new_display_is_as_large_as_on_the_device() {
+        let fractions = [1.0, 1.25, 1.5, 1.7518248558044434, 2.0, 2.5, 3.0];
+        let whole = [1.0, 2.0];
+        // The picture's pixels per inch on the device, and the scales chosen.
+        let cases = [
+            ("a tablet of 320 dpi, a picture of nine tenths", 288, 1.7518248558044434, 1.0),
+            ("a phone of 420 dpi", 420, 2.5, 2.0),
+            ("an old tablet of 160 dpi", 160, 1.0, 1.0),
+            ("a tablet of 320 dpi, a picture of half its size", 160, 1.0, 1.0),
+            ("a screen of 120 dpi, never smaller than 1", 120, 1.0, 1.0),
+        ];
+        for (device, dpi, fine, coarse) in cases {
+            let wanted = Some((f64::from(dpi) / 160.0).max(1.0));
+            for (offered, expected) in [(&fractions[..], fine), (&whole[..], coarse)] {
+                let (layout, ours) = added(offered);
+                let chosen = ours_in(layout.arranged(&ours, "", wanted, false, true));
+                assert_eq!(chosen.map_or(1.0, |ours| ours.1), expected, "{device}");
+            }
+        }
+        // Not known: as GNOME likes it.
+        let (layout, ours) = added(&fractions);
+        assert!(layout.arranged(&ours, "", None, false, true).is_none());
+    }
+
+    #[test]
+    fn one_change_sizes_the_display_and_makes_it_the_main_screen() {
+        let (layout, ours) = added(&[1.0, 1.5, 2.0]);
+        let request = layout.arranged(&ours, "", Some(1.8), true, true).unwrap();
+        let short: Vec<_> =
+            request.iter().map(|screen| (screen.0, screen.2, screen.4)).collect();
+        assert_eq!(short, [(0, 2.0, false), (1440, 1.5, true)]);
+    }
+
+    #[test]
+    fn a_scale_that_the_user_chose_wins_and_keeps_its_proportion() {
+        let scales = [1.0, 1.25, 1.5, 1.75, 2.0];
+        let (layout, ours) = added(&scales);
+        let kept = |own: &str, wanted| {
+            let places = format!("eDP-1 0 0 2 0\nself 1440 0 {own}\n");
+            ours_in(layout.arranged(&ours, &places, Some(wanted), false, true)).map_or(1.0, |ours| ours.1)
+        };
+        assert_eq!(kept("1.25 0 1.8", 1.8), 1.25);
+        assert_eq!(kept("1 0 1.8", 1.8), 1.0, "1 too is a choice");
+        // A larger picture, or the device now set to larger text.
+        assert_eq!(kept("1.25 0 1.25", 1.8), 1.75);
+        // What we chose ourselves follows the device instead.
+        assert_eq!(kept("1.25 0 auto", 1.8), 1.75);
+        // Kept by a version that did not look after the size.
+        assert_eq!(kept("1 0", 1.8), 1.75);
+        assert_eq!(kept("2 0", 1.8), 2.0);
+    }
+
+    #[test]
+    fn what_is_remembered_tells_our_scale_from_the_users() {
+        let remembered = |scale| {
+            let mut desktop = virtual_state(1440, scale, "0x000001");
+            desktop.1[1].1[1].5 = vec![1.0, 1.25, 1.75, 2.0];
+            let layout = Layout::from_state(desktop);
+            let ours = layout.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
+            layout.places(&ours, Some(1.8)).unwrap()
+        };
+        assert_eq!(remembered(1.75), "eDP-1 0 0 2 0\nself 1440 0 1.75 0 auto\n");
+        assert_eq!(remembered(1.25), "eDP-1 0 0 2 0\nself 1440 0 1.25 0 1.8\n");
+    }
+
+    #[test]
+    fn a_screen_right_of_our_display_moves_up_against_its_new_size() {
+        // The device left of the laptop, which the user turned that way.
+        let mut desktop = virtual_state(0, 1.0, "0x000001");
+        desktop.2[0].0 = 1920;
+        desktop.1[1].1[1].5 = vec![1.0, 1.5];
+        let layout = Layout::from_state(desktop);
+        let ours = layout.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
+        let places = "eDP-1 1920 0 2 0\nself 0 0 1.5 0 auto\n";
+        let request = layout.arranged(&ours, places, Some(1.5), false, true).unwrap();
+        let at: Vec<_> = request.iter().map(|screen| (screen.0, screen.1, screen.2)).collect();
+        assert_eq!(at, [(1280, 0, 2.0), (0, 0, 1.5)]);
     }
 
     #[test]

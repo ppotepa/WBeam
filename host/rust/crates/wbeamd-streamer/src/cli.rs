@@ -119,6 +119,9 @@ pub struct ResolvedConfig {
     pub display_id: u32,
     /// The desktop chooses the size of text and buttons by it.
     pub dpi: u32,
+    /// How much a new display enlarges, for text as large as in the device's own
+    /// apps: Android draws at 1 with 160 pixels per inch. None: the desktop's way.
+    pub scale: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -309,6 +312,7 @@ pub fn resolve_profile(args: &Args) -> Result<ResolvedConfig> {
             .and_then(|session| session.display_id)
             .unwrap_or(1),
         dpi: args.dpi.unwrap_or(96),
+        scale: args.dpi.map(|dpi| (f64::from(dpi) / 160.0).max(1.0)),
     })
 }
 
@@ -321,6 +325,17 @@ mod bitrate_tests {
         let base = ["wbeamd-streamer", "--capture-backend", "evdi"];
         let args = Args::parse_from(base.iter().chain(args));
         resolve_profile(&args).unwrap().bitrate_kbps
+    }
+
+    #[test]
+    fn a_new_display_enlarges_as_android_does_on_the_device() {
+        let scale = |args: &[&str]| {
+            let base = ["wbeamd-streamer", "--capture-backend", "evdi"];
+            resolve_profile(&Args::parse_from(base.iter().chain(args))).unwrap().scale
+        };
+        assert_eq!(scale(&["--dpi", "288"]), Some(1.8));
+        assert_eq!(scale(&["--dpi", "120"]), Some(1.0));
+        assert_eq!(scale(&[]), None);
     }
 
     #[test]

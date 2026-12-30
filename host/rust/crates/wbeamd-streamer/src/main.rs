@@ -127,7 +127,8 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
     } else {
         None
     };
-    let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
+    let scale = cfg.scale;
+    let placement = gnome::follow(gnome::Follow { target, main_screen, memory, scale, found });
     let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
     let pen = Some(PenScreen::Gnome(shown));
     Some(Cast { remote, ended, placement, mirror, kde: false, pen })
@@ -190,6 +191,7 @@ async fn start_touch(
         target: gnome::Target::Known(monitor.clone()),
         main_screen: main_screen.then(|| forget_main_screen(address.port(), session)),
         memory: None,
+        scale: None,
         found: None,
     });
     if !touch {
