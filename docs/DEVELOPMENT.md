@@ -15,13 +15,18 @@ All parts have to come from the same version. `./waybeam version doctor` compare
 ### Tools on Debian and Ubuntu
 
 The installer adds the video libraries, but these have to be there first. On Fedora it brings everything itself.
+First the system packages. Wait until they are there: what is pasted behind a `sudo` command gets lost.
 
 ```bash
 sudo apt install git curl unzip adb nodejs npm openjdk-17-jdk-headless \
   libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+```
 
+Then Rust and the Android tools:
+
+```bash
 # Rust. The version in the system packages is too old.
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
 # Android command-line tools, to build the app. The last line shows Google's licences.
 mkdir -p ~/Android/Sdk/cmdline-tools
