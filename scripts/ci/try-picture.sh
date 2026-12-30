@@ -95,7 +95,8 @@ until_true eval '[[ "$(default_sink)" == speakers ]]'
 
 # Somebody without the key gets no picture and does not disturb the real app.
 if python3 "$here/picture_client.py" 5000 ffffffffffffffffffffffffffffffff 3 > $log/stranger.json; then false; fi
-python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from the device" > $log/client.json &
+python3 "$here/picture_client.py" 5000 $key 12 --touch 0.25 0.75 --copy "from the device" \
+  --series $log/series.txt > $log/client.json &
 client=$!
 until_true eval '[[ "$(displays)" == 2 ]]'
 python3 -W ignore "$here/touch_window.py" 11 > $log/window.txt 2> $log/window.log &
@@ -106,14 +107,16 @@ pw-play "$log/tone.wav"
 timeout 10 wl-copy "from the computer"
 wait $client
 cat $log/client.json
-python3 - $log/client.json <<'PY'
+python3 - $log/client.json $log/series.txt <<'PY'
 import json, sys
 seen = json.load(open(sys.argv[1]))
 assert seen["size"] == [1600, 1000], seen["size"]
 assert seen["starts_with_keyframe"], "the first frame has to be complete"
 assert {"input", "proof"} <= set(seen["offers"]), seen["offers"]
-# A still screen sends only what changes, so this can be few.
-assert seen["frames"] >= 20, f"only {seen['frames']} frames in 12 s"
+# A screen sends only what changes, and a desktop that draws without a graphics
+# card draws few pictures: they have to keep coming, not to be many.
+each_second = [json.loads(line)[1] for line in open(sys.argv[2])]
+assert sum(frames > 0 for frames in each_second) >= 9, f"pictures in each second: {each_second}"
 assert "audio" in seen["offers"], seen["offers"]
 # The tone and its tail, at 50 packets a second, and nothing of the silence.
 assert 90 <= seen["audio"] <= 130, f"{seen['audio']} sound packets for 2 s of tone"
