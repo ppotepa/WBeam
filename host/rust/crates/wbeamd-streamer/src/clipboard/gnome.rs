@@ -72,7 +72,10 @@ async fn share(
     let mut owners = session.receive_signal("SelectionOwnerChanged").await?;
     let mut transfers = session.receive_signal("SelectionTransfer").await?;
     let mut closed = session.receive_signal("Closed").await?;
-    let _ = started.send(Ok(()));
+    // Nobody waits any more: the start was given up, so nothing is shared.
+    if started.send(Ok(())).is_err() {
+        return Ok(());
+    }
 
     // The device's text, for whoever pastes it.
     let mut held = String::new();

@@ -216,7 +216,10 @@ macro_rules! data_control {
                 if let Some(Some(offer)) = state.selected.take() {
                     state.drop_offer(offer);
                 }
-                let _ = started.send(Ok(()));
+                // Nobody waits any more: the start was given up.
+                if started.send(Ok(())).is_err() {
+                    return Ok(());
+                }
 
                 loop {
                     queue.dispatch_pending(&mut state)?;
