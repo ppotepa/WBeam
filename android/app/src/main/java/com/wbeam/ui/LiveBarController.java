@@ -32,6 +32,7 @@ public final class LiveBarController {
     private final View handle;
     private final TextView text;
     private final Button disconnectButton;
+    private final View keyboardButton;
     private final Handler uiHandler;
     private final TextProvider status;
     private final ScreenReader screenReader;
@@ -56,7 +57,7 @@ public final class LiveBarController {
     }
 
     public LiveBarController(View bar, View handle, Handler uiHandler, TextProvider status,
-            Runnable onDisconnect, ScreenReader screenReader) {
+            Runnable onDisconnect, Runnable onKeyboard, ScreenReader screenReader) {
         this.screenReader = screenReader;
         this.bar = bar;
         this.handle = handle;
@@ -65,6 +66,11 @@ public final class LiveBarController {
         this.status = status;
         this.text = bar.findViewById(R.id.liveBarText);
         this.disconnectButton = bar.findViewById(R.id.liveBarDisconnect);
+        this.keyboardButton = bar.findViewById(R.id.liveBarKeyboard);
+        keyboardButton.setOnClickListener(v -> {
+            hide();
+            onKeyboard.run();
+        });
         disconnectButton.setOnClickListener(v -> {
             disconnecting = true;
             disconnectButton.setEnabled(false);
@@ -80,6 +86,8 @@ public final class LiveBarController {
         }
         touchMode = enabled;
         handle.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        // Typing goes where touches go.
+        keyboardButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) bar.getLayoutParams();
         params.gravity = Gravity.CENTER_HORIZONTAL | (enabled ? Gravity.TOP : Gravity.BOTTOM);
         bar.setLayoutParams(params);

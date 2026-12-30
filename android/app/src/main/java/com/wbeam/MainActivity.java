@@ -1,12 +1,16 @@
 package com.wbeam;
 
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
 import android.view.Surface;
@@ -15,10 +19,12 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -28,7 +34,13 @@ import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.SessionStore;
 import com.wbeam.api.StatusPoller;
 import com.wbeam.input.ImmersiveModeController;
+import com.wbeam.input.Keys;
 import com.wbeam.input.MessageSender;
+import com.wbeam.input.PictureInput;
+import com.wbeam.input.TypingView;
+import com.wbeam.share.ClipboardSync;
+import com.wbeam.share.SystemClipboard;
+import com.wbeam.sound.SoundPlayer;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
@@ -74,6 +86,15 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService pollExecutor = Executors.newSingleThreadExecutor();
 
     private SurfaceView previewSurface;
+    private TypingView typing;
+    private SoundPlayer sound;
+    private ClipboardManager clipboardManager;
+    private ClipboardSync clipboard;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardChanged = this::shareClipboard;
+    /** The connection that shared the clipboard when it was looked at last. */
+    private MessageSender clipboardConnection;
+    /** Height of the on-screen keyboard, 0 while it is closed. */
+    private int keyboardHeight;
     private Surface surface;
     private StatusPoller statusPoller;
     private MainStreamCoordinator streamCoordinator;
@@ -81,7 +102,7 @@ public class MainActivity extends AppCompatActivity {
     private LiveBarController liveBar;
     private ImmersiveModeController immersiveModeController;
     /** Null while the finger on the picture is meant for the app itself. */
-    private MessageSender gestureTarget;
+    private PictureInput gestureTarget;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -96,6 +117,11 @@ public class MainActivity extends AppCompatActivity {
         }
         setContentView(R.layout.activity_main);
 
+        sound = new SoundPlayer(ContextCompat.getSystemService(this, AudioManager.class));
+        // The volume keys change the computer's sound, also before there is any.
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        clipboardManager = ContextCompat.getSystemService(this, ClipboardManager.class);
+        clipboard = new ClipboardSync(new SystemClipboard(clipboardManager));
         bindViews();
         immersiveModeController.enterFullscreen();
         ClientMetricsReporter metricsReporter = new ClientMetricsReporter(telemetryExecutor);
@@ -132,6 +158,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        clipboardManager.addPrimaryClipChangedListener(clipboardChanged);
         statusPoller.start();
     }
 
@@ -144,6 +171,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onStop() {
+        clipboardManager.removePrimaryClipChangedListener(clipboardChanged);
         statusPoller.stop();
         super.onStop();
     }
@@ -161,6 +189,17 @@ public class MainActivity extends AppCompatActivity {
         if (hasFocus && immersiveModeController != null) {
             immersiveModeController.enforceImmersiveModeIfNeeded();
         }
+        PictureInput input = hasFocus || streamCoordinator == null ? null : input();
+        if (input != null) {
+            input.releaseAll();
+        }
+        clipboard.setFocused(hasFocus);
+        if (hasFocus && sound != null) {
+            sound.resume();
+        }
+        if (streamCoordinator != null) {
+            shareClipboard();
+        }
     }
 
     @Override
@@ -169,6 +208,7 @@ public class MainActivity extends AppCompatActivity {
         statusPoller.stop();
         liveBar.hide();
         streamCoordinator.stopLiveView(); // joins the player thread
+        sound.stop();
         controlExecutor.shutdown();
         telemetryExecutor.shutdown();
         pollExecutor.shutdown();
@@ -227,6 +267,33 @@ public class MainActivity extends AppCompatActivity {
         refreshConnectionScreen();
     }
 
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // Some devices turn the right button of a mouse into Back, which would leave the app.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && localVideo.isShowing()
+                && (event.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            PictureInput input = input();
+            if (input != null) {
+                input.backButton(event.getAction() == KeyEvent.ACTION_DOWN);
+            }
+            return true;
+        }
+        PictureInput input = input();
+        int code = input != null && Keys.fromKeyboard(event)
+                ? Keys.evdev(event.getScanCode(), event.getKeyCode())
+                : 0;
+        if (code != 0 && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            input.key(code, event.getAction() == KeyEvent.ACTION_DOWN);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void shareClipboard() {
+        MessageSender connection = streamCoordinator.clipboardSender();
+        clipboard.check(connection == null ? null : connection::clipboard);
+    }
+
     // ── Views ──────────────────────────────────────────────────────────────────
 
     private void bindViews() {
@@ -240,8 +307,13 @@ public class MainActivity extends AppCompatActivity {
                 uiHandler,
                 this::liveBarText,
                 this::disconnect,
-                () -> getSystemService(AccessibilityManager.class).isTouchExplorationEnabled()
+                this::toggleKeyboard,
+                () -> ContextCompat.getSystemService(this, AccessibilityManager.class).isTouchExplorationEnabled()
         );
+        typing = findViewById(R.id.typing);
+        typing.setTarget(this::input);
+        previewSurface.addOnLayoutChangeListener(
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> liftPicture());
         TextView version = findViewById(R.id.startupBuildVersion);
         version.setText(getString(R.string.version_label, BuildConfig.WBEAM_BUILD_REV));
 
@@ -252,6 +324,9 @@ public class MainActivity extends AppCompatActivity {
             previewSurface.setDefaultFocusHighlightEnabled(false);
         }
         previewSurface.setOnTouchListener(this::onPreviewTouch);
+        // A pen near the screen and a mouse without a button.
+        previewSurface.setOnHoverListener(this::onPreviewMotion);
+        previewSurface.setOnGenericMotionListener(this::onPreviewMotion);
         previewSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
@@ -286,8 +361,27 @@ public class MainActivity extends AppCompatActivity {
             Insets safe = insets.getInsets(covering);
             root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             streamCoordinator.onSafeAreaChanged(cornerRadii(insets.toWindowInsets()));
+            keyboardHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            liftPicture();
             return insets;
         });
+    }
+
+    /** Moves the picture, without changing its size, out from under the on-screen keyboard. */
+    private void liftPicture() {
+        int windowHeight = findViewById(R.id.rootLayout).getHeight();
+        previewSurface.setTranslationY(
+                -TypingView.lift(previewSurface.getBottom(), windowHeight, keyboardHeight));
+    }
+
+    private void toggleKeyboard() {
+        InputMethodManager keyboards = ContextCompat.getSystemService(this, InputMethodManager.class);
+        if (keyboardHeight > 0) {
+            keyboards.hideSoftInputFromWindow(typing.getWindowToken(), 0);
+        } else {
+            typing.requestFocus();
+            keyboards.showSoftInput(typing, 0);
+        }
     }
 
     private static int[] cornerRadii(WindowInsets insets) {
@@ -305,7 +399,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean onPreviewTouch(View picture, MotionEvent event) {
         boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
         if (started) {
-            gestureTarget = localVideo.isShowing() ? streamCoordinator.touchSender() : null;
+            gestureTarget = input();
         }
         // The whole gesture goes to the connection where it began. Otherwise a picture that
         // stops for a moment could hide from the computer that the finger was lifted.
@@ -314,10 +408,21 @@ public class MainActivity extends AppCompatActivity {
                 // Movements at the rate of the touch screen, not collected per screen frame.
                 picture.requestUnbufferedDispatch(event);
             }
-            gestureTarget.touch(event, picture.getWidth(), picture.getHeight());
+            gestureTarget.motion(event, picture.getWidth(), picture.getHeight());
             return true;
         }
         return false;
+    }
+
+    private boolean onPreviewMotion(View picture, MotionEvent event) {
+        PictureInput input = input();
+        return input != null && input.motion(event, picture.getWidth(), picture.getHeight());
+    }
+
+    /** Takes what is done on the picture, null while that stays on this device. */
+    private PictureInput input() {
+        MessageSender sender = localVideo.isShowing() ? streamCoordinator.inputSender() : null;
+        return sender == null ? null : sender.picture();
     }
 
     private void onPreviewTapped() {
@@ -445,7 +550,20 @@ public class MainActivity extends AppCompatActivity {
             public void onPlayerStatus(String state, String info) {
                 localVideo.onPlayerStatus(state, info);
                 deviceInfo = deviceLine(playerStateName(state), info);
+                if ("idle".equals(state)) {
+                    sound.stop();
+                }
                 refreshConnectionScreen();
+            }
+
+            @Override
+            public void onAudio(long timeMs, byte[] opusPacket) {
+                sound.play(opusPacket);
+            }
+
+            @Override
+            public void onClipboard(String text) {
+                clipboard.fromComputer(text);
             }
 
             @Override
@@ -475,12 +593,19 @@ public class MainActivity extends AppCompatActivity {
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
         immersiveModeController.setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();
-        boolean touch = showing && streamCoordinator.touchSender() != null;
+        boolean touch = input() != null;
+        if (streamCoordinator.clipboardSender() != clipboardConnection) {
+            clipboardConnection = streamCoordinator.clipboardSender();
+            shareClipboard();
+        }
         liveBar.setTouchMode(touch);
         previewSurface.setContentDescription(
                 getString(touch ? R.string.live_picture_touch : R.string.live_picture));
         if (!showing) {
             liveBar.hide();
+        }
+        if (!touch && keyboardHeight > 0) {
+            toggleKeyboard();
         }
     }
 
@@ -562,7 +687,7 @@ public class MainActivity extends AppCompatActivity {
         String host = UNKNOWN_VALUE.equals(daemon.hostName)
                 ? getString(R.string.screen_unknown_host)
                 : daemon.hostName;
-        if (streamCoordinator.touchSender() != null) {
+        if (input() != null) {
             line = line + "\n" + getString(R.string.live_touch);
         }
         return getString(R.string.live_host, host) + "\n" + line;

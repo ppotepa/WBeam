@@ -22,6 +22,8 @@ final class StreamReconnectLoop {
         void setSocket(Socket socket);
         void closeSocket();
         void onUnsupportedCodec();
+        /** Whether the connection that ended like this is made again at once, without a word. */
+        boolean reconnectAtOnce(Exception end);
     }
 
     @SuppressWarnings("java:S112")
@@ -71,22 +73,31 @@ final class StreamReconnectLoop {
     void run() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
 
+        // The picture stays as it is while a connection is replaced at once.
+        boolean quiet = false;
         while (config.runtimeState.isRunning()) {
+            boolean atOnce = false;
             try {
-                logConnectionAttempt();
-                connectAndStream();
+                if (!quiet) {
+                    logConnectionAttempt();
+                }
+                connectAndStream(quiet);
             } catch (UnsupportedCodecException e) {
                 Log.e(config.tag, "giving up: " + e.getMessage());
                 config.runtimeState.onUnsupportedCodec();
                 config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported());
                 return;
             } catch (Exception e) {
-                handleStreamError(e);
+                atOnce = config.runtimeState.isRunning() && config.runtimeState.reconnectAtOnce(e);
+                if (!atOnce) {
+                    handleStreamError(e);
+                }
             } finally {
                 config.runtimeState.closeSocket();
             }
 
-            if (config.runtimeState.isRunning()) {
+            quiet = atOnce;
+            if (config.runtimeState.isRunning() && !atOnce) {
                 sleepWithJitter();
             }
         }
@@ -97,7 +108,7 @@ final class StreamReconnectLoop {
                 config.host + ":" + config.port);
     }
 
-    private void connectAndStream() throws Exception {
+    private void connectAndStream(boolean quiet) throws Exception {
         try (Socket socket = new Socket()) {
             config.runtimeState.setSocket(socket);
             socket.connect(new InetSocketAddress(config.host, config.port), 2000);
@@ -109,7 +120,9 @@ final class StreamReconnectLoop {
 
             // TCP connect is not equivalent to a decoded frame. The decoder
             // transitions to STREAMING only after actual frame presentation.
-            config.statusListener.onStatus(config.stateConnecting, "");
+            if (!quiet) {
+                config.statusListener.onStatus(config.stateConnecting, "");
+            }
             config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024));
         }
     }

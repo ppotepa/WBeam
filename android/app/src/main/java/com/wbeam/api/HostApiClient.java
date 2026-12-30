@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import okio.BufferedSink;
 
 /** The requests this app makes to the WBeam control API. */
 public final class HostApiClient {
@@ -47,6 +49,18 @@ public final class HostApiClient {
             .connectionPool(new ConnectionPool(2, 30, TimeUnit.SECONDS))
             .retryOnConnectionFailure(true)
             .build();
+
+    /** A large file takes its time, and it is never sent a second time by itself. */
+    private static final OkHttpClient FILES = HTTP.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build();
+
+    interface Progress {
+        /** @return false to give up */
+        boolean sent(long bytes);
+    }
 
     // Singleton — no instances needed.
     private HostApiClient() {}
@@ -103,6 +117,45 @@ public final class HostApiClient {
                 .build(), API_RETRY_ATTEMPTS);
     }
 
+    /**
+     * Puts a file into the download folder of the computer and returns the name it got there.
+     *
+     * @param length -1 when nobody knows it
+     */
+    static String upload(String name, long length, InputStream data, Progress progress)
+            throws IOException, JSONException {
+        RequestBody body = new RequestBody() {
+            @Override
+            public MediaType contentType() {
+                return MediaType.parse("application/octet-stream");
+            }
+
+            @Override
+            public long contentLength() {
+                return length;
+            }
+
+            @Override
+            public void writeTo(BufferedSink sink) throws IOException {
+                byte[] part = new byte[64 * 1024];
+                long total = 0L;
+                for (int read = data.read(part); read >= 0; read = data.read(part)) {
+                    sink.write(part, 0, read);
+                    total += read;
+                    if (!progress.sent(total)) {
+                        throw new IOException("given up");
+                    }
+                }
+            }
+        };
+        // The computer can refuse before the whole file is on its way.
+        Request request = authorized("/v1/files?name=" + SessionIdentity.encode(name))
+                .header("Expect", "100-continue")
+                .post(body)
+                .build();
+        return execute(FILES, request, 1).optString("name", name);
+    }
+
     /** A request for this session, which the key opens. */
     private static Request.Builder authorized(String path) {
         SessionIdentity session = sessionIdentity;
@@ -120,8 +173,13 @@ public final class HostApiClient {
     }
 
     private static JSONObject execute(Request request, int attempts) throws IOException, JSONException {
+        return execute(HTTP, request, attempts);
+    }
+
+    private static JSONObject execute(OkHttpClient client, Request request, int attempts)
+            throws IOException, JSONException {
         for (int i = 1; ; i++) {
-            try (Response response = HTTP.newCall(request).execute()) {
+            try (Response response = client.newCall(request).execute()) {
                 ResponseBody responseBody = response.body();
                 String text = responseBody != null ? responseBody.string() : "";
                 if (!response.isSuccessful()) {

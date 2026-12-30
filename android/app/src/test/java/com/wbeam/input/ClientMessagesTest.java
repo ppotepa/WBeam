@@ -23,6 +23,37 @@ public class ClientMessagesTest {
     }
 
     @Test
+    public void thePenIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("03000d0102030403112233445566e22d3beacd0e8a0734871295074255faabb2",
+                hex(ClientMessages.seal(KEY, SESSION, 3,
+                        ClientMessages.pen(0x01020304L, 3, 0x1122, 0x3344, 0x5566, -30, 45))));
+    }
+
+    @Test
+    public void theMouseIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("0600091122334405ff8800f0ad0bba7f901fef30936a41be79962ab4",
+                hex(ClientMessages.seal(KEY, SESSION, 4,
+                        ClientMessages.mouse(0x1122, 0x3344, 5, -120, 240))));
+    }
+
+    @Test
+    public void aKeyIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("040003001c014b196e31a6e75032320e1c874a100f6d", hex(ClientMessages.seal(KEY, SESSION, 5, ClientMessages.key(28, true))));
+    }
+
+    @Test
+    public void typedTextIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("05000a7a61c5bcc3b3c582c48787411702ffd4f9ccdb668f1621f321d3",
+                hex(ClientMessages.seal(KEY, SESSION, 6, ClientMessages.text("za\u017c\u00f3\u0142\u0107"))));
+    }
+
+    @Test
+    public void theClipboardIsSignedAsTheComputerExpects() throws Exception {
+        assertEquals("0700075761794265616d8ef804663e38c2d0dcffe55c63c90e09",
+                hex(ClientMessages.seal(KEY, SESSION, 7, ClientMessages.clipboard("WayBeam"))));
+    }
+
+    @Test
     public void theBytesAreThoseTheComputerExpects() throws Exception {
         // The same bytes are in the test of wire.rs.
         byte[] two = ClientMessages.start(0x70a0b0c0dL, 2);
