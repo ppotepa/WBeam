@@ -9,9 +9,10 @@ use super::idle_credit;
 use super::props::set;
 use super::{threads, Kind};
 
-/// How much of the bitrate one sudden change may use up at once. A full page of
-/// new text needs about 1.5 s worth at 10 Mbit/s to be sharp in its first frame.
-const X264_BURST_MS: u32 = 1_500;
+/// How much of the bitrate one sudden change may use up at once, here and in the
+/// hardware encoders. A full page of new text needs about 1.5 s worth at
+/// 10 Mbit/s to be sharp in its first frame.
+pub(super) const BURST_MS: u32 = 1_500;
 
 /// x264 constant quality, lower is better: 23 keeps small text crisp, and a
 /// higher bitrate setting buys a visibly better picture.
@@ -77,8 +78,8 @@ pub(super) fn configure(
     set(enc, "bitrate", bitrate_kbps);
     set(enc, "pass", "qual");
     set(enc, "quantizer", x264_quality(bitrate_kbps));
-    set(enc, "vbv-buf-capacity", X264_BURST_MS);
-    idle_credit::attach(enc, Arc::clone(limit_kbps), X264_BURST_MS, fps);
+    set(enc, "vbv-buf-capacity", BURST_MS);
+    idle_credit::attach(enc, Arc::clone(limit_kbps), BURST_MS, fps);
     set(enc, "speed-preset", "ultrafast");
     set(enc, "tune", "zerolatency");
     set(enc, "threads", threads());
@@ -292,6 +293,24 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_keeps_moving_after_a_new_page_on_x264() {
+        if !installed("x264enc") {
+            return;
+        }
+        // A new page is opened after a still moment, and the pointer moves on it.
+        let moving = (0..60).map(|n| {
+            let mut frame = page(2);
+            for row in 300..316 {
+                frame[row * WIDTH + n * 8..][..16].fill(0);
+            }
+            (2_000 + n as u64 * 1_000 / 60, frame)
+        });
+        let sizes = encode(4_000, std::iter::once((0, page(1))).chain(moving));
+        assert!(sizes[1] > 4_000_000 / 8 / 4, "the page is no burst: {} bytes", sizes[1]);
+        assert_eq!(sizes.len(), 61, "frames were left out");
+    }
+
+    #[test]
     fn every_new_page_on_a_still_desktop_is_sharp_in_its_first_frame() {
         if !installed("x264enc") {
             return;
@@ -318,7 +337,7 @@ mod tests {
         let moving = (0..180).map(|n| (5_000 + n * 1_000 / 60, page(n as u32 + 2)));
         let total: usize = encode(10_000, still.chain(moving))[5..].iter().sum();
         let limit = 10_000_000 / 8 * 3;
-        let burst = 10_000_000 / 8 * X264_BURST_MS as usize / 1_000;
+        let burst = 10_000_000 / 8 * BURST_MS as usize / 1_000;
         println!("{total} bytes in 3 s, limit {limit} plus a burst of {burst}");
         assert!(total < (limit + burst) * 11 / 10, "{total} bytes for a limit of {limit}");
         assert!(total > limit * 8 / 10, "only {total} bytes of {limit} are used");

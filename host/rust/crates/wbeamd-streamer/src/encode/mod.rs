@@ -126,7 +126,13 @@ pub fn configure_encoder(
     }
 
     // Before the other probes: a frame that is left out must not reach them.
-    let left_out = budget::attach(enc, Arc::clone(&limit));
+    // The others hold their limit and burst on purpose, so that a new page is
+    // sharp at once. The frames after it must not stand still for that.
+    let allowed_ms = match encoder.kind {
+        Kind::OpenH264 => budget::SOON_MS,
+        _ => h264::BURST_MS + budget::SOON_MS,
+    };
+    let left_out = budget::attach(enc, Arc::clone(&limit), allowed_ms);
 
     match (encoder.kind, encoder.hevc) {
         (Kind::Va, _) => hardware::configure_va(enc, bitrate_kbps, gop),

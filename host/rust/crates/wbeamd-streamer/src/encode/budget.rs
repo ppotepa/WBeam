@@ -14,10 +14,11 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_video as gst_video;
 
-/// This share of a second's data may be on its way before frames are left out.
-const ALLOWED_PERCENT: i64 = 15;
-/// What goes beyond this long is not paid back.
-const MOST_OWED_MS: i64 = 1_500;
+/// So many milliseconds of the rate may be on their way before frames are left
+/// out, for an encoder that does not hold its limit by itself.
+pub(super) const SOON_MS: u32 = 150;
+/// What goes beyond that for longer than this is not paid back.
+const PAID_BACK_MS: i64 = 1_350;
 /// The wait for a newer frame before the one left out is encoded.
 const LAST_FRAME_WAIT: Duration = Duration::from_millis(50);
 
@@ -26,11 +27,9 @@ fn per_second(bitrate_kbps: u32) -> i64 {
     i64::from(bitrate_kbps.max(1)) * 125
 }
 
-fn allowed(bitrate_kbps: u32) -> i64 {
-    per_second(bitrate_kbps) * ALLOWED_PERCENT / 100
-}
-
 struct Budget<F> {
+    /// How long what is on its way may take, in milliseconds of the rate.
+    allowed_ms: i64,
     /// Bytes that came out and that the rate has not carried off yet.
     owed: i64,
     /// Up to when that is drained, by the time of the frames and by the clock.
@@ -42,13 +41,18 @@ struct Budget<F> {
 }
 
 impl<F> Budget<F> {
-    fn new() -> Self {
+    fn new(allowed_ms: u32) -> Self {
         Self {
+            allowed_ms: i64::from(allowed_ms),
             owed: 0,
             drained: None,
             asked: false,
             held: None,
         }
+    }
+
+    fn allowed(&self, bitrate_kbps: u32) -> i64 {
+        per_second(bitrate_kbps) * self.allowed_ms / 1_000
     }
 
     /// Whether the frame that arrives now is encoded.
@@ -61,7 +65,7 @@ impl<F> Budget<F> {
         // Whatever was held is older than this frame.
         self.held = None;
         // Who asked for a full picture cannot show anything without it.
-        std::mem::take(&mut self.asked) || self.owed <= allowed(bitrate_kbps)
+        std::mem::take(&mut self.asked) || self.owed <= self.allowed(bitrate_kbps)
     }
 
     fn hold(&mut self, now: Instant, frame: F) {
@@ -74,7 +78,7 @@ impl<F> Budget<F> {
         if self.asked {
             return Some(Duration::ZERO);
         }
-        let over = (self.owed - allowed(bitrate_kbps)).max(0);
+        let over = (self.owed - self.allowed(bitrate_kbps)).max(0);
         let paid = self.drained.map_or(*since, |(_, at)| {
             at + Duration::from_secs_f64(over as f64 / per_second(bitrate_kbps) as f64)
         });
@@ -91,7 +95,7 @@ impl<F> Budget<F> {
     }
 
     fn spend(&mut self, bytes: usize, bitrate_kbps: u32) {
-        let most = per_second(bitrate_kbps) * MOST_OWED_MS / 1_000;
+        let most = per_second(bitrate_kbps) * (self.allowed_ms + PAID_BACK_MS) / 1_000;
         self.owed = self.owed.saturating_add(bytes as i64).min(most);
     }
 }
@@ -101,12 +105,12 @@ fn lock<F>(budget: &Mutex<Budget<F>>) -> MutexGuard<'_, Budget<F>> {
 }
 
 /// Returns the count of the frames left out, for whoever reports it.
-pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) -> Arc<AtomicU64> {
+pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>, allowed_ms: u32) -> Arc<AtomicU64> {
     let left_out = Arc::new(AtomicU64::new(0));
     let (Some(input), Some(output)) = (enc.static_pad("sink"), enc.static_pad("src")) else {
         return left_out;
     };
-    let budget = Arc::new(Mutex::new(Budget::<gst::Buffer>::new()));
+    let budget = Arc::new(Mutex::new(Budget::<gst::Buffer>::new(allowed_ms)));
     // Set while the held frame goes in, past the budget.
     let releasing = Arc::new(AtomicBool::new(false));
     let (held, holds) = mpsc::channel::<()>();
@@ -213,7 +217,7 @@ mod tests {
 
     #[test]
     fn frames_are_left_out_until_what_went_out_is_carried_off() {
-        let mut budget = Budget::<()>::new();
+        let mut budget = Budget::<()>::new(SOON_MS);
         // 8000 kbit/s: 100 000 bytes in a tenth of a second, 150 000 may wait.
         assert_eq!(taken(&mut budget, 0, 1), [true]);
         budget.spend(250_000, 8_000);
@@ -228,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_full_picture_that_was_asked_for_is_not_left_out() {
-        let mut budget = Budget::<()>::new();
+        let mut budget = Budget::<()>::new(SOON_MS);
         assert_eq!(taken(&mut budget, 0, 1), [true]);
         budget.spend(900_000, 8_000);
         budget.asked = true;
@@ -240,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_movement_is_encoded_once_it_fits() {
-        let mut budget = Budget::<u32>::new();
+        let mut budget = Budget::<u32>::new(SOON_MS);
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         assert!(budget.takes(0, at(0), 8_000));
@@ -295,7 +299,7 @@ mod tests {
         }
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
         let (src, before, enc, sink) = (make("appsrc"), make("identity"), make("openh264enc"), make("appsink"));
-        let left_out = attach(&enc, Arc::new(AtomicU32::new(200)));
+        let left_out = attach(&enc, Arc::new(AtomicU32::new(200)), SOON_MS);
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&src, &before, &enc, &sink]).unwrap();
         gst::Element::link_many([&src, &before, &enc, &sink]).unwrap();
@@ -332,7 +336,7 @@ mod tests {
         for count in [30u64, 31] {
             let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
             let (src, enc, sink) = (make("appsrc"), make("openh264enc"), make("appsink"));
-            attach(&enc, Arc::new(AtomicU32::new(200)));
+            attach(&enc, Arc::new(AtomicU32::new(200)), SOON_MS);
             let pipeline = gst::Pipeline::new();
             pipeline.add_many([&src, &enc, &sink]).unwrap();
             gst::Element::link_many([&src, &enc, &sink]).unwrap();
