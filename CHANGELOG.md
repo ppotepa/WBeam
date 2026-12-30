@@ -1,3 +1,42 @@
 # Changes
 
 The newest version is at the top. Each heading is the version of a release.
+
+## 0.2.0
+
+The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 43.
+
+**The picture**
+
+- GNOME 43 and newer and KDE Plasma 6 add the display themselves: no driver, no question, no restart. The EVDI driver
+  is needed only on other desktops.
+- The new display turns with the device and follows the size of the app's window.
+- You choose which of your screens to mirror, on GNOME without a question from the desktop.
+- The data rate follows the connection while the picture runs, without a pause. The delay is measured and shown.
+- WayBeam tries the video encoders of the computer before it starts and takes the best one that works. Intel, AMD and
+  NVIDIA encoders are supported, but were not tried on real hardware yet.
+- No frame is left out any more in a way that smears the picture.
+
+**From the device**
+
+- Fingers, a pen with pressure and tilt, a keyboard, a mouse and the on-screen keyboard use the computer. On GNOME and
+  KDE this needs no permission, except the pressure of a pen.
+- The computer's sound can play on the device, and the clipboard can be shared.
+- Files go both ways: "Send to computer" in the share menu of Android, and dropping files on the device's card.
+
+**Every day**
+
+- Pair over Wi-Fi with a QR code; known devices are found by themselves.
+- Start by itself when a device is connected, run in the background, start at login.
+- Polish and English.
+- The service and the app on the device bring themselves up to date.
+- "Save the report" collects logs without names, addresses and serial numbers.
+
+**Safety**
+
+- Only the WayBeam app that the panel started gets the picture, and only your account can control the service.
+- Screenshots and logs of the device are no longer stored on the computer.
+
+**Gone**
+
+- X11 sessions, Android 4, the RAW PNG format, saved profiles and the tuning programs.
