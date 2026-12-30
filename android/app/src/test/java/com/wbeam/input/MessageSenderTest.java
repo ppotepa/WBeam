@@ -7,6 +7,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import android.view.MotionEvent;
+
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -104,6 +106,26 @@ public class MessageSenderTest {
             last = sender.next();
         }
         assertSame(LIFTED, last);
+    }
+
+    @Test
+    public void aWithdrawnFingerCancelsInsteadOfClicking() {
+        skipAuth();
+        byte[] down = ClientMessagesTest.one(0, 10);
+        byte[] palm = ClientMessages.start(6, 2);
+        ClientMessages.putFinger(palm, 1, 1, 500, 500);
+        byte[] palmGone = ClientMessagesTest.one(0, 10);
+        sender.gesture(MotionEvent.ACTION_DOWN, 0, down);
+        sender.gesture(MotionEvent.ACTION_POINTER_DOWN, 0, palm);
+        sender.gesture(MotionEvent.ACTION_POINTER_UP, MotionEvent.FLAG_CANCELED, palmGone);
+        // The other finger must not come back as a new touch, nor be lifted as a click.
+        sender.gesture(MotionEvent.ACTION_MOVE, 0, palmGone);
+        sender.gesture(MotionEvent.ACTION_UP, 0, LIFTED);
+        byte[] next = ClientMessagesTest.one(0, 40);
+        sender.gesture(MotionEvent.ACTION_DOWN, 0, next);
+        for (byte[] message : new byte[][]{down, palm, ClientMessages.CANCELLED, next}) {
+            assertSame(message, sender.next());
+        }
     }
 
     @Test

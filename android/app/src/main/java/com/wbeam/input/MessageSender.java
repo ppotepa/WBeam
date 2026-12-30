@@ -35,6 +35,8 @@ public final class MessageSender {
     private int viewWidth;
     private int viewHeight;
     private boolean closed;
+    /** Android took a finger back; nothing more is sent until the next gesture begins. */
+    private boolean withdrawn;
 
     /** {@code sessionId} is the one that the computer sent at the start of this connection. */
     public MessageSender(OutputStream out, String key, long sessionId) {
@@ -51,7 +53,22 @@ public final class MessageSender {
     }
 
     public void touch(MotionEvent event, int width, int height) {
-        offerTouch(ClientMessages.fromEvent(event, width, height));
+        gesture(event.getActionMasked(), event.getFlags(), ClientMessages.fromEvent(event, width, height));
+    }
+
+    /**
+     * A finger that Android withdraws, a palm for example, ends the whole gesture as cancelled.
+     * A finger that is merely missing from a message counts as lifted, which would click.
+     */
+    synchronized void gesture(int action, int flags, byte[] fingers) {
+        if (action == MotionEvent.ACTION_DOWN) {
+            withdrawn = false;
+        }
+        if (withdrawn) {
+            return;
+        }
+        withdrawn = (flags & MotionEvent.FLAG_CANCELED) != 0;
+        offerTouch(withdrawn ? ClientMessages.CANCELLED : fingers);
     }
 
     synchronized boolean offerTouch(byte[] message) {
