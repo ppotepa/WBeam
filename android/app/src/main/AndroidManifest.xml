@@ -50,7 +50,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/send_label"
-            android:theme="@style/Theme.MaterialComponents.DayNight.Dialog.Alert">
+            android:theme="@style/Theme.WBeam.Share">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

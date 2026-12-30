@@ -1,3 +1,9 @@
 <resources>
     <style name="Theme.WBeam" parent="Theme.MaterialComponents.DayNight.NoActionBar" />
+
+    <style name="Theme.WBeam.Share" parent="Theme.MaterialComponents.DayNight.Dialog.Alert">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@color/on_accent</item>
+        <item name="colorSecondary">@color/accent</item>
+    </style>
 </resources>

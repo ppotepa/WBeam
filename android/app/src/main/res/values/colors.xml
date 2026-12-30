@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="icon_background">#EEF2F6</color>
+    <!-- The blue of the start screen's buttons; lighter on a dark window. -->
+    <color name="accent">#2563EB</color>
+    <color name="on_accent">#FFFFFF</color>
 </resources>
