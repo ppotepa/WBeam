@@ -5,6 +5,7 @@ import type {
 import { t } from "../i18n";
 import { resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend } from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
+import { isWirelessSerial } from "./deviceView";
 import presets from "../config/connect-resolution-presets.json";
 
 export type SizePreset = { id: string; label: string; kind: "device_max" | "device_current" | "fixed"; size?: string };
@@ -14,6 +15,7 @@ export type SessionOptions = {
   codec: ConnectEncoderMode;
   quality: QualityMode;
   fps: number;
+  // Data rate of fixed quality, 0 for what suits the picture.
   mbps: number;
   sizeId: string;
   touch: boolean;
@@ -28,7 +30,7 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   codec: "h264",
   quality: "adaptive",
   fps: 60,
-  mbps: 20,
+  mbps: 0,
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
@@ -51,12 +53,14 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 export function sanitizeOptions(raw: unknown): SessionOptions {
   const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_SESSION_OPTIONS;
+  const quality = oneOf(value.quality, ["adaptive", "manual"], d.quality);
   return {
     backend: oneOf(value.backend, ["auto", "gnome", "evdi", "wayland_portal"], d.backend),
     codec: oneOf(value.codec, ["h264", "h265"], d.codec),
-    quality: oneOf(value.quality, ["adaptive", "manual"], d.quality),
+    quality,
     fps: clampInt(value.fps, 24, 120, d.fps),
-    mbps: clampInt(value.mbps, 1, 200, d.mbps),
+    // Earlier versions saved a rate with automatic quality too, where it did nothing.
+    mbps: quality === "manual" ? clampInt(value.mbps, 0, 200, d.mbps) : d.mbps,
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
@@ -173,6 +177,21 @@ export function sizeForPreset(device: DeviceBasic, sizeId: string): string | und
   return landscapeSize(first) ?? landscapeSize(second);
 }
 
+// The data rate that suits a picture, in Mbit/s: a share of a bit for every
+// pixel, within what a cable or Wi-Fi carries without trouble.
+export function defaultMbps(size: string | undefined, fps: number, codec: ConnectEncoderMode, wireless: boolean): number {
+  const [width, height] = (size ?? "1920x1080").split("x").map(Number);
+  const bits = width * height * fps * (codec === "h265" ? 0.13 : 0.2);
+  const [least, most] = wireless ? [8, 30] : [12, 60];
+  return Math.round(Math.min(most, Math.max(least, bits / 1_000_000)));
+}
+
+// The rate that fixed quality uses with these options on this device.
+export function fixedMbps(options: SessionOptions, device: DeviceBasic): number {
+  return options.mbps
+    || defaultMbps(sizeForPreset(device, options.sizeId), options.fps, options.codec, isWirelessSerial(device.serial));
+}
+
 export function buildSessionConfig(
   use: SessionUse,
   options: SessionOptions,
@@ -188,8 +207,9 @@ export function buildSessionConfig(
 
   if (options.quality === "manual") {
     return {
-      captureBackend: backend, encoder: options.codec, ...sized,
-      manualFps: options.fps, manualBitrateKbps: options.mbps * 1000,
+      // The profile tells the service to leave these values alone.
+      captureBackend: backend, runtimeProfile: "default", encoder: options.codec, ...sized,
+      manualFps: options.fps, manualBitrateKbps: fixedMbps(options, device) * 1000,
     };
   }
   return { ...buildDefaultConnectConfig(backend), encoder: options.codec, ...sized };

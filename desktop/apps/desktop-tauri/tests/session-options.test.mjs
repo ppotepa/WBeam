@@ -54,9 +54,25 @@ test("mirroring always sends the size of the device", () => {
 test("a chosen size and fixed quality reach the request", () => {
   const options = { ...defaults, quality: "manual", fps: 90, mbps: 35, codec: "h265", sizeId: "1920x1080" };
   assert.deepEqual(buildSessionConfig("extend", options, device(), "evdi"), {
-    captureBackend: "evdi", encoder: "h265", size: "1920x1080", manualFps: 90, manualBitrateKbps: 35000, touch: true,
+    captureBackend: "evdi", runtimeProfile: "default", encoder: "h265", size: "1920x1080", manualFps: 90,
+    manualBitrateKbps: 35000, touch: true,
   });
   assert.equal(buildSessionConfig("extend", { ...defaults, sizeId: "1280x800" }, device(), "evdi").size, "1280x800");
+});
+
+test("fixed quality without a chosen rate takes one that suits the picture and the connection", () => {
+  const kbps = (over, serial = "TESTPAD1") =>
+    buildSessionConfig("extend", { ...defaults, quality: "manual", ...over }, device({ serial }), "evdi").manualBitrateKbps;
+  // 2560x1600, 60 pictures: 49 Mbit/s for H.264, 32 for H.265.
+  assert.equal(kbps({}), 49_000);
+  assert.equal(kbps({ codec: "h265" }), 32_000);
+  assert.equal(kbps({}, "192.168.1.20:41234"), 30_000);
+  assert.equal(kbps({ sizeId: "1280x800", fps: 30 }), 12_000);
+  assert.equal(kbps({ sizeId: "1280x800", fps: 30 }, "192.168.1.20:41234"), 8_000);
+  assert.equal(kbps({ fps: 120 }), 60_000);
+  // A rate that an earlier version saved along with automatic quality is not a choice.
+  assert.equal(loadSessionOptions("tablet", memory('{"tablet":{"mbps":20}}')).mbps, 0);
+  assert.equal(loadSessionOptions("tablet", memory('{"tablet":{"quality":"manual","mbps":20}}')).mbps, 20);
 });
 
 test("mirroring never uses the driver that only adds displays", () => {

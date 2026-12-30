@@ -4,7 +4,7 @@ import encoderOptions from "../config/connect-encoder-options.json";
 import { resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
-  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem,
+  DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem,
   type SessionOptions,
 } from "../managers/sessionOptions";
 import { captureLabel } from "../managers/uiText";
@@ -78,8 +78,9 @@ export function OptionsDialog(props: {
                     onInput={(e) => patch({ fps: Number(e.currentTarget.value) })} />
                 </label>
                 <label>
-                  <span>{t("options.dataRate", { mbps: options().mbps })}</span>
-                  <input id="mbps" type="range" min="1" max="200" value={options().mbps}
+                  <span>{t("options.dataRate", { mbps: fixedMbps(options(), props.device) })}</span>
+                  <input id="mbps" type="range" min="1" max={options().codec === "h265" ? 100 : 200}
+                    value={fixedMbps(options(), props.device)}
                     onInput={(e) => patch({ mbps: Number(e.currentTarget.value) })} />
                 </label>
               </div>
