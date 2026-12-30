@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
-import { HostApiManager } from "./hostApiManager";
+import { HostApiManager, type ServiceAction } from "./hostApiManager";
 import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
 import type {
@@ -291,7 +291,7 @@ export function createSessionManager(api: HostApiManager) {
     setServiceRefreshError("");
   }
 
-  async function callServiceAction(action: "service_install" | "service_uninstall" | "service_start" | "service_stop") {
+  async function callServiceAction(action: ServiceAction) {
     setServiceBusy(true);
     setError("");
     ++serviceStatusRequestId; // discard a pre-action poll already in flight
@@ -311,15 +311,7 @@ export function createSessionManager(api: HostApiManager) {
     setError("");
     ++serviceStatusRequestId; // invalidate service status fetched before upgrade
     try {
-      if (service().installed && service().active) {
-        try {
-          await api.serviceAction("service_stop");
-        } catch {
-          // Continue upgrade path even if stop races/fails.
-        }
-      }
-      await api.serviceAction("service_install");
-      await api.serviceAction("service_start");
+      await api.serviceAction("service_update");
       await refreshSnapshot();
     } catch (err) {
       setError(actionErrorMessage(err));
