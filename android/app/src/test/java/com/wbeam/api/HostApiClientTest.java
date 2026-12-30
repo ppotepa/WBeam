@@ -15,6 +15,8 @@ import java.io.IOException;
 /** What the app sends to the daemon, and what it makes of a refusal. */
 public class HostApiClientTest {
     private static final String KEY = "00112233445566778899aabbccddeeff";
+    /** hex(HMAC-SHA256(KEY, "api")), the first half: what the service compares. */
+    private static final String TOKEN = "dbe1375568caf4e28bce5dc482d57efc";
 
     private FakeDaemon daemon;
     private SessionIdentity before;
@@ -43,7 +45,8 @@ public class HostApiClientTest {
         for (int i = 0; i < wanted.length; i++) {
             String request = daemon.requests.get(i);
             assertTrue(request, request.startsWith(wanted[i]));
-            assertTrue(request, request.contains("Authorization: Bearer " + KEY + "\n"));
+            assertTrue(request, request.contains("Authorization: Bearer " + TOKEN + "\n"));
+            assertFalse(request, request.contains(KEY));
         }
         String health = daemon.requests.get(3);
         assertTrue(health, health.startsWith("GET /health "));

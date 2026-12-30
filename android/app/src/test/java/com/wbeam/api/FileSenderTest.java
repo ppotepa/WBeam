@@ -2,6 +2,7 @@ package com.wbeam.api;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.After;
@@ -16,6 +17,8 @@ import java.util.List;
 
 public class FileSenderTest {
     private static final String KEY = "00112233445566778899aabbccddeeff";
+    /** hex(HMAC-SHA256(KEY, "api")), the first half: what the service compares. */
+    private static final String TOKEN = "dbe1375568caf4e28bce5dc482d57efc";
 
     private final byte[] content = new byte[200_000];
     private final List<Long> progress = new ArrayList<>();
@@ -52,7 +55,8 @@ public class FileSenderTest {
         String request = daemon.requests.get(1);
         assertTrue(request, request.startsWith(
                 "POST /v1/files?name=a%20b.txt&stream_port=5002&serial=TESTPAD1 "));
-        assertTrue(request, request.contains("Authorization: Bearer " + KEY + "\n"));
+        assertTrue(request, request.contains("Authorization: Bearer " + TOKEN + "\n"));
+        assertFalse(request, request.contains(KEY));
         assertArrayEquals(content, daemon.bodies.get(1));
         assertEquals(Long.valueOf(content.length), progress.get(progress.size() - 1));
     }

@@ -156,12 +156,13 @@ public final class HostApiClient {
         return execute(FILES, request, 1).optString("name", name);
     }
 
-    /** A request for this session, which the key opens. */
+    /** A request for this session, opened by what is derived from its key. */
     private static Request.Builder authorized(String path) {
         SessionIdentity session = sessionIdentity;
         Request.Builder request = request(base + session.appendTo(path));
-        if (!session.getKey().isEmpty()) {
-            request.header("Authorization", "Bearer " + session.getKey());
+        String token = session.getApiToken();
+        if (!token.isEmpty()) {
+            request.header("Authorization", "Bearer " + token);
         }
         return request;
     }
