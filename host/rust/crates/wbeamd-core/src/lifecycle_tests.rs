@@ -21,6 +21,7 @@ fn gnome_wayland() -> HostFacts {
         is_remote: false,
         display: None,
         wayland_display: None,
+        gnome_display: false,
     }
 }
 
@@ -89,6 +90,10 @@ impl Session {
     }
 
     fn build(name: &str, serial: Option<&str>, body: &str) -> Self {
+        Self::on(gnome_wayland(), name, serial, body)
+    }
+
+    fn on(host: HostFacts, name: &str, serial: Option<&str>, body: &str) -> Self {
         static PORT: AtomicU16 = AtomicU16::new(17_000);
         let dir = test_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -113,7 +118,7 @@ impl Session {
             Some(format!("test-{name}-{}", std::process::id())),
             serial.map(str::to_string),
             settings,
-            KnownHost::fixed(HostProbe::from_facts(&gnome_wayland(), &DefaultHostBackendResolver)),
+            KnownHost::fixed(HostProbe::from_facts(&host, &DefaultHostBackendResolver)),
             Duration::from_millis(10),
         );
         Self { core, dir }
@@ -725,6 +730,32 @@ async fn the_streamer_is_the_installed_one_or_else_the_one_just_built() {
     assert_eq!(core.rust_streamer_bin_path().unwrap(), installed);
     std::fs::remove_file(&installed).unwrap();
     assert_eq!(core.rust_streamer_bin_path().unwrap(), built);
+}
+
+#[tokio::test]
+async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
+    let host = HostFacts {
+        gnome_display: true,
+        ..gnome_wayland()
+    };
+    let session = Session::on(host, "gnome-display", Some("1600x2560"), &streaming_stub());
+    session.plug("1600x2560", "device");
+    session.start_virtual(fps(30)).await;
+    session.wait(1, STATE_STREAMING).await;
+    let mirror = |backend: &str| StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some(backend.to_string()),
+    };
+    // It has nothing to mirror: that is still the portal's work.
+    session.core.start_with(fps(30), mirror("auto")).await.unwrap();
+    session.wait(2, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
+    assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
+    assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
+    let refused = session.core.start_with(fps(30), mirror("gnome")).await;
+    assert!(refused.unwrap_err().to_string().contains("only extend"));
+    session.core.stop().await.unwrap();
 }
 
 #[tokio::test]

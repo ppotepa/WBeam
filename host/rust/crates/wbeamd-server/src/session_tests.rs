@@ -47,6 +47,8 @@ fn stub_dir() -> &'static PathBuf {
             ("adb", STUB_ADB),
             // Never touch the display layout of the machine running the tests.
             ("kscreen-doctor", "#!/bin/sh\nexit 1\n"),
+            // Nor ask its desktop what it can do.
+            ("busctl", "#!/bin/sh\nexit 1\n"),
         ] {
             let path = dir.join(name);
             std::fs::write(&path, body).unwrap();
@@ -64,7 +66,7 @@ fn stub_dir() -> &'static PathBuf {
     })
 }
 
-fn new_state() -> AppState {
+pub(crate) fn new_state() -> AppState {
     let root = stub_dir().join("root");
     let core = Arc::new(DaemonCore::new(root.clone(), BASE_STREAM_PORT, CONTROL_PORT));
     AppState {

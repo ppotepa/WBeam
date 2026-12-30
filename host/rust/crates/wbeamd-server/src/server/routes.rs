@@ -187,8 +187,6 @@ fn is_address_or_localhost(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use axum::http::{HeaderName, HeaderValue};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -251,20 +249,10 @@ mod tests {
         response.lines().next().unwrap_or_default().to_string()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn router_answers_403_to_a_web_page_on_every_route() {
-        let root = std::env::temp_dir().join(format!("wbeam-routes-test-{}", std::process::id()));
-        let core = Arc::new(DaemonCore::new(root.clone(), 7100, 7101));
-        let sessions = Arc::new(SessionRegistry::new(root, 7100, 7101, core));
-        let access = ApiAccess {
-            token: "test-token".to_string(),
-            runtime_dir: std::env::temp_dir(),
-        };
-        let router = build_router(AppState {
-            sessions,
-            kscreen: Default::default(),
-            access: Arc::new(access),
-        });
+        let router = build_router(crate::session_tests::new_state());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -272,7 +260,8 @@ mod tests {
         let close = "Connection: close\r\n\r\n";
         let plain = format!(
             "GET /v1/presets HTTP/1.1\r\nHost: {address}\r\n\
-             Authorization: Bearer test-token\r\n{close}"
+             Authorization: Bearer {}\r\n{close}",
+            "a".repeat(32)
         );
         assert_eq!(status_line(address, &plain).await, "HTTP/1.1 200 OK");
 

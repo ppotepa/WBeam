@@ -429,7 +429,7 @@ pub enum ValidationError {
     InvalidCursorMode,
     #[error("size must be WxH")]
     InvalidSize,
-    #[error("unknown capture_backend '{0}'; use auto, evdi or wayland_portal")]
+    #[error("unknown capture_backend '{0}'; use auto, gnome, evdi or wayland_portal")]
     InvalidCaptureBackend(String),
 }
 

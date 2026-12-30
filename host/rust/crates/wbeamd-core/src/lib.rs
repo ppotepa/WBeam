@@ -788,6 +788,7 @@ impl DaemonCore {
             "auto" => Ok(None),
             "wayland" | "wayland_portal" | "wayland-portal" => Ok(Some("wayland_portal")),
             "evdi" => Ok(Some("evdi")),
+            "gnome" => Ok(Some("gnome")),
             _ => Err(ValidationError::InvalidCaptureBackend(name.to_string())),
         }
     }
@@ -798,7 +799,7 @@ impl DaemonCore {
         overrides: &StartOverrides,
     ) -> Result<String, CoreError> {
         let launch = overrides.apply_to(&self.inner.lock().await.launch)?;
-        Ok(self.resolve_start_capture_backend(launch.capture_backend.as_deref()))
+        Ok(self.resolve_start_capture_backend(&launch))
     }
 
     pub async fn launch_request(&self) -> LaunchRequest {
@@ -1240,13 +1241,12 @@ impl DaemonCore {
     fn is_same_launch(&self, a: &LaunchRequest, b: &LaunchRequest) -> bool {
         a.display_mode == b.display_mode
             && a.explicit_size == b.explicit_size
-            && self.resolve_start_capture_backend(a.capture_backend.as_deref())
-                == self.resolve_start_capture_backend(b.capture_backend.as_deref())
+            && self.resolve_start_capture_backend(a) == self.resolve_start_capture_backend(b)
     }
 
     /// Turn a portrait size around before validation clamps its height.
     fn oriented_patch(&self, mut patch: ConfigPatch, launch: &LaunchRequest) -> ConfigPatch {
-        let backend = self.resolve_start_capture_backend(launch.capture_backend.as_deref());
+        let backend = self.resolve_start_capture_backend(launch);
         if launch.is_landscape_only(&backend) {
             patch.size = patch.size.map(|size| landscape_size(&size).unwrap_or(size));
         }
@@ -1740,29 +1740,36 @@ impl DaemonCore {
         inner.last_error = message;
     }
 
-    async fn ensure_start_supported(&self, capture_backend: &str) -> Result<(), CoreError> {
+    async fn ensure_start_supported(
+        &self,
+        capture_backend: &str,
+        mode: display_backends::DisplayMode,
+    ) -> Result<(), CoreError> {
         // Never fall back silently: the *selected* backend has to be present.
         let host = self.host.get();
-        if !matches!(capture_backend, "evdi" | "wayland_portal")
+        let reason = if host.session == host_probe::SessionKind::X11 {
+            host.unsupported_reason()
+        } else if !matches!(capture_backend, "gnome" | "evdi" | "wayland_portal")
             || !host.supports_capture_backend(capture_backend)
         {
-            let reason = if host.session == host_probe::SessionKind::X11 {
-                host.unsupported_reason()
-            } else {
-                format!(
-                    "The capture backend '{capture_backend}' is not available on this computer. \
-                     Choose Automatic in the device's options and start again."
-                )
-            };
-            let mut inner = self.inner.lock().await;
-            // A refused request leaves a running stream alone.
-            if inner.current_pid.is_none() {
-                inner.state = STATE_IDLE.to_string();
-                inner.last_error = reason.clone();
-            }
-            return Err(CoreError::UnsupportedHost(reason));
+            format!(
+                "The capture backend '{capture_backend}' is not available on this computer. \
+                 Choose Automatic in the device's options and start again."
+            )
+        } else if capture_backend == "gnome" && mode != display_backends::DisplayMode::VirtualMonitor {
+            "GNOME's own display can only extend the desktop. Choose Extend, or leave the \
+             capture backend on Automatic."
+                .to_string()
+        } else {
+            return Ok(());
+        };
+        let mut inner = self.inner.lock().await;
+        // A refused request leaves a running stream alone.
+        if inner.current_pid.is_none() {
+            inner.state = STATE_IDLE.to_string();
+            inner.last_error = reason.clone();
         }
-        Ok(())
+        Err(CoreError::UnsupportedHost(reason))
     }
 
     async fn resolve_launch_size(
@@ -2049,17 +2056,21 @@ impl DaemonCore {
         Ok(())
     }
 
-    fn resolve_start_capture_backend(&self, capture_backend_override: Option<&str>) -> String {
-        let host_probe = self.host.get();
-        let probed_backend = host_probe.capture_mode_name();
-        let env_capture_backend = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
+    /// The backend the user named, in the start or with WBEAM_CAPTURE_BACKEND,
+    /// or else the best one of this computer for the mode.
+    fn resolve_start_capture_backend(&self, launch: &LaunchRequest) -> String {
+        let host = self.host.get();
+        // GNOME's own display can only extend the desktop.
+        let extends = launch.mode() == display_backends::DisplayMode::VirtualMonitor;
         let known = |name: Option<&str>| {
             name.and_then(|raw| Self::parse_capture_backend(raw).ok())
                 .flatten()
         };
-        known(capture_backend_override)
-            .or_else(|| known(env_capture_backend.as_deref()))
-            .unwrap_or(probed_backend)
+        let setting = wbeam_setting(&self.settings, "WBEAM_CAPTURE_BACKEND");
+        known(launch.capture_backend.as_deref())
+            .or_else(|| known(setting.as_deref()).filter(|name| extends || *name != "gnome"))
+            .or_else(|| (extends && host.supports_capture_backend("gnome")).then_some("gnome"))
+            .unwrap_or(host.capture_mode_name())
             .to_string()
     }
 
@@ -2104,6 +2115,7 @@ impl DaemonCore {
             .arg(match capture_backend {
                 "wayland_portal" => "wayland-portal",
                 "evdi" => "evdi",
+                "gnome" => "gnome",
                 _ => "auto",
             })
             .arg("--port")
@@ -2236,9 +2248,9 @@ impl DaemonCore {
         ticket: u64,
     ) -> Result<(), CoreError> {
         let requested_mode = launch.mode();
-        let capture_backend =
-            self.resolve_start_capture_backend(launch.capture_backend.as_deref());
-        self.ensure_start_supported(&capture_backend).await?;
+        let capture_backend = self.resolve_start_capture_backend(&launch);
+        self.ensure_start_supported(&capture_backend, requested_mode)
+            .await?;
         {
             // adb can take seconds; callers polling meanwhile must not see IDLE.
             let mut inner = self.inner.lock().await;
