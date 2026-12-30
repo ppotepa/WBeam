@@ -26,6 +26,8 @@ public final class SoundPlayer {
     private static final int OUTPUT_MS = 60;
     /** After this silence from the computer the end of a sound is pushed out. */
     private static final long QUIET_AFTER_MS = 100L;
+    /** After this much of it the output and the audio focus are given back. */
+    private static final long REST_AFTER_MS = 2_000L;
     private static final int PRE_SKIP_SAMPLES = 312;
     private static final long SEEK_PRE_ROLL_NS = 80_000_000L;
     /** What the decoder is told about the stream, see RFC 7845. */
@@ -43,6 +45,15 @@ public final class SoundPlayer {
     private volatile boolean unavailable;
     private Thread thread;
     private PacketQueue queue;
+
+    /** What plays the packets, so that the tests can listen. */
+    interface Output {
+        void start();
+        void play(byte[] packet);
+        /** The computer is quiet: nothing may be left waiting. */
+        void drain();
+        void rest();
+    }
 
     public SoundPlayer(AudioManager audio) {
         this.audio = audio;
@@ -87,29 +98,38 @@ public final class SoundPlayer {
         stop();
     }
 
-    @SuppressWarnings("deprecation")
+    /** The output runs only while sound comes, and starts again before the next packet. */
+    static void playFrom(PacketQueue packets, Output output, long restAfterMs) throws InterruptedException {
+        boolean playing = false;
+        boolean ended = true;
+        long lastNs = 0L;
+        while (!Thread.currentThread().isInterrupted()) {
+            byte[] packet = packets.take(QUIET_AFTER_MS);
+            if (packet != null) {
+                if (!playing) {
+                    output.start();
+                    playing = true;
+                }
+                output.play(packet);
+                ended = false;
+                lastNs = System.nanoTime();
+            } else if (!ended) {
+                output.drain();
+                ended = true;
+            } else if (playing && System.nanoTime() - lastNs >= restAfterMs * 1_000_000L) {
+                output.rest();
+                playing = false;
+            }
+        }
+    }
+
     private void run(PacketQueue packets, int bufferBytes) {
         MediaCodec decoder = null;
         AudioTrack track = null;
         try {
             decoder = openDecoder();
             track = openTrack(bufferBytes);
-            audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            track.play();
-            byte[] silence = new byte[bufferBytes];
-            boolean ended = true;
-            while (!Thread.currentThread().isInterrupted()) {
-                byte[] packet = packets.take(QUIET_AFTER_MS);
-                if (packet != null) {
-                    decode(decoder, track, packet);
-                    ended = false;
-                } else if (!ended) {
-                    // The output starts only when it is full: without this a short beep would wait
-                    // there for the next sound.
-                    track.write(silence, 0, silence.length);
-                    ended = true;
-                }
-            }
+            playFrom(packets, output(decoder, track, bufferBytes), REST_AFTER_MS);
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException e) {
@@ -124,6 +144,36 @@ public final class SoundPlayer {
                 decoder.release();
             }
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Output output(MediaCodec decoder, AudioTrack track, int bufferBytes) {
+        byte[] silence = new byte[bufferBytes];
+        return new Output() {
+            @Override
+            public void start() {
+                audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                track.play();
+            }
+
+            @Override
+            public void play(byte[] packet) {
+                decode(decoder, track, packet);
+            }
+
+            @Override
+            public void drain() {
+                // The output starts only when it is full: without this a short beep would wait
+                // there for the next sound.
+                track.write(silence, 0, silence.length);
+            }
+
+            @Override
+            public void rest() {
+                track.pause();
+                giveUpFocus();
+            }
+        };
     }
 
     private static void decode(MediaCodec decoder, AudioTrack track, byte[] packet) {
