@@ -11,7 +11,7 @@ mod gestures;
 mod screen;
 pub(crate) mod session;
 mod uinput;
-mod wire;
+pub(crate) mod wire;
 
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpStream};
@@ -87,10 +87,10 @@ impl TouchInput {
     }
 
     /// Reads touches from this client until the returned value is dropped,
-    /// which also closes the connection.
-    pub(crate) fn serve(&self, conn: &TcpStream, session_id: u64) -> Option<InputReader> {
-        // Read again for each client: the panel makes a new key for each start.
-        let key = session::read(self.port)?.key?;
+    /// which also closes the connection. The decoder has seen the client prove
+    /// the key.
+    pub(crate) fn serve(&self, conn: &TcpStream, decoder: Decoder) -> Option<InputReader> {
+        let key = decoder.key().to_string();
         let stream = conn.try_clone().ok()?;
         let source = conn.try_clone().ok()?;
         source.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
@@ -111,7 +111,7 @@ impl TouchInput {
                 }
             };
             let view = || lock(&placement).map(|now| View::new(picture, now));
-            let decoder = Decoder::new(&key, session_id);
+            println!("[wbeam-input] touch is on");
             let mut source = Patient { stream: source, waits: READ_TIMEOUT };
             read_touches(&mut source, decoder, &controls, &stopped, &view, &permission);
             report(lock(&controls).cancel());

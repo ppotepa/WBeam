@@ -20,6 +20,7 @@ use gstreamer_video as gst_video;
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
 use crate::encode::{configure_encoder, threads, Encoder, Rate};
+use crate::transport::Link;
 
 use super::control::Control;
 use super::profile::BufferProfile;
@@ -335,6 +336,24 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
     );
 }
 
+/// Note when each frame comes from the capture, for the latency.
+fn attach_capture_probe(first: &gst::Element, link: Arc<Link>) {
+    let Some(pad) = first.static_pad("sink") else {
+        return;
+    };
+    pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+        let segment = pad.sticky_event::<gst::event::Segment>(0);
+        let running_time = segment
+            .as_ref()
+            .and_then(|event| event.segment().downcast_ref::<gst::ClockTime>())
+            .and_then(|segment| segment.to_running_time(info.buffer()?.pts()));
+        if let Some(time) = running_time {
+            link.captures.captured(time.nseconds());
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
 /// Build the full capture -> encode -> appsink pipeline.
 ///
 /// The returned counter is incremented by a pad probe on the appsink's sink pad
@@ -352,8 +371,10 @@ pub fn make_pipeline(
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
 
+    let link = Arc::new(Link::default());
+    attach_capture_probe(&elements.q1, Arc::clone(&link));
     let fps_counter = attach_fps_probe(&elements.sink);
-    Ok((pipeline, appsink, fps_counter, Control::new(rate)))
+    Ok((pipeline, appsink, fps_counter, Control::new(rate, link)))
 }
 
 #[cfg(test)]
@@ -466,12 +487,20 @@ mod tests {
             eprintln!("skipped: no H.264 encoder is installed");
             return;
         };
-        let (pipeline, sink, ..) = make_pipeline(&capture, &cfg, &encoder, true).unwrap();
+        let (pipeline, sink, _, control) = make_pipeline(&capture, &cfg, &encoder, true).unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         let frame = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
         let error = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
         pipeline.set_state(gst::State::Null).unwrap();
-        assert!(frame.is_some(), "{error:?}");
+        let frame = frame.unwrap_or_else(|| panic!("no frame: {error:?}"));
+        // The latency is measured by this time, also when an encoder shifts its
+        // timestamps as x264enc does.
+        let running_time = frame
+            .segment()
+            .and_then(|segment| segment.downcast_ref::<gst::ClockTime>())
+            .and_then(|segment| segment.to_running_time(frame.buffer().unwrap().pts()))
+            .unwrap();
+        assert!(control.link().captures.of(running_time.nseconds()).is_some());
     }
 
     /// One white BGRx frame without a pixel aspect ratio, as EVDI delivers it,

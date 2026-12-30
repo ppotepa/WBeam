@@ -172,6 +172,7 @@ async fn run() -> Result<()> {
         fps_counter,
         codec_flags,
         touch,
+        control.link(),
     );
 
     let main_loop = glib::MainLoop::new(None, false);

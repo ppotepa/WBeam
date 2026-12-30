@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::encode::Rate;
+use crate::transport::Link;
 
 const MIN_KBPS: u32 = 1_000;
 const MAX_KBPS: u32 = 300_000;
 
 pub(crate) struct Control {
     rate: Mutex<Rate>,
+    link: Arc<Link>,
 }
 
 /// The new limit of a `bitrate <kbit/s>` line. None for every other line.
@@ -21,8 +23,13 @@ fn bitrate_of(line: &str) -> Option<u32> {
 }
 
 impl Control {
-    pub(super) fn new(rate: Rate) -> Arc<Self> {
-        Arc::new(Self { rate: Mutex::new(rate) })
+    pub(super) fn new(rate: Rate, link: Arc<Link>) -> Arc<Self> {
+        Arc::new(Self { rate: Mutex::new(rate), link })
+    }
+
+    /// What the sender needs to know of the pipeline.
+    pub(crate) fn link(&self) -> Arc<Link> {
+        Arc::clone(&self.link)
     }
 
     /// Follow the lines until the input ends, which stops nothing else.
@@ -89,7 +96,8 @@ mod tests {
             let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
             let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
             let encoder = Encoder { kind, hevc: kind == Kind::X265, factory: factory.into() };
-            let control = Control::new(configure_encoder(&enc, &encoder, 1_000, 60, "p4", false, 0));
+            let rate = configure_encoder(&enc, &encoder, 1_000, 60, "p4", false, 0);
+            let control = Control::new(rate, Default::default());
             let pipeline = gst::Pipeline::new();
             pipeline.add_many([&src, &enc, &sink]).unwrap();
             gst::Element::link_many([&src, &enc, &sink]).unwrap();

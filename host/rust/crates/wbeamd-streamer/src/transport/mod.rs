@@ -1,3 +1,7 @@
+pub(crate) mod aux_queue;
+mod handshake;
+mod latency;
+mod link;
 mod sender;
 
 use std::net::{Ipv4Addr, TcpListener};
@@ -28,6 +32,7 @@ pub(crate) fn hello_mode_bits(mode: StreamMode) -> u8 {
     }
 }
 
+pub(crate) use link::Link;
 pub(crate) use sender::spawn_sender;
 
 #[cfg(test)]
