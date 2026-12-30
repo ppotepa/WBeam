@@ -2,6 +2,7 @@ package com.wbeam;
 
 import android.content.ActivityNotFoundException;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.media.AudioManager;
@@ -66,6 +67,8 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "WBeamMain";
+    /** The activity-alias in the manifest that only the panel can start. */
+    static final String PANEL_LAUNCH = "com.wbeam.PanelLaunch";
     /** Placeholder of the daemon state for values it has not reported. */
     private static final String UNKNOWN_VALUE = "-";
     private static final String RELEASES = "https://github.com/ppotepa/WBeam/releases/latest";
@@ -239,13 +242,19 @@ public class MainActivity extends AppCompatActivity {
 
     // ── Session ────────────────────────────────────────────────────────────────
 
+    /**
+     * What the panel sent along, or null. Any app can start this activity with any extras, but
+     * only adb can start it by the name of the panel's alias.
+     */
     private static Bundle extrasOf(Intent intent) {
-        return intent == null ? null : intent.getExtras();
+        ComponentName component = intent == null ? null : intent.getComponent();
+        return component != null && PANEL_LAUNCH.equals(component.getClassName())
+                ? intent.getExtras() : null;
     }
 
     /**
-     * Uses the session named by the launch extras. Any app can send them, so an
-     * invalid pair is refused as a whole and the current session stays.
+     * Uses the session named by the launch extras. An invalid pair is refused as
+     * a whole and the current session stays.
      */
     private boolean applySession(Bundle extras) {
         SessionIdentity session = null;
