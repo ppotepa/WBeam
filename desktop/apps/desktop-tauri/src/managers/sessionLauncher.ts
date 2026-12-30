@@ -57,7 +57,7 @@ export function createSessionLauncher(api: Api, session: Session) {
     const result = await session.connectDevice(
       device,
       use === "mirror" ? "duplicate" : "virtual_monitor",
-      () => buildSessionConfig(use, options, device, backend),
+      () => buildSessionConfig(use, options, device, backend, session.hostProbe().monitors),
       async () => {
         if (backend === "evdi") await requireEvdi();
       },

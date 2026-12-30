@@ -15,7 +15,7 @@ import { WirelessDialog } from "./components/WirelessDialog";
 import { language, t } from "./i18n";
 import { decideAutoConnectBackend } from "./managers/autoconnectPolicy";
 import {
-  driverWanted, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+  driverWanted, mirrorBackend, mirrorsSilently, resolveExtendBackend,
 } from "./managers/backendPolicy";
 import { describeDevice, isSessionActive, type DeviceActionKind } from "./managers/deviceView";
 import { createEvdiSetup } from "./managers/evdiSetup";
@@ -65,7 +65,7 @@ export default function App() {
   const optionsOf = (serial: string) => options()[optionsKey(serial)] ?? loadSessionOptions(optionsKey(serial));
   const streamsActive = () => session.devices().some((device) => isSessionActive(device.streamState));
   const canExtend = () => resolveExtendBackend("auto", session.hostProbe()) !== null;
-  const canMirror = () => resolveSupportedBackend("wayland_portal", session.hostProbe()) !== null;
+  const canMirror = () => mirrorBackend(session.hostProbe()) !== null;
   const upgradeAvailable = () => session.service().active
     && session.daemonVersion().length > 0
     && session.hostVersion().length > 0
@@ -177,12 +177,13 @@ export default function App() {
     if (session.deviceSnapshotStale() || session.deviceActionBusy().length > 0) return;
     const seen = watch.look(
       devices,
-      (device) => startsByItself(optionsOf(device.serial)),
-      (device) => session.hostProbe().reachable && launcher.canStart(device, "extend", optionsOf(device.serial)),
+      (device) => startsByItself(optionsOf(device.serial), session.hostProbe()),
+      (device) => session.hostProbe().reachable
+        && launcher.canStart(device, optionsOf(device.serial).lastUse, optionsOf(device.serial)),
     );
     for (const name of seen.ended) void api.notify(t("notify.ended", { name }), "");
     for (const device of seen.prepare) void api.preparePorts(device);
-    if (seen.start) void start(seen.start.serial, "extend");
+    if (seen.start) void start(seen.start.serial, optionsOf(seen.start.serial).lastUse);
   });
 
   createEffect(() => setKnown(rememberDevices(session.devices())));
@@ -239,7 +240,7 @@ export default function App() {
     const poller = createPollingLoop({
       delayMs: POLL_MS,
       // A hidden window keeps looking when something waits for it.
-      shouldPoll: () => (!document.hidden || background() || anyStartsByItself())
+      shouldPoll: () => (!document.hidden || background() || anyStartsByItself(session.hostProbe()))
         && session.deviceActionBusy().length === 0
         && !session.refreshInFlight(),
       work: () => session.refreshSnapshot({ silent: true, forceDevices: false }),
@@ -386,6 +387,7 @@ export default function App() {
                           error={session.deviceActionErrors()[serial] ?? ""}
                           canExtend={extendBackend() !== null}
                           canMirror={canMirror()}
+                          mirrorAsks={!mirrorsSilently(session.hostProbe())}
                           startHint={startHint(device(), optionsOf(serial), extendBackend(), session.hostProbe())}
                           customOptions={!isDefaultOptions(optionsOf(serial))}
                           onInstall={() => void session.installApp(device())}

@@ -135,6 +135,7 @@ export class HostApiManager {
           deviceId: device.deviceId,
           touch: connectConfig?.touch === true,
           mainScreen: connectConfig?.mainScreen === true,
+          monitor: connectConfig?.monitor,
         }),
         45000,
         "device_connect",

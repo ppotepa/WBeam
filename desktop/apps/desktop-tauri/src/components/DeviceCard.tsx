@@ -28,6 +28,8 @@ export function DeviceCard(props: {
   readonly error: string;
   readonly canExtend: boolean;
   readonly canMirror: boolean;
+  // Whether the desktop asks which screen to mirror.
+  readonly mirrorAsks: boolean;
   readonly startHint: string;
   readonly customOptions: boolean;
   readonly onInstall: () => void;
@@ -104,7 +106,7 @@ export function DeviceCard(props: {
           >
             <DisplayPictogram use="mirror" />
             <strong>{t("card.mirror")}</strong>
-            <span>{t(props.canMirror ? "card.mirrorPick" : "card.mirrorNeeds")}</span>
+            <span>{t(!props.canMirror ? "card.mirrorNeeds" : props.mirrorAsks ? "card.mirrorPick" : "card.mirrorSame")}</span>
           </button>
         </div>
         <Show when={props.startHint}><p class="hint">{props.startHint}</p></Show>

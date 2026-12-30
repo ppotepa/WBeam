@@ -1,10 +1,11 @@
 import type {
-  CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, QualityMode,
+  CaptureBackend, ConnectEncoderMode, ConnectSessionConfig, DeviceBasic, HostProbeBrief, Monitor, QualityMode,
   SessionUse,
 } from "../types";
 import { t } from "../i18n";
 import {
-  ownBackend, resolveExtendBackend, resolveSupportedBackend, type SupportedCaptureBackend,
+  mirrorBackend, mirrorsSilently, ownBackend, resolveExtendBackend, resolveSupportedBackend,
+  type ProbeCapabilities, type SupportedCaptureBackend,
 } from "./backendPolicy";
 import { buildDefaultConnectConfig } from "./connectDefaults";
 import { isWirelessSerial } from "./deviceView";
@@ -22,6 +23,8 @@ export type SessionOptions = {
   sizeId: string;
   touch: boolean;
   mainScreen: boolean;
+  // The connector of the screen to mirror, empty for the main one.
+  monitor: string;
   // "Start when it is connected", and what such a start does.
   autoStart: boolean;
   lastUse: SessionUse;
@@ -39,6 +42,7 @@ export const DEFAULT_SESSION_OPTIONS: Readonly<SessionOptions> = {
   sizeId: "device_max",
   touch: true,
   mainScreen: false,
+  monitor: "",
   autoStart: false,
   lastUse: "extend",
 };
@@ -71,6 +75,7 @@ export function sanitizeOptions(raw: unknown): SessionOptions {
     sizeId: oneOf(value.sizeId, SIZE_PRESETS.map((item) => item.id), d.sizeId),
     touch: typeof value.touch === "boolean" ? value.touch : d.touch,
     mainScreen: typeof value.mainScreen === "boolean" ? value.mainScreen : d.mainScreen,
+    monitor: typeof value.monitor === "string" && value.monitor.length <= 64 ? value.monitor : d.monitor,
     autoStart: typeof value.autoStart === "boolean" ? value.autoStart : d.autoStart,
     lastUse: oneOf(value.lastUse, ["extend", "mirror"], d.lastUse),
   };
@@ -106,22 +111,23 @@ export function isDefaultOptions(options: SessionOptions): boolean {
     === JSON.stringify(DEFAULT_SESSION_OPTIONS);
 }
 
-// The desktop asks which screen to mirror at every start, so only extending
-// can start by itself.
-export function startsByItself(options: Pick<SessionOptions, "autoStart" | "lastUse">): boolean {
-  return options.autoStart && options.lastUse === "extend";
+// Where the desktop asks which screen to mirror at every start, only
+// extending can start by itself.
+export function startsByItself(
+  options: Pick<SessionOptions, "autoStart" | "lastUse">, probe: ProbeCapabilities,
+): boolean {
+  return options.autoStart && (options.lastUse === "extend" || mirrorsSilently(probe));
 }
 
-export function anyStartsByItself(storage: Storage = globalThis.localStorage): boolean {
-  return Object.values(readAll(storage)).some((saved) => startsByItself(sanitizeOptions(saved)));
+export function anyStartsByItself(probe: ProbeCapabilities, storage: Storage = globalThis.localStorage): boolean {
+  return Object.values(readAll(storage)).some((saved) => startsByItself(sanitizeOptions(saved), probe));
 }
 
-// Only the desktop's own screen sharing can show an existing display. The other
-// ways always add a new one, so they can never mirror.
+// The other ways always add a new display, so they can never mirror.
 export function resolveUseBackend(
   use: SessionUse, options: Pick<SessionOptions, "backend" | "touch" | "mainScreen">, probe: HostProbeBrief,
 ): SupportedCaptureBackend | null {
-  if (use === "mirror") return resolveSupportedBackend("wayland_portal", probe);
+  if (use === "mirror") return mirrorBackend(probe);
   // A saved way that this computer no longer has counts as Automatic.
   const chosen = resolveExtendBackend(options.backend, probe) ? options.backend : "auto";
   // Without the desktop's own display, only the driver's can take touches or become the main screen.
@@ -173,8 +179,7 @@ export function startHint(
   if (extendBackend === "wayland_portal") hints.push(t("hint.portalAsks"));
   if (options.touch && isOwnDisplay(extendBackend) && !touchProblem(device, probe, extendBackend)) {
     hints.push(t("hint.touch"));
-  } else if (options.touch && resolveSupportedBackend("wayland_portal", probe)
-    && !touchProblem(device, probe, "wayland_portal")) {
+  } else if (options.touch && mirrorBackend(probe) && !touchProblem(device, probe, mirrorBackend(probe))) {
     hints.push(t("hint.touchMirror"));
   }
   return hints.join(" ");
@@ -219,13 +224,18 @@ export function buildSessionConfig(
   options: SessionOptions,
   device: DeviceBasic,
   backend: SupportedCaptureBackend,
+  monitors: readonly Monitor[] = [],
 ): ConnectSessionConfig {
   // An extra display already takes the device's own size on the daemon side.
   // A mirrored one does not, so it always needs an explicit size.
   const size = use === "extend" && options.sizeId === DEFAULT_SESSION_OPTIONS.sizeId
     ? undefined
     : sizeForPreset(device, options.sizeId);
-  const sized = { ...(size ? { size } : {}), ...displayConfig(use, backend, options) };
+  // A screen that is gone gives way to the main one.
+  const monitor = use === "mirror" && backend === "gnome" && monitors.some((item) => item.connector === options.monitor)
+    ? { monitor: options.monitor }
+    : {};
+  const sized = { ...(size ? { size } : {}), ...monitor, ...displayConfig(use, backend, options) };
 
   if (options.quality === "manual") {
     return {

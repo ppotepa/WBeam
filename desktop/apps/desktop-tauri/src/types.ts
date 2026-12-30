@@ -70,7 +70,11 @@ export type HostProbeBrief = {
   portalCanExtend?: boolean | null;
   // "setup": needs a permission first. Missing: not known.
   touch?: "ready" | "setup" | "unsupported";
+  // The screens of this computer, where the desktop can mirror one by itself.
+  monitors?: Monitor[];
 };
+
+export type Monitor = { connector: string; name: string; width: number; height: number; primary: boolean };
 
 export type VirtualDoctor = {
   ok: boolean;
@@ -109,6 +113,8 @@ export type ConnectSessionConfig = {
   manualBitrateKbps?: number;
   touch?: boolean;
   mainScreen?: boolean;
+  // The screen to mirror; missing is the main one.
+  monitor?: string;
 };
 
 // What adb finds on the local network.

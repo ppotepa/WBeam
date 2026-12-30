@@ -208,6 +208,8 @@ function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
   // The desktop has its own display, which takes touches without any permission.
   readonly own: boolean;
+  // A display driver is there, which needs the permission for touch.
+  readonly driver: boolean;
   readonly keyboard: ScreenKeyboard;
   readonly onAllow: () => Promise<void>;
 }) {
@@ -229,15 +231,16 @@ function TouchSection(props: {
       <h3>{t("touch.title")}</h3>
       <p class="hint">{t("touch.what")}</p>
       <Show when={props.state === "ready" || props.own}>
-        <p class="notice ok" role="status">{t(props.state === "ready" ? "driver.ready" : "touch.readyExtended")}</p>
+        <p class="notice ok" role="status">{t("driver.ready")}</p>
         {/* It is a setting of GNOME. */}
         <Show when={props.state !== "unsupported"}><KeyboardChoice keyboard={props.keyboard} /></Show>
       </Show>
       <Show when={props.state === "unsupported" && !props.own}>
         <p class="notice" role="status">{t("touch.gnomeOnly")}</p>
       </Show>
-      <Show when={props.state === "setup"}>
-        <Show when={props.own}><p class="hint">{t("touch.mirrorNeedsPermission")}</p></Show>
+      {/* The desktop's own display needs no permission, so only the driver does there. */}
+      <Show when={props.state === "setup" && (!props.own || props.driver)}>
+        <Show when={props.own}><p class="hint">{t("touch.driverNeedsPermission")}</p></Show>
         <p class="notice warn">{t("touch.permission")}</p>
         <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="hint" role="status">{t("touch.password")}</p></Show>
@@ -285,6 +288,7 @@ export function SettingsDialog(props: {
           <Show when={props.probe.reachable}>
             <TouchSection
               state={props.probe.touch} own={ownBackend(props.probe) !== null}
+              driver={props.probe.availableBackends.includes("evdi")}
               keyboard={props.keyboard} onAllow={props.onAllowTouch}
             />
           </Show>

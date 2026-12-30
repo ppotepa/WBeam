@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { CaptureBackend, ConnectEncoderMode, DeviceBasic, HostProbeBrief, QualityMode } from "../types";
 import encoderOptions from "../config/connect-encoder-options.json";
-import { resolveExtendBackend } from "../managers/backendPolicy";
+import { mirrorsSilently, resolveExtendBackend } from "../managers/backendPolicy";
 import { isWirelessSerial } from "../managers/deviceView";
 import {
   DEFAULT_SESSION_OPTIONS, SIZE_PRESETS, fixedMbps, isOwnDisplay, resolveUseBackend, sizeForPreset, touchProblem,
@@ -42,6 +42,15 @@ export function OptionsDialog(props: {
     if (props.probe.touch === "unsupported" || backend() === "kde") return t("options.mainGnomeOnly");
     if (!isOwnDisplay(backend())) return t("options.mainNeedsDriver");
     return t("options.mainHint");
+  };
+  // The main one first; it is the one that is mirrored without a choice.
+  const screens = () => mirrorsSilently(props.probe)
+    ? [...(props.probe.monitors ?? [])].sort((a, b) => Number(b.primary) - Number(a.primary))
+    : [];
+  const screenChosen = () => screens().find((item) => !item.primary && item.connector === options().monitor)?.connector ?? "";
+  const autoStartHint = () => {
+    if (options().lastUse !== "mirror") return t("options.autoStartHint");
+    return t(mirrorsSilently(props.probe) ? "options.autoStartSame" : "options.autoStartMirror");
   };
   const sizeLabel = (id: string, label: string) => {
     const size = sizeForPreset(props.device, id)?.replace("x", " × ");
@@ -102,6 +111,22 @@ export function OptionsDialog(props: {
               </select>
               <small>{t("options.codecHint")}</small>
             </label>
+            <Show when={screens().length > 1}>
+              <label>
+                <span>{t("options.monitor")}</span>
+                <select id="monitor" onChange={(e) => patch({ monitor: e.currentTarget.value })}>
+                  <For each={screens()}>
+                    {(screen) => (
+                      <option value={screen.primary ? "" : screen.connector} selected={screenChosen() === (screen.primary ? "" : screen.connector)}>
+                        {t(screen.primary ? "options.monitorMain" : "options.monitorOther", {
+                          name: screen.name || screen.connector, size: `${screen.width} × ${screen.height}`,
+                        })}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
             <Show when={ways().length > 1}>
               <label>
                 <span>{t("options.backend")}</span>
@@ -146,7 +171,7 @@ export function OptionsDialog(props: {
               <input type="checkbox" checked={options().autoStart} onChange={(e) => patch({ autoStart: e.currentTarget.checked })} />
               <span>
                 <strong>{t("options.autoStart")}</strong>
-                <small>{t(options().lastUse === "mirror" ? "options.autoStartMirror" : "options.autoStartHint")}</small>
+                <small>{autoStartHint()}</small>
               </span>
             </label>
           </fieldset>
