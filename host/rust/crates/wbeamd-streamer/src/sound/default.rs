@@ -14,6 +14,7 @@ pub(super) const PREFIX: &str = "wbeam-sink-";
 /// What `wpctl set-default` writes, in PipeWire's "default" metadata.
 const KEY: &str = "default.configured.audio.sink";
 const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+const FIRST_TRY: Duration = Duration::from_millis(100);
 
 /// The default sink that the user chose, as the JSON that PipeWire keeps.
 pub(super) trait Settings {
@@ -38,8 +39,23 @@ impl Settings for PwMetadata {
     }
 }
 
-/// What a program of PipeWire prints. They answer at once or not at all.
+/// What a program of PipeWire prints. They answer at once, but now and then one
+/// waits for ever while the next one does answer. So it is asked again, and
+/// soon: the service kills a stopping streamer after 300 ms.
 pub(super) fn answer(program: &str, args: &[&str]) -> io::Result<String> {
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let mut patience = FIRST_TRY;
+    loop {
+        match ask(program, args, deadline.min(Instant::now() + patience)) {
+            Err(err) if err.kind() == io::ErrorKind::TimedOut && Instant::now() < deadline => {
+                patience *= 2;
+            }
+            answered => return answered,
+        }
+    }
+}
+
+fn ask(program: &str, args: &[&str], until: Instant) -> io::Result<String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -53,12 +69,11 @@ pub(super) fn answer(program: &str, args: &[&str]) -> io::Result<String> {
         stdout.as_mut().map(|stdout| stdout.read_to_string(&mut output));
         output
     });
-    let deadline = Instant::now() + ANSWER_WITHIN;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= until {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "PipeWire does not answer"));
@@ -279,6 +294,17 @@ mod tests {
     }
 
     #[test]
+    fn a_question_without_an_answer_is_asked_again_at_once() {
+        let asked = memory_in("again");
+        fs::create_dir_all(asked.parent().unwrap()).unwrap();
+        // Only the first one to make the directory waits for ever.
+        let program = "mkdir \"$0\" 2>/dev/null && exec sleep 60; echo answer";
+        let began = Instant::now();
+        assert_eq!(answer("sh", &["-c", program, asked.to_str().unwrap()]).unwrap(), "answer\n");
+        assert!(began.elapsed() < Duration::from_millis(250), "{:?}", began.elapsed());
+    }
+
+    #[test]
     fn what_pw_metadata_prints_is_understood() {
         let printed = "Found \"default\" metadata 35\n\
             update: id:0 key:'default.configured.audio.sink' value:'{ \"name\": \"alsa out\" }' type:'Spa:String:JSON'\n";
@@ -295,7 +321,9 @@ mod tests {
         assert!(held.is_some());
         assert!(lock(&dir, MINE).is_none());
         drop(held);
-        assert!(lock(&dir, MINE).is_some());
+        // A program that another test is just starting holds the file for a moment.
+        let free = || lock(&dir, MINE).is_some();
+        assert!((0..100).any(|_| free() || { thread::sleep(Duration::from_millis(10)); false }));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
