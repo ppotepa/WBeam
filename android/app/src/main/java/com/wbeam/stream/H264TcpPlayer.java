@@ -308,7 +308,7 @@ public final class H264TcpPlayer {
 
     /** Not over the network, where nothing protects the connection. The computer refuses it too. */
     private void startTouch(long sessionId) throws IOException {
-        String key = HostApiClient.getSessionIdentity().getTouchKey();
+        String key = HostApiClient.getSessionIdentity().getKey();
         Socket current = socket;
         if (key.isEmpty() || current == null || !isLoopback(HOST)) {
             return;

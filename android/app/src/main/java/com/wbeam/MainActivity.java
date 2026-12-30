@@ -114,7 +114,7 @@ public class MainActivity extends AppCompatActivity {
         if (session.isFromLaunch()) {
             outState.putString(SessionIdentity.EXTRA_SERIAL, session.getSerial());
             outState.putInt(SessionIdentity.EXTRA_STREAM_PORT, session.getStreamPort());
-            outState.putString(SessionIdentity.EXTRA_TOUCH_KEY, session.getTouchKey());
+            outState.putString(SessionIdentity.EXTRA_KEY, session.getKey());
         }
     }
 
@@ -170,7 +170,7 @@ public class MainActivity extends AppCompatActivity {
             session = SessionIdentity.fromLaunch(
                     extras.getString(SessionIdentity.EXTRA_SERIAL),
                     extras.getInt(SessionIdentity.EXTRA_STREAM_PORT, 0),
-                    extras.getString(SessionIdentity.EXTRA_TOUCH_KEY)
+                    extras.getString(SessionIdentity.EXTRA_KEY)
             );
         } catch (RuntimeException e) {
             Log.w(TAG, "unreadable launch extras: " + e.getClass().getSimpleName());

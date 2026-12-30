@@ -27,6 +27,9 @@ public final class HostApiClient {
     private static final String HOST = resolveHost();
     public static final String API_BASE = "http://" + HOST + ":" + BuildConfig.WBEAM_CONTROL_PORT;
 
+    /** Replaced only by tests. */
+    static String base = API_BASE;
+
     private static final int API_RETRY_ATTEMPTS = 2;
     private static final long API_RETRY_BASE_DELAY_MS = 300L;
 
@@ -67,30 +70,52 @@ public final class HostApiClient {
         sessionIdentity = next;
     }
 
+    /**
+     * The state of this session. A computer that does not know the key is there all the same:
+     * for this app it is idle until it is started from there again.
+     */
     public static JSONObject getStatus() throws IOException, JSONException {
-        return execute(request("/status").get().build(), API_RETRY_ATTEMPTS);
+        try {
+            return execute(authorized("/status").get().build(), API_RETRY_ATTEMPTS);
+        } catch (IOException e) {
+            if (e.getMessage() == null || !e.getMessage().startsWith("HTTP 401")) {
+                throw e;
+            }
+            return new JSONObject().put("state", "IDLE");
+        }
     }
 
+    /** Open to everyone, and short without the daemon's own secret. */
     public static JSONObject getHealth() throws IOException, JSONException {
-        return execute(request("/health").get().build(), 1);
+        return execute(request(base + "/health").get().build(), 1);
     }
 
     public static void postClientMetrics(JSONObject metrics) throws IOException, JSONException {
-        execute(request("/v1/client-metrics")
+        execute(authorized("/v1/client-metrics")
                 .post(RequestBody.create(JSON_MEDIA_TYPE, metrics.toString()))
                 .build(), 1);
     }
 
     /** Ends the session on the computer and returns its new status. */
     public static JSONObject stop() throws IOException, JSONException {
-        return execute(request("/stop")
+        return execute(authorized("/stop")
                 .post(RequestBody.create(JSON_MEDIA_TYPE, "{}"))
                 .build(), API_RETRY_ATTEMPTS);
     }
 
-    private static Request.Builder request(String path) {
+    /** A request for this session, which the key opens. */
+    private static Request.Builder authorized(String path) {
+        SessionIdentity session = sessionIdentity;
+        Request.Builder request = request(base + session.appendTo(path));
+        if (!session.getKey().isEmpty()) {
+            request.header("Authorization", "Bearer " + session.getKey());
+        }
+        return request;
+    }
+
+    private static Request.Builder request(String url) {
         return new Request.Builder()
-                .url(API_BASE + sessionIdentity.appendTo(path))
+                .url(url)
                 .header("Accept", "application/json");
     }
 

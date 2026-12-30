@@ -25,7 +25,7 @@ public class SessionStoreTest {
     }
 
     private void file(String content) throws IOException {
-        try (FileOutputStream out = new FileOutputStream(new File(folder.getRoot(), "touch-key"))) {
+        try (FileOutputStream out = new FileOutputStream(new File(folder.getRoot(), "session"))) {
             out.write(content.getBytes("US-ASCII"));
         }
     }
@@ -35,7 +35,7 @@ public class SessionStoreTest {
         SessionIdentity restored = reopened();
         assertEquals(WIRELESS_SERIAL, restored.getSerial());
         assertEquals(5004, restored.getStreamPort());
-        assertEquals(KEY, restored.getTouchKey());
+        assertEquals(KEY, restored.getKey());
         assertTrue(restored.isFromLaunch());
     }
 
@@ -45,18 +45,12 @@ public class SessionStoreTest {
         SessionIdentity restored = reopened();
         assertEquals("TESTPAD2", restored.getSerial());
         assertEquals(5003, restored.getStreamPort());
-        assertEquals("", restored.getTouchKey());
+        assertEquals("", restored.getKey());
     }
 
     @Test public void nothingStoredLeavesTheSessionAlone() {
         assertTrue(reopened().sameSession(builtIn));
-        assertEquals("", reopened().getTouchKey());
-    }
-
-    @Test public void aFileFromAnOlderVersionStillGivesItsKey() throws IOException {
-        file(KEY);
-        assertTrue(reopened().sameSession(builtIn));
-        assertEquals(KEY, reopened().getTouchKey());
+        assertEquals("", reopened().getKey());
     }
 
     @Test public void aBrokenFileIsIgnored() throws IOException {
@@ -65,7 +59,7 @@ public class SessionStoreTest {
                 "a&b\n5002\n" + KEY, "TESTPAD1\n0\n" + KEY, "\u0000\u0001\u0002"}) {
             file(content);
             assertTrue(content, reopened().sameSession(builtIn));
-            assertEquals(content, "", reopened().getTouchKey());
+            assertEquals(content, "", reopened().getKey());
         }
     }
 }
