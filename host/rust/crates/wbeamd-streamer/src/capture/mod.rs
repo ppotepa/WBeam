@@ -110,7 +110,8 @@ pub async fn prepare_capture(
         CaptureBackend::Kde if backend::kwin::available() => {
             let size = (cfg.width, cfg.height);
             let device_name = device_name.map(str::to_string);
-            kde_screen(Show::NewDisplay { display_id: cfg.display_id, size, device_name }, false)
+            let scale = cfg.scale;
+            kde_screen(Show::NewDisplay { display_id: cfg.display_id, size, device_name, scale }, false)
         }
         CaptureBackend::Kde => {
             println!(
@@ -135,7 +136,7 @@ pub async fn prepare_capture(
         }
         CaptureBackend::Wlroots => {
             let size = (cfg.width, cfg.height);
-            let screen = backend::wlroots::start(cfg.display_id, size, cfg.fps)?;
+            let screen = backend::wlroots::start(cfg.display_id, size, cfg.fps, cfg.scale)?;
             Ok(PreparedCapture::Wlroots(screen))
         }
         CaptureBackend::Evdi => {

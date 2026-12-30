@@ -6,6 +6,7 @@
 //! KWin offers them only to a program that an installed desktop file names, see
 //! `config/waybeam-streamer.desktop`.
 
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
@@ -25,7 +26,7 @@ use self::protocol::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 use self::protocol::zkde_screencast_stream_unstable_v1::{self, ZkdeScreencastStreamUnstableV1};
 use self::protocol::zkde_screencast_unstable_v1::ZkdeScreencastUnstableV1;
 use super::mutter::{Call, Remote};
-use crate::gnome::{Placement, SharedPlacement};
+use crate::gnome::{state_file, Placement, SharedPlacement};
 
 #[allow(dead_code, unused_imports, non_upper_case_globals, non_camel_case_types, clippy::all)]
 mod protocol {
@@ -59,7 +60,7 @@ const OURS: &str = "Virtual-waybeam-";
 pub(crate) enum Show {
     /// A new display of this size, for the device with this number, which the
     /// desktop's settings show under its name.
-    NewDisplay { display_id: u32, size: (u32, u32), device_name: Option<String> },
+    NewDisplay { display_id: u32, size: (u32, u32), device_name: Option<String>, scale: Option<f64> },
     /// The screen at this connector, or else the desktop's first one.
     Monitor(Option<String>),
 }
@@ -144,6 +145,15 @@ struct State {
     placement: SharedPlacement,
     /// Where that screen is on the desktop.
     origin: Arc<Mutex<(f64, f64)>>,
+    /// A new display that still needs the device's size of text.
+    enlarge: Option<Enlarge>,
+}
+
+struct Enlarge {
+    display_id: u32,
+    wanted: f64,
+    /// Of the picture, in pixels.
+    width: u32,
 }
 
 struct Output {
@@ -170,7 +180,7 @@ impl State {
     }
 
     /// Tells the input where the shown screen is now.
-    fn place(&self) {
+    fn place(&mut self) {
         let shown = self.outputs.iter().find(|output| output.name == self.shown);
         let placement = shown.filter(|output| output.size.0 > 0 && output.size.1 > 0).map(|output| {
             *lock(&self.origin) = (f64::from(output.position.0), f64::from(output.position.1));
@@ -185,6 +195,50 @@ impl State {
             }
         });
         *lock(&self.placement) = placement;
+        if let Some((shown, new)) = placement.and_then(|shown| Some((shown, self.enlarge.take()?))) {
+            let name = self.shown.clone();
+            let current = f64::from(new.width) / shown.size.0;
+            thread::spawn(move || enlarge(new.display_id, &name, new.wanted, current));
+        }
+    }
+}
+
+/// The scale for our display, if another one than it has. KWin remembers it by
+/// the display's name, and also what the user sets later; `then` is the device's
+/// size of text at which the remembered one was made.
+fn new_scale(then: Option<f64>, wanted: f64, current: f64) -> Option<f64> {
+    let scale = match then {
+        // Never sized by us: any other scale than 1 is the user's choice.
+        None if (current - 1.0).abs() < 0.01 => wanted,
+        None => current,
+        Some(then) => (current * wanted / then).max(1.0),
+    };
+    ((scale - current).abs() > 0.02).then_some(scale)
+}
+
+/// Sets the scale of the new display `name` so that its text is as large as the
+/// device's own. The request for the display takes a scale too, but KWin's
+/// backends read the size beside it differently.
+fn enlarge(display_id: u32, name: &str, wanted: f64, current: f64) {
+    let Some(memory) = state_file(&format!("kde-scale-{display_id}")) else {
+        return;
+    };
+    let then = std::fs::read_to_string(&memory).ok().and_then(|text| text.trim().parse().ok());
+    if let Some(scale) = new_scale(then, wanted, current) {
+        let set = Command::new("kscreen-doctor").arg(format!("output.{name}.scale.{scale}")).output();
+        if !set.is_ok_and(|done| done.status.success()) {
+            eprintln!(
+                "[wbeam-display] cannot enlarge the new display. Set its scale in the display settings."
+            );
+            return;
+        }
+    }
+    let written = memory
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&memory, wanted.to_string()));
+    if let Err(err) = written {
+        eprintln!("[wbeam-display] cannot keep the size of text of the display: {err}");
     }
 }
 
@@ -210,9 +264,10 @@ fn run(
 
     // Dropped, the object would still be there; kept for the sake of reading.
     let _stream: ZkdeScreencastStreamUnstableV1 = match show {
-        Show::NewDisplay { display_id, size: (width, height), device_name } => {
+        Show::NewDisplay { display_id, size: (width, height), device_name, scale } => {
             let name = format!("waybeam-{display_id}");
             state.shown = format!("Virtual-{name}");
+            state.enlarge = scale.map(|wanted| Enlarge { display_id, wanted, width });
             screencast.stream_virtual_output_with_description(
                 name, format!("WayBeam {}", device_name.as_deref().unwrap_or("display")),
                 width as i32, height as i32, 1.0, CURSOR_EMBEDDED,
@@ -403,6 +458,19 @@ mod tests {
         assert!(!offers(&globals(&[("wl_compositor", 6)])));
         assert!(!offers(&globals(&[(SCREENCAST, 6)])));
         assert!(!offers(&globals(&[(SCREENCAST, 3), (FAKE_INPUT, 6)])));
+    }
+
+    #[test]
+    fn the_scale_of_a_new_display_is_set_once_and_then_the_users() {
+        // The first time.
+        assert_eq!(new_scale(None, 1.8, 1.0), Some(1.8));
+        // What the user set before, or since.
+        assert_eq!(new_scale(None, 1.8, 1.5), None);
+        assert_eq!(new_scale(Some(1.8), 1.8, 1.25), None);
+        assert_eq!(new_scale(Some(1.8), 1.8, 1.0), None, "1 too is a choice");
+        // A smaller picture keeps the user's proportion.
+        assert_eq!(new_scale(Some(2.0), 1.6, 1.25), Some(1.0));
+        assert_eq!(new_scale(Some(1.0), 2.0, 1.0), Some(2.0));
     }
 
     #[test]
