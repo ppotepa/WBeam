@@ -34,6 +34,7 @@ use super::link::Link;
 /// the rest is no option: the client would read the next frame's header as
 /// picture data. Disconnecting at once would turn every hiccup into a reconnect.
 const PARTIAL_FRAME_GRACE: Duration = Duration::from_secs(1);
+const TAKEN_OVER: &str = "the device connected again";
 /// A client that accepts no data for this long is hung. Disconnect it, so that
 /// it does not keep the only slot.
 const STALLED_CLIENT_LIMIT: Duration = Duration::from_secs(3);
@@ -508,9 +509,9 @@ fn accept_client(
     runtime: SenderRuntime,
     configured_write_timeout_ms: u32,
     stop: &Arc<AtomicBool>,
+    wait: Duration,
 ) -> ConnectionOutcome {
-    // Short, so that a client that just proved its key does not wait.
-    match wait_for_connection(listener, stop, Duration::from_millis(20)) {
+    match wait_for_connection(listener, stop, wait) {
         Ok(true) => {}
         Ok(false) => return ConnectionOutcome::Retry,
         Err(err) => return ConnectionOutcome::Failed(err),
@@ -608,6 +609,7 @@ fn send_frame(
     frame: EncodedFrame,
     seq: &mut u32,
     stats: &mut SessionStats,
+    taken_over: &mut dyn FnMut() -> bool,
 ) -> FrameSendOutcome {
     let Ok(map) = frame.buffer.map_readable() else {
         stats.dropped += 1;
@@ -639,6 +641,9 @@ fn send_frame(
         if runtime.disconnect_on_timeout {
             return FrameSendOutcome::Disconnect("it did not take a frame in time".into());
         }
+        if taken_over() {
+            return FrameSendOutcome::Disconnect(TAKEN_OVER.into());
+        }
     }
 }
 
@@ -666,6 +671,7 @@ fn run_client_session(
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
     link: &Link,
+    taken_over: &mut dyn FnMut() -> bool,
 ) {
     let reason = stream_to_client(
         client,
@@ -677,6 +683,7 @@ fn run_client_session(
         fps_counter,
         queue_stats,
         link,
+        taken_over,
     );
     println!("[wbeam-framed] client disconnected: {reason}");
     (runtime.announce)(&format!(
@@ -701,6 +708,7 @@ fn stream_to_client(
     fps_counter: &Arc<AtomicU64>,
     queue_stats: &QueueStats,
     link: &Link,
+    taken_over: &mut dyn FnMut() -> bool,
 ) -> String {
     let Client {
         mut conn,
@@ -734,6 +742,9 @@ fn stream_to_client(
     let mut awaits_keyframe = true;
 
     while !stop.load(Ordering::Acquire) {
+        if taken_over() {
+            return TAKEN_OVER.into();
+        }
         // The client learns the size from HELLO, so it has to come again.
         if link.size() != size {
             return "the picture has a new size".into();
@@ -772,7 +783,7 @@ fn stream_to_client(
             continue;
         }
         let (number, captured) = (seq, frame.captured);
-        let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats) {
+        let lost = match send_frame(&mut conn, runtime, frame, &mut seq, &mut stats, taken_over) {
             FrameSendOutcome::Sent => {
                 if let Some(captured) = captured {
                     lock(&latency).sent(number, captured);
@@ -818,21 +829,18 @@ fn run_accept_loop(
         while rx.try_recv().is_ok() {
             queue_stats.record_dequeue();
         }
-        match accept_client(listener, runtime, configured_write_timeout_ms, stop) {
+        // Short, so that a client that just proved its key does not wait.
+        let wait = Duration::from_millis(20);
+        match accept_client(listener, runtime, configured_write_timeout_ms, stop, wait) {
             ConnectionOutcome::Connected(conn, address) => match key() {
-                Some(key) => {
-                    let size = link.size();
-                    door.admit(conn, address, &key, size, |session_id| {
-                        runtime.hello(session_id, HELLO_AUTH, size).to_vec()
-                    })
-                }
+                Some(key) => admit(&mut door, conn, address, &key, runtime, link),
                 None => {
                     if !std::mem::replace(&mut warned, true) {
                         println!("[wbeam-framed] WARN: the panel gave no key, so any program that reaches this port gets the picture");
                     }
                     let session_id = rand::thread_rng().gen();
                     let client = Client::new(conn, address, session_id, link.size());
-                    serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link);
+                    serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link, &mut || false);
                 }
             },
             ConnectionOutcome::Retry => {}
@@ -843,10 +851,42 @@ fn run_accept_loop(
                 thread::sleep(ACCEPT_RETRY_PAUSE);
             }
         }
-        if let Some(client) = door.next() {
-            serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link);
+        let mut proven = door.next();
+        while let Some(client) = proven.take() {
+            // A device that lost its network connects again long before its old
+            // connection is known to be dead, and takes its place.
+            let mut taken_over = || {
+                if proven.is_none() {
+                    let now = Duration::ZERO;
+                    if let ConnectionOutcome::Connected(conn, address) =
+                        accept_client(listener, runtime, configured_write_timeout_ms, stop, now)
+                    {
+                        if let Some(key) = key() {
+                            admit(&mut door, conn, address, &key, runtime, link);
+                        }
+                    }
+                    proven = door.next();
+                }
+                proven.is_some()
+            };
+            serve_client(client, runtime, request_keyframe, rx, last_keyframe, stop, fps_counter, queue_stats, touch, link, &mut taken_over);
         }
     }
+}
+
+/// Greet a new connection and let it prove the key beside the stream.
+fn admit(
+    door: &mut Door,
+    conn: TcpStream,
+    address: SocketAddr,
+    key: &str,
+    runtime: SenderRuntime,
+    link: &Link,
+) {
+    let size = link.size();
+    door.admit(conn, address, key, size, |session_id| {
+        runtime.hello(session_id, HELLO_AUTH, size).to_vec()
+    })
 }
 
 /// Announce the client and stream to it until it is gone.
@@ -861,6 +901,7 @@ fn serve_client(
     queue_stats: &QueueStats,
     touch: Option<&TouchInput>,
     link: &Link,
+    taken_over: &mut dyn FnMut() -> bool,
 ) {
     let address = client.address;
     (runtime.announce)(&format!(
@@ -886,6 +927,7 @@ fn serve_client(
         fps_counter,
         queue_stats,
         link,
+        taken_over,
     );
     link.set_connected(false);
 }
@@ -1110,6 +1152,7 @@ mod tests {
             &Arc::new(AtomicU64::new(0)),
             &QueueStats::new(),
             &Link::default(),
+            &mut || false,
         );
     }
 
@@ -1306,6 +1349,7 @@ mod tests {
             &Arc::new(AtomicU64::new(0)),
             &stats,
             &Link::default(),
+            &mut || false,
         );
         // A producer that fills a queue nobody reads would wait for ever.
         drop(rx);
@@ -1329,6 +1373,7 @@ mod tests {
                 frame(fill == 1, fill, 600_000),
                 &mut seq,
                 &mut stats,
+                &mut || false,
             );
             assert!(matches!(outcome, FrameSendOutcome::Sent));
         }
@@ -1351,6 +1396,7 @@ mod tests {
                 frame(is_key, 1, 600_000),
                 &mut seq,
                 &mut stats,
+                &mut || false,
             );
             assert!(matches!(outcome, FrameSendOutcome::Disconnect(_)));
             assert!(started_at.elapsed() < PARTIAL_FRAME_GRACE * 5);
@@ -1372,6 +1418,7 @@ mod tests {
                 frame(false, 1, 1_000),
                 &mut seq,
                 stats,
+                &mut || false,
             )
         };
         // As if it had taken nothing for all but the last moment of the limit.
@@ -1426,6 +1473,7 @@ mod tests {
                 &Arc::new(AtomicU64::new(0)),
                 &QueueStats::new(),
                 &Link::default(),
+                &mut || false,
             );
             assert!(started_at.elapsed() < Duration::from_secs(2));
             let (seq, is_key, payload) = reader.join().unwrap();
@@ -1532,6 +1580,53 @@ mod tests {
         drop(client);
         let lines = sender.join().unwrap();
         assert_eq!(lines, ["client_connected", "client_disconnected"], "only the one with the key counts");
+    }
+
+    #[test]
+    fn a_device_that_connects_again_takes_the_place_of_its_silent_connection() {
+        use std::io::Read;
+        init_gst();
+        const KEY: &str = "00112233445566778899aabbccddeeff";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        // A still screen: nothing is sent that would show the first one is gone.
+        let (_tx, rx) = mpsc::sync_channel::<EncodedFrame>(4);
+        let sender = thread::spawn(move || {
+            let last_keyframe = Arc::new(Mutex::new(Some(CachedKeyframe {
+                size: (0, 0),
+                pts_us: 0,
+                buffer: frame(true, 7, 500).buffer,
+            })));
+            run_accept_loop(
+                &listener,
+                test_runtime(),
+                &|| true,
+                1_000,
+                &rx,
+                &last_keyframe,
+                &stopped,
+                &Arc::new(AtomicU64::new(0)),
+                &QueueStats::new(),
+                None,
+                &|| Some(KEY.to_string()),
+                &Link::default(),
+            );
+        });
+        let connect = || {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            greet(&mut client, Some(KEY));
+            assert_eq!(read_frame(&mut client).2[0], 7);
+            client
+        };
+        let mut gone = connect();
+        let _back = connect();
+        assert_eq!(gone.read(&mut [0u8; 64]).unwrap(), 0, "the old connection stays");
+        stop.store(true, Ordering::Release);
+        sender.join().unwrap();
     }
 
     #[test]
