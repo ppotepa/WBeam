@@ -150,7 +150,9 @@ mod tests {
         pipeline.set_state(gst::State::Playing).unwrap();
         for (time_ms, picture) in pictures {
             let mut buffer = gst::Buffer::from_slice(picture);
-            let time = gst::ClockTime::from_mseconds(time_ms);
+            // The budget follows the clock where that is ahead of the timestamps.
+            // Far ahead of it, the result does not depend on how busy we are.
+            let time = gst::ClockTime::from_seconds(3_600) + gst::ClockTime::from_mseconds(time_ms);
             buffer.get_mut().unwrap().set_pts(time);
             src.push_buffer(buffer).unwrap();
         }
