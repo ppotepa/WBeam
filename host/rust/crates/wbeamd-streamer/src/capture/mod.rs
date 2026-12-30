@@ -12,6 +12,7 @@ use gstreamer as gst;
 use crate::cli::{CaptureBackend, ResolvedConfig, WaylandSourceType};
 use crate::gnome;
 
+pub(crate) use backend::kwin::available as kde_available;
 pub(crate) use backend::mutter::{Call, Remote};
 pub(crate) use backend::wayland::SIZE_FILTER as NEW_DISPLAY_SIZE;
 pub(crate) use portal::{request_portal_stream, Gnome, GnomeView, PipeWireStream, Source};

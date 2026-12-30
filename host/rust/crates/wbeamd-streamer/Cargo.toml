@@ -16,6 +16,7 @@ tracing = { workspace = true, optional = true }
 rand = "0.8"
 bytes = "1"
 libc = "0.2"
+wayland-client = "0.31"
 wbtp-core = { path = "../../../../shared/protocol/rust/crates/wbtp-core" }
 
 [features]
