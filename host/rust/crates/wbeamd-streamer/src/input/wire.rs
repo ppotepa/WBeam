@@ -106,6 +106,11 @@ impl Decoder {
         Self { shown: None, key, session_id, accepted: 0, refused: false, buffer: Vec::new() }
     }
 
+    /// What shows the client that this computer has the key too.
+    pub(crate) fn computer_proof(&self) -> [u8; SIGNATURE_LEN] {
+        hmac(&self.key, &[&b"computer"[..], &self.session_id.to_be_bytes()].concat())
+    }
+
     pub(super) fn key(&self) -> &str {
         &self.key
     }
@@ -169,8 +174,12 @@ impl Decoder {
 }
 
 fn sign(key: &str, session_id: u64, number: u64, body: &[u8]) -> [u8; SIGNATURE_LEN] {
-    let data = [&session_id.to_be_bytes()[..], &number.to_be_bytes(), body].concat();
-    let hex = compute_hmac_for_data(ChecksumType::Sha256, key.as_bytes(), &data);
+    hmac(key, &[&session_id.to_be_bytes()[..], &number.to_be_bytes(), body].concat())
+}
+
+/// HMAC-SHA256, cut to the length of a signature.
+fn hmac(key: &str, data: &[u8]) -> [u8; SIGNATURE_LEN] {
+    let hex = compute_hmac_for_data(ChecksumType::Sha256, key.as_bytes(), data);
     let mut signature = [0u8; SIGNATURE_LEN];
     for (byte, digits) in signature.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
         let digit = |d: u8| (d as char).to_digit(16).unwrap_or(0) as u8;
@@ -261,6 +270,16 @@ pub(crate) mod tests {
             self.sent += 1;
             [body, &signature].concat()
         }
+    }
+
+    #[test]
+    fn the_computer_proves_the_key_as_the_app_checks_it() {
+        // The same numbers as in the app's H264TcpPlayerTest.
+        let proof = [
+            0xf8, 0x10, 0xdb, 0x51, 0x97, 0x58, 0xef, 0xb7, 0xf6, 0xfb, 0x9a, 0x4a, 0xef, 0x6d,
+            0x55, 0x3e,
+        ];
+        assert_eq!(Decoder::new(KEY, SESSION).computer_proof(), proof);
     }
 
     pub(in crate::input) const CANCEL: [u8; 3] = [TYPE_CANCEL, 0, 0];
