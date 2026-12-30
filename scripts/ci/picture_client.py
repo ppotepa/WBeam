@@ -4,6 +4,7 @@ computer for its proof and sends input.
 
 picture_client.py PORT KEY SECONDS [--touch X Y] [--copy TEXT] [--save FILE]     (X and Y from 0 to 1)
     [--press CODE] [--text TEXT] [--view W H]
+[--click X Y] [--pen X Y]
     [--report URL] [--device-fps N] [--series FILE]
 Prints one line of JSON about what arrived. --report sends client-metrics each
 second as the app does, --device-fps plays a device that can show only N
@@ -30,7 +31,7 @@ HELLO = struct.Struct(">4sBBH")
 FRAME = struct.Struct(">4sBBIQI")
 KEYFRAME, AUX = 0x02, 0x08
 FLAGS = {0x01: "h265", 0x04: "input", 0x08: "proof", 0x40: "audio", 0x80: "clipboard"}
-AUTH, TOUCH, KEY, TEXT, CLIPBOARD, VIEW, SHOWN = 0, 1, 4, 5, 7, 8, 9
+AUTH, TOUCH, PEN, KEY, TEXT, MOUSE, CLIPBOARD, VIEW, SHOWN = 0, 1, 3, 4, 5, 6, 7, 8, 9
 
 
 class Connection:
@@ -73,10 +74,13 @@ class Connection:
             raise ConnectionError("the computer did not prove the key")
 
     def touch(self, fingers: list[tuple[int, float, float]]) -> None:
+        self.send(TOUCH, self.fingers(fingers))
+
+    def fingers(self, fingers: list[tuple[int, float, float]]) -> bytes:
         message = struct.pack(">I", int(time.monotonic() * 1000) & 0xFFFFFFFF)
         for number, x, y in fingers:
             message += struct.pack(">BHH", number, round(x * 65535), round(y * 65535))
-        self.send(TOUCH, message)
+        return message
 
 
 def api_token(key: str) -> str:
@@ -197,7 +201,19 @@ def play(arguments) -> dict:
     steps = []
     if arguments.touch:
         x, y = arguments.touch
-        steps = [(5.0, [(0, x, y)]), (5.1, []), (6.5, [(0, x, y)]), (6.6, []), (8.0, [(0, x, y)]), (8.1, [])]
+        for at in (5.0, 6.5, 8.0):
+            steps += [(at, TOUCH, link.fingers([(0, x, y)])), (at + 0.1, TOUCH, link.fingers([]))]
+    if arguments.pen:
+        # Down and up again, then gone.
+        x, y = (round(share * 65535) for share in arguments.pen)
+        for at, flags in ((8.5, 1), (8.6, 3), (8.7, 1), (8.8, 0)):
+            steps.append((at, PEN, struct.pack(">IBHHHbb", 0, flags, x, y, 30_000, 0, 0)))
+    if arguments.click:
+        # The pointer stays there, to be seen in the last picture.
+        x, y = (round(share * 65535) for share in arguments.click)
+        for at, button in ((9.2, 0), (9.3, 1), (9.4, 0)):
+            steps.append((at, MOUSE, struct.pack(">HHBhh", x, y, button, 0, 0)))
+    steps.sort(key=lambda step: step[0])
     save = open(arguments.save, "wb") if arguments.save else None
     pictures_from = None
     sound = []
@@ -244,7 +260,8 @@ def play(arguments) -> dict:
             if seconds:
                 seconds.frame(size, pts_us, shown)
             while steps and now - pictures_from >= steps[0][0]:
-                link.touch(steps.pop(0)[1])
+                _, kind, message = steps.pop(0)
+                link.send(kind, message)
     except TimeoutError:
         pass
     except OSError as problem:
@@ -259,6 +276,8 @@ def main() -> int:
     parser.add_argument("key")
     parser.add_argument("seconds", type=float)
     parser.add_argument("--touch", type=float, nargs=2)
+    parser.add_argument("--click", type=float, nargs=2, help="with a mouse")
+    parser.add_argument("--pen", type=float, nargs=2)
     parser.add_argument("--copy")
     parser.add_argument("--press", type=int, help="a key of a keyboard, by its code")
     parser.add_argument("--text")

@@ -179,8 +179,9 @@ struct Grabber {
     output: WlOutput,
 }
 
-/// Adds a display of `size` for the device with number `display_id`.
-pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Screen> {
+/// Adds a display of `size` for the device with number `display_id`, which
+/// enlarges by `scale`.
+pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32, scale: Option<f64>) -> Result<Screen> {
     let socket = sway_socket().context("A new display this way needs Sway.")?;
     // Its path tells one start of Sway from the next.
     let instance = socket.display().to_string();
@@ -223,8 +224,8 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
     }
     // From here on the display is removed again, also when the rest fails.
     let display = Display { socket, name, memory };
-    let (name, (width, height)) = (&display.name, size);
-    sway(&display.socket, &format!("output {name} mode --custom {width}x{height}@{fps}Hz scale 1"))?;
+    let (name, (width, height), scale) = (&display.name, size, scale.unwrap_or(1.0));
+    sway(&display.socket, &format!("output {name} mode --custom {width}x{height}@{fps}Hz scale {scale}"))?;
     let deadline = Instant::now() + ANSWER_WITHIN;
     let output = loop {
         // Once for the new output, once more for its name.
@@ -240,7 +241,7 @@ pub(crate) fn start(display_id: u32, size: (u32, u32), fps: u32) -> Result<Scree
     };
 
     let (remote, calls) = Remote::channel();
-    crate::input::wlroots::start(&display.name, size, calls).context("cannot add input")?;
+    crate::input::wlroots::start(&display.name, size, scale, calls).context("cannot add input")?;
     let placement = SharedPlacement::default();
     *placement.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Placement {
         corner: Some((65_400, 65_400)),

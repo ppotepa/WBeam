@@ -11,6 +11,7 @@ The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 4
 - GNOME 43 and newer, KDE Plasma 6 and Sway add the display themselves: no driver, no question, no restart. The EVDI
   driver is needed only on other desktops. KDE and Sway were only tried in a container without a screen.
 - The new display turns with the device and follows the size of the app's window.
+- Text on the new display is as large as on the device itself; a scale that you set in the display settings wins.
 - You choose which of your screens to mirror, on GNOME and KDE without a question from the desktop.
 - On GNOME and KDE the new display can be your main screen.
 - The data rate follows the connection while the picture runs, without a pause. The delay is measured and shown.

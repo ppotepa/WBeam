@@ -40,6 +40,14 @@ def serial_number(serial):
     return serial if serial == "TESTPAD1" else "TESTPAD2"
 
 
+def screen():
+    """WIDTHxHEIGHT and density, from the file `screen` where a test writes one."""
+    try:
+        return (state / "screen").read_text().split()
+    except OSError:
+        return "1600x2560", "320"
+
+
 def shell(serial, command):
     """Says what the device's shell would say; False where the command fails."""
     for part in re.split(r"[;\n]", command):
@@ -52,9 +60,9 @@ def shell(serial, command):
         elif part.startswith("getprop "):
             print(PROPS.get(part.split()[1], ""))
         elif part == "wm size":
-            print("Physical size: 1600x2560")
+            print(f"Physical size: {screen()[0]}")
         elif part == "wm density":
-            print("Physical density: 320")
+            print(f"Physical density: {screen()[1]}")
         elif part == "dumpsys battery":
             print("  level: 83\n  status: 3")
         elif part == "pm path com.wbeam":
