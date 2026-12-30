@@ -21,4 +21,20 @@ grep -Fq "\"version\": \"$base\"" "$ROOT_DIR/desktop/apps/desktop-tauri/package.
 grep -Fq "\"version\": \"$base\"" "$ROOT_DIR/desktop/apps/desktop-tauri/src-tauri/tauri.conf.json" || fail tauri.conf.json
 grep -Fxq "version = \"$base\"" "$ROOT_DIR/desktop/apps/desktop-tauri/src-tauri/Cargo.toml" || fail "the panel's Cargo.toml"
 grep -Fxq "version = \"$base\"" "$ROOT_DIR/host/rust/Cargo.toml" || fail "the service's Cargo.toml"
+# The script for the next release reaches every part.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+panel=desktop/apps/desktop-tauri
+files=(config/wbeam.conf host/rust/Cargo.toml host/rust/Cargo.lock "$panel/package.json" "$panel/package-lock.json"
+  "$panel/src-tauri/tauri.conf.json" "$panel/src-tauri/Cargo.toml" "$panel/src-tauri/Cargo.lock")
+for file in "${files[@]}"; do
+  install -D -m 644 "$ROOT_DIR/$file" "$tmp/$file"
+done
+WBEAM_SOURCE_DIR="$tmp" bash "$ROOT_DIR/scripts/ci/set-version.sh" 77.0.1
+for file in "${files[@]}"; do
+  grep -q '77\.0\.1' "$tmp/$file" || fail "set-version.sh left $file"
+  # Nothing but WayBeam's own version changes.
+  if diff "$ROOT_DIR/$file" "$tmp/$file" | grep '^>' | grep -v '77\.0\.1'; then fail "set-version.sh changed more in $file"; fi
+done
+[[ "$(grep -c '77\.0\.1' "$tmp/host/rust/Cargo.lock")" == 5 ]] || fail "the service's lock file"
 echo "[version] $base in all parts, codes rise"
