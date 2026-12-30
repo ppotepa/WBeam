@@ -57,7 +57,6 @@ fn pipeline_profile(
     profile.appsink_buffers = cfg.appsink_max_buffers.max(1);
     profile.queue_time_ns = (cfg.queue_max_time_ms.max(1) as u64) * 1_000_000u64;
     if matches!(capture, PreparedCapture::Wayland(_)) {
-        profile.queue_leaky = "upstream";
         if profile.queue_buffers < 4 {
             profile.queue_buffers = 4;
         }
