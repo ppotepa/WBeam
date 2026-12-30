@@ -50,7 +50,7 @@ Options:
                         can't add a display themselves (see docs/DRIVER.md)
   --android-serial S    the device for the app, if several are connected
   --skip-system-deps    do not install packages
-  --skip-build          do not build the service
+  --skip-build          do not build anything
   --skip-service        do not set up the service and the menu entry
   --skip-device         leave out the device
   --control-port P      port of the service (5001)
@@ -219,7 +219,7 @@ print_plan() {
         echo "  - the EVDI display driver, a kernel module; it can need a restart and a Secure Boot key"
       fi
     fi
-    if [[ "$SKIP_BUILD" -eq 0 ]]; then echo "  - build the service"; fi
+    if [[ "$SKIP_BUILD" -eq 0 ]]; then echo "  - build the service and the panel"; fi
     if [[ "$SKIP_SERVICE" -eq 0 ]]; then
       echo "  - start the service ${SERVICE_NAME} now and at every login, and add a menu entry"
     fi
@@ -319,6 +319,8 @@ build_host() {
   [[ "$SKIP_BUILD" -eq 0 ]] || return 0
   [[ "$DEVICE_ONLY" -eq 0 ]] || return 0
   run_cmd "$ROOT_DIR/wbeam" host build
+  # Built here: the menu entry would otherwise build it for minutes without a window.
+  run_cmd "$ROOT_DIR/desktop.sh" --build
 }
 
 service_environment() {

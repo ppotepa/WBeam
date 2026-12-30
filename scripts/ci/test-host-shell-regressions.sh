@@ -93,6 +93,19 @@ rm "$XDG_CONFIG_HOME/wbeam/wbeam.conf"
 installer="$ROOT_DIR/scripts/install-wizard.sh"
 bash "$installer" --dry-run --skip-system-deps --skip-build --skip-device > "$tmp/auto.log"
 if grep -Fq WBEAM_CAPTURE_BACKEND "$tmp/auto.log"; then false; fi
+# The panel is built by the installer: the menu entry has no terminal for that.
+bash "$installer" --dry-run --skip-system-deps --skip-device > "$tmp/build.log"
+grep -Fq 'desktop.sh --build' "$tmp/build.log"
+# Building it needs no desktop and opens nothing.
+mkdir -p "$runtime/desktop/apps/desktop-tauri" "$tmp/tools"
+cp "$ROOT_DIR/desktop.sh" "$runtime/"
+touch "$runtime/desktop/apps/desktop-tauri/package-lock.json"
+printf '#!/bin/sh\necho 22\n' > "$tmp/tools/node"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/tools/npm"
+printf '#!/bin/sh\necho "cargo $*"\n' > "$tmp/tools/cargo"
+chmod +x "$tmp/tools/"*
+env -u DISPLAY -u WAYLAND_DISPLAY PATH="$tmp/tools:$PATH" bash "$runtime/desktop.sh" --build > "$tmp/panel.log"
+grep -Fq 'cargo build --release' "$tmp/panel.log"
 bash "$installer" --dry-run --backend evdi --skip-system-deps --skip-build --skip-device > "$tmp/evdi.log"
 grep -Fq 'Environment=WBEAM_CAPTURE_BACKEND=evdi' "$tmp/evdi.log"
 [[ ! -e "$XDG_DATA_HOME/applications" ]]

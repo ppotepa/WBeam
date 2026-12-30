@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the panel if it changed and opens it: desktop.sh [--release | --dev] [arguments of the panel]
+# Builds the panel if it changed and opens it: desktop.sh [--release | --dev | --build] [arguments of the panel]
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -12,10 +12,11 @@ mode=release
 case "${1:-}" in
   --release) shift ;;
   --dev) mode=dev; shift ;;
+  --build) mode=build; shift ;;
   -h|--help) sed -n 2p "$0" | cut -c3-; exit 0 ;;
 esac
 
-if [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
+if [[ "$mode" != build && -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
   echo "[desktop] There is no desktop here. Run this in a terminal of your desktop session, not over ssh." >&2
   exit 1
 fi
@@ -37,7 +38,7 @@ fi
 
 panel="$PANEL_DIR/src-tauri/target/release/wbeam-desktop-tauri"
 # At login there is no time and no terminal for a build.
-if [[ ! -x "$panel" || " $* " != *' --hidden '* ]]; then
+if [[ "$mode" == build || ! -x "$panel" || " $* " != *' --hidden '* ]]; then
   need_node
   if [[ ! -d node_modules || package-lock.json -nt node_modules ]]; then npm ci; fi
   if [[ ! -f dist/index.html || -n "$(find src index.html package-lock.json vite.config.* -newer dist/index.html -print -quit)" ]]; then
@@ -46,4 +47,5 @@ if [[ ! -x "$panel" || " $* " != *' --hidden '* ]]; then
   # Without this feature the app looks for its page on the development server.
   cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
 fi
+[[ "$mode" != build ]] || exit 0
 exec "$panel" "$@"
