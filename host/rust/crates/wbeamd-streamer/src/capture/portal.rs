@@ -1,11 +1,14 @@
-//! Wayland XDG portal screen-capture session.
+//! PipeWire pictures, and the Wayland XDG portal session for them.
 //!
 //! Requests a `ScreenCast` portal session, lets the user pick a monitor,
 //! and returns the PipeWire file descriptor + node ID needed to build the
 //! GStreamer source element.
 
+use std::fs::File;
 use std::os::unix::io::OwnedFd;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use ashpd::desktop::screencast::{Screencast, SourceType};
@@ -13,23 +16,49 @@ use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::WindowIdentifier;
 
 use crate::cli::{ResolvedConfig, WaylandSourceType};
+use crate::gnome::Monitor;
 
-/// Holds the PipeWire transport parameters returned by the portal.
-///
-/// `fd` is an [`OwnedFd`] so the kernel file descriptor is closed
-/// automatically on drop — prevents fd leaks during error paths or restarts.
+use super::backend::mutter::Remote;
+
+/// A picture that PipeWire delivers.
 #[derive(Debug)]
-pub struct PortalStream {
-    /// PipeWire remote file descriptor (RAII-owned).
-    pub fd: OwnedFd,
+pub struct PipeWireStream {
     /// PipeWire node ID for the selected source.
     pub node_id: u32,
-    /// Where the shared screen is on the desktop, if the portal says so.
-    pub position: Option<(i32, i32)>,
+    pub source: Source,
+}
+
+#[derive(Debug)]
+pub enum Source {
+    /// The portal hands over its own connection to PipeWire, which `OwnedFd`
+    /// closes on drop.
+    Portal {
+        fd: OwnedFd,
+        /// Where the shared screen is on the desktop, if the portal says so.
+        position: Option<(i32, i32)>,
+    },
+    /// From GNOME itself, see `backend::mutter`.
+    Gnome(Gnome),
+}
+
+#[derive(Debug)]
+pub struct Gnome {
+    pub remote: Remote,
+    pub ended: Arc<AtomicBool>,
+    pub view: GnomeView,
+}
+
+/// What GNOME shows.
+#[derive(Debug)]
+pub enum GnomeView {
+    /// A new display. The connectors that were there `before`, to find it, and
+    /// the lock that keeps another streamer from adding one until it is found.
+    NewDisplay { before: Vec<String>, lock: Option<File> },
+    Mirror(Monitor),
 }
 
 /// Open a screencasting portal session and return the PipeWire stream handle.
-pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream> {
+pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PipeWireStream> {
     let proxy = Screencast::new().await?;
     let source_type = match cfg.wayland_source_type {
         WaylandSourceType::Monitor => SourceType::Monitor,
@@ -77,7 +106,7 @@ pub async fn request_portal_stream(cfg: &ResolvedConfig) -> Result<PortalStream>
     // The portal hands us ownership of the fd; `OwnedFd` closes it on drop.
     let fd = proxy.open_pipe_wire_remote(&session).await?;
 
-    Ok(PortalStream { fd, node_id, position })
+    Ok(PipeWireStream { node_id, source: Source::Portal { fd, position } })
 }
 
 async fn open_session<'a>(

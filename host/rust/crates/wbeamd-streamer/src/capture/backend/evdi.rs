@@ -11,6 +11,7 @@
 /// or run:
 ///   scripts/set-capture-mode.sh evdi
 use std::ffi::c_void;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
@@ -356,14 +357,24 @@ fn evdi_lock_path(idx: i32) -> String {
 /// Try to acquire an exclusive, non-blocking flock.  Returns the open File on
 /// success (caller must keep it alive for the duration of capture).
 fn try_evdi_lock(idx: i32) -> Option<std::fs::File> {
-    use std::fs::OpenOptions;
-    let path = evdi_lock_path(idx);
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .ok()?;
+    try_lock(Path::new(&evdi_lock_path(idx)))
+}
+
+/// The file belongs to whoever streamed first, and everybody has to be able to
+/// lock it. Reading is enough for that, and fs.protected_regular forbids
+/// O_CREAT on another user's file in /tmp.
+fn try_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    let open = || std::fs::File::open(path);
+    let file = open().or_else(|_| {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            // Whatever the umask of its creator.
+            Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(0o644)).map(|()| file),
+            // Another streamer was quicker.
+            Err(_) => open(),
+        }
+    })
+    .ok()?;
     let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
     let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
@@ -373,17 +384,21 @@ fn try_evdi_lock(idx: i32) -> Option<std::fs::File> {
     }
 }
 
+/// Where the kernel lists the graphics devices.
+const DRM_CLASS: &str = "/sys/class/drm";
+
 /// Verify that `idx` is genuinely an EVDI device (not a GPU or phantom index).
-fn is_confirmed_evdi(idx: i32) -> bool {
-    let status = unsafe { ffi::evdi_check_device(idx) };
-    status == ffi::EvdiDeviceStatus::Available
+/// Without libevdi, which has no part in it.
+fn is_confirmed_evdi(classes: &Path, idx: i32) -> bool {
+    std::fs::read_link(classes.join(format!("card{idx}/device/driver")))
+        .is_ok_and(|driver| driver.file_name().is_some_and(|name| name == "evdi"))
 }
 
 /// Whether a connector of /dev/dri/card{idx} has this value in sysfs. Its name
 /// varies by kernel version (DVI-I-N, Virtual-N, ...).
 fn has_connector(idx: i32, attribute: &str, value: &str) -> bool {
     let prefix = format!("card{idx}-");
-    let Ok(connectors) = std::fs::read_dir("/sys/class/drm") else {
+    let Ok(connectors) = std::fs::read_dir(DRM_CLASS) else {
         return false;
     };
     connectors
@@ -454,7 +469,7 @@ fn claim_evdi(refused: &[i32]) -> Option<(i32, std::fs::File)> {
         // Only a look: another streamer may be starting at the same time.
         let unlocked: Vec<i32> = (0..16)
             .filter(|idx| !refused.contains(idx))
-            .filter(|idx| is_confirmed_evdi(*idx) && try_evdi_lock(*idx).is_some())
+            .filter(|idx| is_confirmed_evdi(Path::new(DRM_CLASS), *idx) && try_evdi_lock(*idx).is_some())
             .collect();
         let late = Instant::now() >= deadline;
         // Our own display of a moment ago is listed until the desktop looks again.
@@ -938,7 +953,13 @@ fn evdi_loop(
 
 // ─── Public entry point ──────────────────────────────────────────────────────
 
+/// To fail before anything else is set up.
+pub fn require_library() -> Result<()> {
+    ffi::load()
+}
+
 pub fn build_source(cfg: &ResolvedConfig) -> Result<gst::Element> {
+    require_library()?;
     let fps = cfg.fps.max(1);
     let requested_width = cfg.width as i32;
     let requested_height = cfg.height as i32;
@@ -1073,6 +1094,39 @@ mod tests {
         0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5d,
     ];
+
+    #[test]
+    fn another_users_lock_file_still_counts() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("wbeam-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Like a file of another user: there, and not to be written.
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let held = try_lock(&path).expect("locked");
+        assert!(try_lock(&path).is_none(), "taken");
+        drop(held);
+        std::fs::remove_file(&path).unwrap();
+
+        // A new one can be read by everybody.
+        drop(try_lock(&path).expect("created"));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_devices_of_the_driver_are_taken() {
+        let classes = std::env::temp_dir().join(format!("wbeam-drm-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&classes);
+        for (card, driver) in [("card0", "evdi"), ("card1", "i915")] {
+            std::fs::create_dir_all(classes.join(card).join("device")).unwrap();
+            let target = format!("../../../bus/platform/drivers/{driver}");
+            std::os::unix::fs::symlink(target, classes.join(card).join("device/driver")).unwrap();
+        }
+        let taken: Vec<i32> = (0..3).filter(|idx| is_confirmed_evdi(&classes, *idx)).collect();
+        assert_eq!(taken, [0]);
+        std::fs::remove_dir_all(&classes).unwrap();
+    }
 
     #[test]
     fn a_device_that_the_desktop_cannot_take_is_avoided() {

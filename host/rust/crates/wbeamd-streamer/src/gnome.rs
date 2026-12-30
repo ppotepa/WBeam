@@ -1,9 +1,12 @@
 //! The displays of a GNOME desktop, through Mutter's D-Bus interface.
 //!
 //! Used to find the display that the device shows, to make it the main screen
-//! when the user wants that, and to know where on the desktop it is.
+//! when the user wants that, to keep its place on the desktop where GNOME can't,
+//! and to know where on the desktop it is.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +24,10 @@ const TEMPORARY: u32 = 1;
 const MAIN_SCREEN_ATTEMPTS: u32 = 3;
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(2);
+/// The vendor of the displays that GNOME itself adds for a screencast.
+const VIRTUAL_VENDOR: &str = "MetaVendor";
+/// Our EVDI displays, see the EDID.
+const OUR_VENDOR: &str = "WAM";
 
 type Properties = HashMap<String, OwnedValue>;
 type Spec = (String, String, String, String);
@@ -41,13 +48,26 @@ pub(crate) struct Monitor {
     connector: Option<String>,
     /// Vendor, product and serial.
     pub name: [String; 3],
+    /// Found by the connector alone: for input from GNOME's own session, which
+    /// needs no tie to the display by name.
+    by_connector: bool,
 }
 
 impl Monitor {
     /// The one that EVDI adds, named by our EDID.
     pub(crate) fn ours(display_id: u32) -> Self {
-        let name = ["WAM".to_string(), "WayBeam".to_string(), format!("0x{display_id:08x}")];
-        Self { connector: None, name }
+        let name = [OUR_VENDOR.to_string(), "WayBeam".to_string(), format!("0x{display_id:08x}")];
+        Self { connector: None, name, by_connector: false }
+    }
+
+    /// Such as DP-1.
+    pub(crate) fn connector(&self) -> Option<&str> {
+        self.connector.as_deref()
+    }
+
+    fn exactly((connector, vendor, product, serial): &Spec) -> Self {
+        let name = [vendor.clone(), product.clone(), serial.clone()];
+        Self { connector: Some(connector.clone()), name, by_connector: true }
     }
 
     fn has_name(&self) -> bool {
@@ -70,8 +90,25 @@ pub(crate) struct Placement {
     pub from: (f64, f64),
     pub to: (f64, f64),
     pub pixels: (u32, u32),
+    /// Its size in the units of the desktop, which are pixels or those divided
+    /// by the scale.
+    pub size: (f64, f64),
     /// How the desktop turns it: 0 to 3 are quarter turns, 4 to 7 the same mirrored.
     pub turn: u32,
+}
+
+impl Placement {
+    /// For input of GNOME's own session, which counts from the display's own
+    /// corner and as the user sees the picture.
+    pub(crate) fn within(self) -> Self {
+        Self {
+            corner: self.corner.map(|_| (65_400, 65_400)),
+            from: (0.0, 0.0),
+            to: (1.0, 1.0),
+            turn: 0,
+            ..self
+        }
+    }
 }
 
 /// `None` while the desktop does not show it.
@@ -97,6 +134,14 @@ struct Screen {
 impl Screen {
     fn shows(&self, monitor: &Monitor) -> bool {
         self.monitors.iter().any(|spec| monitor.is(spec))
+    }
+
+    /// Its name in the file of `Layout::places`.
+    fn key(&self, ours: &Monitor) -> &str {
+        match self.monitors.first() {
+            Some(spec) if !self.shows(ours) => &spec.0,
+            _ => "self",
+        }
     }
 }
 
@@ -214,8 +259,11 @@ impl Layout {
     }
 
     fn find(&self, monitor: &Monitor) -> Option<&Screen> {
+        if monitor.by_connector {
+            return self.screens.iter().find(|screen| screen.shows(monitor));
+        }
         // GNOME ties a touch screen to a display by the name alone.
-        let same = Monitor { connector: None, name: monitor.name.clone() };
+        let same = Monitor { connector: None, name: monitor.name.clone(), by_connector: false };
         if self.screens.iter().filter(|screen| screen.shows(&same)).count() > 1 {
             return None;
         }
@@ -249,6 +297,7 @@ impl Layout {
                 (left.1 + screen.size.1 - 1.0) / bottom,
             ),
             pixels: screen.pixels,
+            size: screen.size,
             // GNOME turns the touches only for the display that they are tied to.
             turn: if tied { screen.transform } else { 0 },
         }
@@ -256,6 +305,17 @@ impl Layout {
 
     /// The same displays, but this one has the top bar and the app menu.
     fn with_main(&self, wanted: &Monitor) -> Vec<NewScreen<'_>> {
+        self.request(|screen| {
+            let (x, y) = screen.position;
+            (x, y, screen.scale, screen.transform, screen.shows(wanted))
+        })
+    }
+
+    /// The same monitors, with each screen placed as `place` says.
+    fn request(
+        &self,
+        place: impl Fn(&Screen) -> (i32, i32, f64, u32, bool),
+    ) -> Vec<NewScreen<'_>> {
         self.screens
             .iter()
             .map(|screen| {
@@ -269,11 +329,81 @@ impl Layout {
                         (spec.0.as_str(), mode.as_str(), kept)
                     })
                     .collect();
-                let main = screen.shows(wanted);
-                let (x, y) = screen.position;
-                (x, y, screen.scale, screen.transform, main, monitors)
+                let (x, y, scale, transform, main) = place(screen);
+                (x, y, scale, transform, main, monitors)
             })
             .collect()
+    }
+
+    /// Where every screen is, to restore it at the next start. Ours is `self`,
+    /// as its connector changes with every start.
+    fn places(&self, monitor: &Monitor) -> Option<String> {
+        self.find(monitor)?;
+        let lines = self.screens.iter().map(|screen| {
+            let key = screen.key(monitor);
+            let (x, y) = screen.position;
+            format!("{key} {x} {y} {} {}\n", screen.scale, screen.transform)
+        });
+        Some(lines.collect())
+    }
+
+    /// Puts our display, with its scale and turn, back where `places` found it.
+    /// Only with the same other screens, and only if something differs.
+    fn restored(&self, monitor: &Monitor, places: &str) -> Option<Vec<NewScreen<'_>>> {
+        let saved: HashMap<&str, (i32, i32, f64, u32)> = places
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let key = parts.next()?;
+                let x = parts.next()?.parse().ok()?;
+                let y = parts.next()?.parse().ok()?;
+                let scale = parts.next()?.parse().ok()?;
+                Some((key, (x, y, scale, parts.next()?.parse().ok()?)))
+            })
+            .collect();
+        self.find(monitor)?;
+        let same = saved.len() == self.screens.len()
+            && self.screens.iter().all(|screen| saved.contains_key(screen.key(monitor)));
+        let differs = |screen: &Screen| {
+            let (x, y, scale, transform) = saved[screen.key(monitor)];
+            screen.position != (x, y)
+                || screen.shows(monitor) && (screen.scale, screen.transform) != (scale, transform)
+        };
+        if !same || !self.screens.iter().any(differs) {
+            return None;
+        }
+        Some(self.request(|screen| {
+            let (x, y, scale, transform) = saved[screen.key(monitor)];
+            if screen.shows(monitor) {
+                (x, y, scale, transform, screen.main)
+            } else {
+                (x, y, screen.scale, screen.transform, screen.main)
+            }
+        }))
+    }
+
+    /// The display that GNOME added for our stream: it was not there `before`.
+    fn new_display(&self, before: &[String], size: (u32, u32)) -> Option<Monitor> {
+        self.screens
+            .iter()
+            .filter(|screen| screen.pixels == size)
+            .flat_map(|screen| &screen.monitors)
+            .find(|spec| spec.1 == VIRTUAL_VENDOR && !before.contains(&spec.0))
+            .map(|spec| Monitor::exactly(spec))
+    }
+
+    /// The main screen, or another real one if that is a display of a device.
+    fn main_monitor(&self) -> Option<Monitor> {
+        let real = |screen: &&Screen| {
+            screen.monitors.iter().all(|spec| spec.1 != VIRTUAL_VENDOR && spec.1 != OUR_VENDOR)
+        };
+        let screen = self
+            .screens
+            .iter()
+            .filter(real)
+            .max_by_key(|screen| screen.main)
+            .or_else(|| self.screens.iter().find(|screen| screen.main))?;
+        screen.monitors.first().map(Monitor::exactly)
     }
 
     fn global_properties(&self) -> NewProperties<'_> {
@@ -295,7 +425,8 @@ impl Layout {
             .context("the shared screen is not among the desktop's displays")?;
         let (connector, vendor, product, serial) =
             screen.monitors.first().context("the shared screen has no monitor")?.clone();
-        let monitor = Monitor { connector: Some(connector), name: [vendor, product, serial] };
+        let name = [vendor, product, serial];
+        let monitor = Monitor { connector: Some(connector), name, by_connector: false };
         if self.find(&monitor).is_none() {
             bail!("GNOME can't tell this display from the others by name, so touch could reach the wrong one");
         }
@@ -332,13 +463,38 @@ pub(crate) async fn monitor_at(position: (i32, i32)) -> Result<Monitor> {
     current_layout().await?.monitor_at(position)
 }
 
+/// Every connector with a monitor, switched on or not.
+pub(crate) async fn connectors() -> Result<Vec<String>> {
+    Ok(current_layout().await?.plugged_in.into_iter().map(|spec| spec.0).collect())
+}
+
+pub(crate) async fn main_monitor() -> Result<Monitor> {
+    current_layout().await?.main_monitor().context("GNOME shows no screen that could be mirrored")
+}
+
+/// The display that `follow` looks for.
+pub(crate) enum Target {
+    Known(Monitor),
+    /// The one that GNOME adds for our stream. `lock` keeps another streamer
+    /// from adding one of the same size until this one is known.
+    New { before: Vec<String>, size: (u32, u32), lock: Option<File> },
+}
+
+/// Called once, as soon as the display is there.
+type Found = Box<dyn FnOnce(Placement) + Send>;
+
+pub(crate) struct Follow {
+    pub target: Target,
+    /// Moves the top bar there, once: later the user may move it back, and then
+    /// this is called.
+    pub main_screen: Option<Box<dyn FnMut() + Send>>,
+    /// Where to keep the place of a display that GNOME can't remember.
+    pub memory: Option<PathBuf>,
+    pub found: Option<Found>,
+}
+
 /// Keeps the placement of the display up to date until the program ends.
-/// `main_screen` moves the top bar there, once: later the user may move it back,
-/// and then it is called.
-pub(crate) fn follow(
-    monitor: Monitor,
-    mut main_screen: Option<impl FnMut() + Send + 'static>,
-) -> SharedPlacement {
+pub(crate) fn follow(mut job: Follow) -> SharedPlacement {
     let placement = SharedPlacement::default();
     let shared = Arc::clone(&placement);
     thread::spawn(move || {
@@ -346,10 +502,10 @@ pub(crate) fn follow(
             Ok(runtime) => runtime,
             Err(err) => return eprintln!("[wbeam-display] cannot start a runtime: {err}"),
         };
-        let mut attempts = if main_screen.is_some() { MAIN_SCREEN_ATTEMPTS } else { 0 };
+        let mut attempts = if job.main_screen.is_some() { MAIN_SCREEN_ATTEMPTS } else { 0 };
         let mut last_error = String::new();
         loop {
-            let result = runtime.block_on(watch(&monitor, &mut attempts, &mut main_screen, &shared));
+            let result = runtime.block_on(watch(&mut job, &mut attempts, &shared));
             // Touches wait until GNOME answers again.
             set(&shared, None);
             let error = result.err().map(|err| format!("{err:#}")).unwrap_or_default();
@@ -397,40 +553,64 @@ impl MainScreen {
 }
 
 /// `attempts` to make it the main screen are left.
-async fn watch(
-    monitor: &Monitor,
-    attempts: &mut u32,
-    moved: &mut Option<impl FnMut()>,
-    shared: &SharedPlacement,
-) -> Result<()> {
+async fn watch(job: &mut Follow, attempts: &mut u32, shared: &SharedPlacement) -> Result<()> {
     let connection = Connection::session().await?;
     let proxy = display_config(&connection).await?;
     // Before the first look, so that no change is missed.
     let mut changes = proxy.receive_signal("MonitorsChanged").await?;
     // Starts anew with each connection: a desktop that restarted may have moved it.
     let mut main_screen = MainScreen::default();
+    // The size at which its place was last restored.
+    let mut restored = None;
     loop {
         let layout = read_layout(&proxy).await?;
-        let screen = layout.find(monitor);
-        set(shared, screen.map(|screen| layout.placement(screen)));
-        if main_screen.moved_away(&layout, monitor) {
-            if let Some(moved) = moved {
-                moved();
+        if let Target::New { before, size, lock } = &mut job.target {
+            if let Some(monitor) = layout.new_display(before, *size) {
+                drop(lock.take());
+                job.target = Target::Known(monitor);
             }
         }
-        if let Some(screen) = screen.filter(|_| *attempts > 0 && layout.complete) {
-            *attempts -= 1;
-            if screen.main {
-                *attempts = 0;
-            } else {
-                let screens = layout.with_main(monitor);
-                let request = (layout.serial, TEMPORARY, screens, layout.global_properties());
-                match proxy.call::<_, _, ()>("ApplyMonitorsConfig", &request).await {
-                    Ok(()) => {
-                        *attempts = 0;
-                        println!("[wbeam-display] this is the main screen now");
+        if let Target::Known(monitor) = &job.target {
+            let screen = layout.find(monitor);
+            let placement = screen.map(|screen| layout.placement(screen));
+            set(shared, placement);
+            if let Some(found) = placement.and_then(|placement| Some((job.found.take()?, placement))) {
+                (found.0)(found.1);
+            }
+            if main_screen.moved_away(&layout, monitor) {
+                if let Some(moved) = &mut job.main_screen {
+                    moved();
+                }
+            }
+            if let Some(screen) = screen.filter(|_| layout.complete) {
+                if let Some(memory) = &job.memory {
+                    if restored != Some(screen.pixels) {
+                        restored = Some(screen.pixels);
+                        if restore(&proxy, &layout, monitor, memory).await {
+                            // The next change shows the result.
+                            if changes.next().await.is_none() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
                     }
-                    Err(err) => eprintln!("[wbeam-display] cannot make it the main screen: {err}"),
+                    remember(&layout, monitor, memory);
+                }
+                if *attempts > 0 {
+                    *attempts -= 1;
+                    if screen.main {
+                        *attempts = 0;
+                    } else {
+                        match apply(&proxy, &layout, layout.with_main(monitor)).await {
+                            Ok(()) => {
+                                *attempts = 0;
+                                println!("[wbeam-display] this is the main screen now");
+                            }
+                            Err(err) => {
+                                eprintln!("[wbeam-display] cannot make it the main screen: {err}")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -438,6 +618,58 @@ async fn watch(
             return Ok(());
         }
     }
+}
+
+async fn apply(
+    proxy: &Proxy<'_>,
+    layout: &Layout,
+    screens: Vec<NewScreen<'_>>,
+) -> ashpd::zbus::Result<()> {
+    let request = (layout.serial, TEMPORARY, screens, layout.global_properties());
+    proxy.call("ApplyMonitorsConfig", &request).await
+}
+
+/// True when a new layout was asked for.
+async fn restore(proxy: &Proxy<'_>, layout: &Layout, monitor: &Monitor, memory: &Path) -> bool {
+    let Ok(places) = std::fs::read_to_string(memory) else {
+        return false;
+    };
+    let Some(screens) = layout.restored(monitor, &places) else {
+        return false;
+    };
+    match apply(proxy, layout, screens).await {
+        Ok(()) => true,
+        // Such as after a change of the other screens' sizes.
+        Err(err) => {
+            eprintln!("[wbeam-display] cannot put the display back where it was: {err}");
+            false
+        }
+    }
+}
+
+fn remember(layout: &Layout, monitor: &Monitor, memory: &Path) {
+    let Some(places) = layout.places(monitor) else {
+        return;
+    };
+    if std::fs::read_to_string(memory).is_ok_and(|old| old == places) {
+        return;
+    }
+    let written = memory
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(memory, places));
+    if let Err(err) = written {
+        eprintln!("[wbeam-display] cannot keep the place of the display: {err}");
+    }
+}
+
+/// `$XDG_STATE_HOME/wbeam/display-<id>`, or in `~/.local/state`.
+pub(crate) fn memory_file(display_id: u32) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute())
+    };
+    let state = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(state.join("wbeam").join(format!("display-{display_id}")))
 }
 
 #[cfg(test)]
@@ -588,6 +820,70 @@ mod tests {
         assert!(layout.monitor_at((5, 5)).is_err());
         // The same name twice, as with two monitors without a serial number.
         assert!(Layout::from_state(state(1, 1440, "0x1")).monitor_at((0, 0)).is_err());
+    }
+
+    /// The laptop and the display that GNOME added for the stream.
+    fn virtual_state(device_x: i32, device_scale: f64, serial: &str) -> State {
+        let mut desktop = state(1, device_x, serial);
+        let laptop: Spec = ("eDP-1".into(), "BOE".into(), "panel".into(), "0x1".into());
+        desktop.1[0].0 = laptop.clone();
+        desktop.2[0].5 = vec![laptop];
+        let spec: Spec =
+            ("Meta-0".into(), VIRTUAL_VENDOR.into(), "Virtual remote monitor".into(), serial.into());
+        desktop.1[1].0 = spec.clone();
+        desktop.2[1].2 = device_scale;
+        desktop.2[1].5 = vec![spec];
+        desktop
+    }
+
+    #[test]
+    fn the_added_display_is_the_new_one_of_that_size() {
+        let layout = Layout::from_state(virtual_state(1440, 1.0, "0x000001"));
+        let new = |before: &[&str], size| {
+            let before: Vec<String> = before.iter().map(|name| name.to_string()).collect();
+            layout.new_display(&before, size).map(|monitor| monitor.connector)
+        };
+        assert_eq!(new(&["eDP-1"], (1920, 1080)), Some(Some("Meta-0".into())));
+        assert_eq!(new(&["eDP-1", "Meta-0"], (1920, 1080)), None, "there before");
+        assert_eq!(new(&["eDP-1"], (1280, 800)), None, "of another device");
+        assert_eq!(new(&[], (2880, 1800)), None, "a real screen");
+    }
+
+    #[test]
+    fn the_display_returns_to_its_place_and_size() {
+        // Put on the left of the laptop, at twice the size.
+        let mut moved = virtual_state(0, 2.0, "0x000001");
+        moved.2[0].0 = 960;
+        let layout = Layout::from_state(moved);
+        let ours = layout.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
+        let places = layout.places(&ours).unwrap();
+
+        // The next start: a new serial, and GNOME puts it on the right again.
+        let next = Layout::from_state(virtual_state(1440, 1.0, "0x000002"));
+        let ours = next.new_display(&["eDP-1".into()], (1920, 1080)).unwrap();
+        let request = next.restored(&ours, &places).unwrap();
+        let short: Vec<_> = request
+            .iter()
+            .map(|(x, y, scale, _, main, monitors)| (*x, *y, *scale, *main, monitors[0].0))
+            .collect();
+        assert_eq!(short, [(960, 0, 2.0, true, "eDP-1"), (0, 0, 2.0, false, "Meta-0")]);
+
+        // In place already, or other screens now: nothing to do.
+        assert!(layout.restored(&ours, &places).is_none());
+        let other = places.replace("eDP-1", "DP-1");
+        assert!(next.restored(&ours, &other).is_none());
+        assert!(next.restored(&ours, "nonsense").is_none());
+    }
+
+    #[test]
+    fn mirroring_takes_a_real_screen() {
+        let connector = |state: State| Layout::from_state(state).main_monitor().unwrap().connector;
+        assert_eq!(connector(virtual_state(1440, 1.0, "0x000001")), Some("eDP-1".into()));
+        // The top bar is on a device: the laptop's screen all the same.
+        let mut on_device = virtual_state(1440, 1.0, "0x000001");
+        on_device.2[0].4 = false;
+        on_device.2[1].4 = true;
+        assert_eq!(connector(on_device), Some("eDP-1".into()));
     }
 
     #[test]

@@ -276,6 +276,7 @@ pub(super) mod tests {
         from: (0.5, 0.0),
         to: (1.0, 1.0),
         pixels: (1920, 1080),
+        size: (1920.0, 1080.0),
         turn: 0,
     };
 
