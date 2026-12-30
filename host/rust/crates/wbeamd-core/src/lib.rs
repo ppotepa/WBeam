@@ -1003,6 +1003,10 @@ impl DaemonCore {
         }
     }
 
+    pub fn stream_port(&self) -> u16 {
+        self.stream_port
+    }
+
     pub async fn health(&self) -> HealthResponse {
         let inner = self.inner.lock().await;
         HealthResponse {

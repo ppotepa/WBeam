@@ -17,7 +17,7 @@ use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
 use server::kscreen_layout::{Arrange, Before, Kscreen};
-use server::routes::build_router;
+use server::routes::{build_router, ApiAccess};
 use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
 };
@@ -178,6 +178,7 @@ mod daemon_log_appender_tests {
 struct AppState {
     sessions: Arc<SessionRegistry>,
     kscreen: Arc<Kscreen>,
+    access: Arc<ApiAccess>,
 }
 
 #[tokio::main]
@@ -227,6 +228,17 @@ async fn main() {
         .with_ansi(false)
         .init();
 
+    let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+    else {
+        let message = "XDG_RUNTIME_DIR is not set. Start WayBeam from your desktop session, \
+                       for example with the WayBeam panel.";
+        error!("{message}");
+        eprintln!("[wbeam] {message}");
+        std::process::exit(2);
+    };
+
     let lock_path = PathBuf::from(&args.lock_file);
     let _lock_guard = match DaemonCore::acquire_lock(&lock_path) {
         Ok(lock) => lock,
@@ -247,13 +259,6 @@ async fn main() {
         args.control_port,
         core.clone(),
     ));
-    let app_state = AppState {
-        sessions,
-        kscreen: Arc::default(),
-    };
-
-    let app = build_router(app_state.clone());
-
     // Only this computer: the app comes in through `adb reverse`.
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, args.control_port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -263,6 +268,22 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    // After the bind: a second daemon must not replace the token of the first.
+    let access = match ApiAccess::create(runtime_dir) {
+        Ok(access) => Arc::new(access),
+        Err(err) => {
+            error!(error = %err, "failed to write the API token");
+            eprintln!("[wbeam] failed to write the API token: {err}");
+            std::process::exit(1);
+        }
+    };
+    let app_state = AppState {
+        sessions,
+        kscreen: Arc::default(),
+        access,
+    };
+    let app = build_router(app_state.clone());
 
     info!(
         control_port = args.control_port,

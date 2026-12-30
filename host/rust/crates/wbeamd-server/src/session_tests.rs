@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -74,6 +75,10 @@ fn new_state() -> AppState {
             core,
         )),
         kscreen: Arc::default(),
+        access: Arc::new(ApiAccess {
+            token: "a".repeat(32),
+            runtime_dir: stub_dir().clone(),
+        }),
     }
 }
 
@@ -694,4 +699,106 @@ async fn a_start_that_waits_for_its_turn_does_not_undo_a_stop_in_progress() {
     drop(turn);
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(launches(7441).len(), started);
+}
+
+/// What the API answers to a request with `key`: the status code and the body.
+async fn ask(address: SocketAddr, method: &str, target: &str, key: &str) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let authorization = match key {
+        "" => String::new(),
+        key => format!("Authorization: Bearer {key}\r\n"),
+    };
+    let request = format!(
+        "{method} {target} HTTP/1.1\r\nHost: {address}\r\n{authorization}\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let code = response.split(' ').nth(1).unwrap().parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    (code, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_request_needs_the_daemons_token_or_the_key_of_its_own_session() {
+    let state = new_state();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let token = "a".repeat(32);
+    let key = "0123456789abcdef0123456789abcdef";
+    std::fs::write(
+        stub_dir().join("wbeam-session-7501"),
+        format!("display_id=1\nkey={key}\ntouch=0\n"),
+    )
+    .unwrap();
+    start(&state, session("dev-key", 7501), json!({})).await;
+    start(&state, session("dev-other", 7511), json!({})).await;
+    wait_for(&state, "dev-key", "STREAMING").await;
+    wait_for(&state, "dev-other", "STREAMING").await;
+
+    // Without a key, only the daemon says that it runs.
+    let (code, health) = ask(address, "GET", "/v1/health", "").await;
+    assert_eq!(code, 200);
+    let mut fields: Vec<&String> = health.as_object().unwrap().keys().collect();
+    fields.sort();
+    assert_eq!(fields, ["build_revision", "ok", "service"]);
+    for (method, target) in [
+        ("GET", "/status?serial=dev-key&stream_port=7501"),
+        ("GET", "/v1/metrics"),
+        ("POST", "/v1/stop?serial=dev-key&stream_port=7501"),
+        ("POST", "/start?serial=dev-key&stream_port=7501"),
+        ("GET", "/no-such-route"),
+    ] {
+        for wrong in ["", "b".repeat(32).as_str()] {
+            let (code, body) = ask(address, method, target, wrong).await;
+            assert_eq!(code, 401, "{method} {target}");
+            assert!(body["error"].is_string(), "{body}");
+        }
+    }
+    let (code, status) = ask(address, "GET", "/v1/status?serial=dev-key", &token).await;
+    assert_eq!((code, &status["state"]), (200, &json!("STREAMING")));
+
+    // The device reads and stops its own stream, and nothing else.
+    for (method, target, expected) in [
+        ("GET", "/v1/status?serial=dev-key&stream_port=7501", 200),
+        ("POST", "/client-metrics?serial=dev-key&stream_port=7501", 200),
+        ("GET", "/v1/status", 401),
+        ("GET", "/v1/status?serial=dev-key", 401),
+        ("GET", "/v1/metrics?serial=dev-key&stream_port=7501", 401),
+        ("POST", "/v1/start?serial=dev-key&stream_port=7501", 401),
+        ("POST", "/v1/apply?serial=dev-key&stream_port=7501", 401),
+        ("GET", "/v1/status?serial=dev-other&stream_port=7501", 401),
+        ("POST", "/v1/stop?serial=dev-other&stream_port=7501", 401),
+        ("POST", "/v1/stop?serial=dev-key&stream_port=7511", 401),
+        ("POST", "/v1/stop?serial=dev-key&stream_port=7501", 200),
+    ] {
+        let (code, _) = ask(address, method, target, key).await;
+        assert_eq!(code, expected, "{method} {target}");
+    }
+    assert!(registered(&state, "dev-key").await.is_none());
+    let other = registered(&state, "dev-other").await.unwrap();
+    assert!(other.is_live().await);
+    stop(&state, session("dev-other", 7511)).await;
+}
+
+#[test]
+fn every_start_of_the_daemon_has_a_token_of_its_own_in_a_private_file() {
+    let dir = stub_dir().join("api-header");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wbeam-api-header");
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        let access = ApiAccess::create(dir.clone()).unwrap();
+        let line = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(line, format!("Authorization: Bearer {}\n", access.token));
+        assert_eq!(access.token.len(), 32);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        lines.push(line);
+    }
+    assert_ne!(lines[0], lines[1]);
 }
