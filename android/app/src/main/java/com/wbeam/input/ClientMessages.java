@@ -63,7 +63,6 @@ final class ClientMessages {
                 .array();
     }
 
-    /** The first message of a connection; the computer sends no picture before it. */
     /** HMAC-SHA256(key, "computer" and the session), cut like a signature. */
     static byte[] computerProof(String key, long sessionId) throws GeneralSecurityException {
         Mac mac = Mac.getInstance("HmacSHA256");
@@ -73,6 +72,7 @@ final class ClientMessages {
                 mac.doFinal(ByteBuffer.allocate(8).putLong(sessionId).array()), SIGNATURE_LENGTH);
     }
 
+    /** The first message of a connection; the computer sends no picture before it. */
     static byte[] auth() {
         return new byte[]{TYPE_AUTH, 0, 1, VERSION};
     }
