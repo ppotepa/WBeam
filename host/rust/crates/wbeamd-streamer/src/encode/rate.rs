@@ -26,6 +26,10 @@ impl Rate {
         }
     }
 
+    pub fn kbps(&self) -> u32 {
+        self.limit_kbps.load(Ordering::Relaxed)
+    }
+
     /// All encoders take a new limit while they play. x265enc does so by
     /// starting its library anew, which costs a full picture.
     pub fn set(&self, kbps: u32) {
