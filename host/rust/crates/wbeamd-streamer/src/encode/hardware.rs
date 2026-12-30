@@ -6,7 +6,7 @@ use gstreamer as gst;
 use super::props::set;
 
 /// What one sudden change may use up at once, as for x264.
-fn burst_kbit(bitrate_kbps: u32) -> u32 {
+pub(super) fn burst_kbit(bitrate_kbps: u32) -> u32 {
     bitrate_kbps.saturating_add(bitrate_kbps / 2)
 }
 

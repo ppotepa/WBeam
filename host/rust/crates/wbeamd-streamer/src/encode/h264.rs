@@ -1,4 +1,7 @@
-use std::sync::{atomic::AtomicU32, Arc};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
 
 use gstreamer as gst;
 
@@ -24,12 +27,13 @@ fn x264_quality(bitrate_kbps: u32) -> u32 {
 pub(super) fn configure(
     enc: &gst::Element,
     kind: Kind,
-    bitrate_kbps: u32,
+    limit_kbps: &Arc<AtomicU32>,
     nv_preset: &str,
     intra_only: bool,
     gop: u32,
     fps: u32,
 ) {
+    let bitrate_kbps = limit_kbps.load(Ordering::Relaxed);
     if kind == Kind::Nvenc {
         set(enc, "bitrate", bitrate_kbps);
         set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
@@ -56,7 +60,7 @@ pub(super) fn configure(
         set(enc, "num-slices", threads());
         set(enc, "gop-size", gop);
         set(enc, "min-force-key-unit-interval", 1_000_000_000u64);
-        budget::attach(enc, Arc::new(AtomicU32::new(bitrate_kbps)));
+        budget::attach(enc, Arc::clone(limit_kbps));
         println!(
             "[wbeam] openh264 config: rate-control=bitrate usage-type=screen complexity=low threads={}",
             threads()
@@ -72,7 +76,7 @@ pub(super) fn configure(
     set(enc, "pass", "qual");
     set(enc, "quantizer", x264_quality(bitrate_kbps));
     set(enc, "vbv-buf-capacity", X264_BURST_MS);
-    idle_credit::attach(enc, bitrate_kbps, X264_BURST_MS, fps);
+    idle_credit::attach(enc, Arc::clone(limit_kbps), X264_BURST_MS, fps);
     set(enc, "speed-preset", "ultrafast");
     set(enc, "tune", "zerolatency");
     set(enc, "threads", threads());
@@ -126,7 +130,8 @@ mod tests {
         let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
         let factory = if kind == Kind::X264 { "x264enc" } else { "openh264enc" };
         let (src, enc, sink) = (make("appsrc"), make(factory), make("appsink"));
-        configure(&enc, kind, bitrate_kbps, "p2", false, 600, 60);
+        let limit = Arc::new(AtomicU32::new(bitrate_kbps));
+        configure(&enc, kind, &limit, "p2", false, 600, 60);
         let pipeline = gst::Pipeline::new();
         pipeline.add_many([&src, &enc, &sink]).unwrap();
         gst::Element::link_many([&src, &enc, &sink]).unwrap();

@@ -146,7 +146,8 @@ async fn run() -> Result<()> {
     let capture = prepare_capture(&cfg).await?;
     capture.announce_startup();
 
-    let (pipeline, appsink, fps_counter) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+    let (pipeline, appsink, fps_counter, control) = make_pipeline(&capture, &cfg, &encoder, args.framed)?;
+    control.listen_stdin();
 
     let bus = pipeline.bus().context("pipeline bus")?;
 

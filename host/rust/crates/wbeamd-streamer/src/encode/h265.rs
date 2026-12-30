@@ -3,7 +3,7 @@ use gstreamer as gst;
 use super::props::set;
 use super::Kind;
 
-const X265_MAX_BITRATE_KBPS: u32 = 100_000;
+pub(super) const X265_MAX_BITRATE_KBPS: u32 = 100_000;
 
 pub(super) fn configure(
     enc: &gst::Element,

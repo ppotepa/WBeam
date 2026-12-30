@@ -5,6 +5,8 @@
 
 use std::time::Instant;
 
+use std::sync::{atomic::AtomicU32, Arc};
+
 use anyhow::Result;
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -16,8 +18,10 @@ mod hardware;
 mod idle_credit;
 mod probe;
 mod props;
+mod rate;
 mod selector;
 
+pub use rate::Rate;
 pub use selector::{Encoder, Kind};
 
 /// The element that encodes `requested` (`h264` or `h265`) at this size: the
@@ -38,7 +42,7 @@ pub fn pick_encoder(
     let picture = probe::Picture { width, height, fps };
     let (chosen, refused) = selector::choose(selector::candidates(requested, &installed)?, |encoder| {
         probe::try_out(encoder, &picture, |enc| {
-            configure_encoder(enc, encoder, bitrate_kbps, fps, nv_preset, false, 0)
+            configure_encoder(enc, encoder, bitrate_kbps, fps, nv_preset, false, 0);
         })
     });
     for (factory, why) in &refused {
@@ -101,7 +105,8 @@ pub fn configure_encoder(
     nv_preset: &str,
     intra_only: bool,
     h264_gop: u32,
-) {
+) -> Rate {
+    let limit = Arc::new(AtomicU32::new(bitrate_kbps));
     let gop = effective_gop(fps, intra_only, h264_gop);
 
     if intra_only {
@@ -111,9 +116,10 @@ pub fn configure_encoder(
     match (encoder.kind, encoder.hevc) {
         (Kind::Va, _) => hardware::configure_va(enc, bitrate_kbps, gop),
         (Kind::Vulkan, _) => hardware::configure_vulkan(enc, bitrate_kbps, gop),
-        (_, false) => h264::configure(enc, encoder.kind, bitrate_kbps, nv_preset, intra_only, gop, fps),
+        (_, false) => h264::configure(enc, encoder.kind, &limit, nv_preset, intra_only, gop, fps),
         (_, true) => h265::configure(enc, encoder.kind, bitrate_kbps, nv_preset, intra_only, gop),
     }
+    Rate::new(enc, encoder, limit)
 }
 
 #[cfg(test)]

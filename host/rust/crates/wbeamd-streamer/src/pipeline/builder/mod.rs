@@ -19,8 +19,9 @@ use gstreamer_video as gst_video;
 
 use crate::capture::PreparedCapture;
 use crate::cli::ResolvedConfig;
-use crate::encode::{configure_encoder, threads, Encoder};
+use crate::encode::{configure_encoder, threads, Encoder, Rate};
 
+use super::control::Control;
 use super::profile::BufferProfile;
 use caps::{raw_caps, sink_caps, source_hint_caps};
 use runtime::PipelineRuntime;
@@ -189,8 +190,8 @@ fn configure_encoder_path(
     elements: &PipelineElements,
     cfg: &ResolvedConfig,
     runtime: &PipelineRuntime,
-) {
-    configure_encoder(
+) -> Rate {
+    let rate = configure_encoder(
         &elements.enc,
         &runtime.encoder,
         cfg.bitrate_kbps,
@@ -199,10 +200,11 @@ fn configure_encoder_path(
         cfg.intra_only,
         cfg.h264_gop,
     );
-    if let Some(rate) = &elements.rate {
-        configure_videorate(rate, cfg.fps, runtime.effective_drop_only);
+    if let Some(videorate) = &elements.rate {
+        configure_videorate(videorate, cfg.fps, runtime.effective_drop_only);
     }
     configure_parse(&elements.parse);
+    rate
 }
 
 fn configure_appsink(
@@ -231,12 +233,12 @@ fn configure_pipeline_elements(
     cfg: &ResolvedConfig,
     runtime: &PipelineRuntime,
     framed: bool,
-) -> Result<gst_app::AppSink> {
+) -> Result<(gst_app::AppSink, Rate)> {
     configure_queue(&elements.q1, &runtime.profile);
     let _ = elements.caps_src.set_property("caps", &source_hint_caps());
     let _ = elements.caps1.set_property("caps", &raw_caps(cfg, runtime));
-    configure_encoder_path(elements, cfg, runtime);
-    configure_appsink(&elements.sink, runtime, framed)
+    let rate = configure_encoder_path(elements, cfg, runtime);
+    Ok((configure_appsink(&elements.sink, runtime, framed)?, rate))
 }
 
 fn add_and_link_main_path(pipeline: &gst::Pipeline, elements: &PipelineElements) -> Result<()> {
@@ -335,23 +337,23 @@ fn log_effective_runtime(cfg: &ResolvedConfig, runtime: &PipelineRuntime) {
 
 /// Build the full capture -> encode -> appsink pipeline.
 ///
-/// Returns the `(Pipeline, AppSink, fps_counter)` triple. The `fps_counter`
-/// is incremented by a pad probe on the appsink's sink pad on every buffer.
+/// The returned counter is incremented by a pad probe on the appsink's sink pad
+/// on every buffer. The control changes the running stream.
 pub fn make_pipeline(
     capture: &PreparedCapture,
     cfg: &ResolvedConfig,
     encoder: &Encoder,
     framed: bool,
-) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>)> {
+) -> Result<(gst::Pipeline, gst_app::AppSink, Arc<AtomicU64>, Arc<Control>)> {
     let pipeline = gst::Pipeline::with_name("wbeam-capture-pipeline");
     let runtime = PipelineRuntime::new(capture, cfg, encoder.clone(), framed);
     let elements = create_pipeline_elements(capture, cfg, &runtime)?;
-    let appsink = configure_pipeline_elements(&elements, cfg, &runtime, framed)?;
+    let (appsink, rate) = configure_pipeline_elements(&elements, cfg, &runtime, framed)?;
     log_effective_runtime(cfg, &runtime);
     add_and_link_main_path(&pipeline, &elements)?;
 
     let fps_counter = attach_fps_probe(&elements.sink);
-    Ok((pipeline, appsink, fps_counter))
+    Ok((pipeline, appsink, fps_counter, Control::new(rate)))
 }
 
 #[cfg(test)]
