@@ -150,6 +150,37 @@ function BackgroundSection(props: { readonly background: Background }) {
   );
 }
 
+function ReportSection(props: { readonly onReport: () => Promise<string> }) {
+  const [busy, setBusy] = createSignal(false);
+  const [saved, setSaved] = createSignal("");
+  const [error, setError] = createSignal("");
+  async function write(): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      setSaved(await props.onReport());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section class="setting">
+      <h3>{t("report.title")}</h3>
+      <p class="hint">{t("report.what")}</p>
+      <Show when={saved()}><p class="notice ok path" role="status">{t("report.saved", { path: saved() })}</p></Show>
+      <Show when={error()}><p class="notice bad" role="alert">{error()}</p></Show>
+      <div class="row">
+        <button class="btn" disabled={busy()} onClick={() => void write()}>
+          <Show when={busy()}><Loader2 size={16} class="spinning" /></Show>
+          {t("report.button")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function TouchSection(props: {
   readonly state: HostProbeBrief["touch"];
   // GNOME's own display takes touches without any permission.
@@ -203,6 +234,7 @@ export function SettingsDialog(props: {
   readonly streamsActive: boolean;
   readonly driver: boolean;
   readonly background: Background;
+  readonly onReport: () => Promise<string>;
   readonly probe: HostProbeBrief;
   readonly panelVersion: string;
   readonly serviceVersion: string;
@@ -247,6 +279,7 @@ export function SettingsDialog(props: {
               </label>
             </div>
           </section>
+          <ReportSection onReport={props.onReport} />
           <section class="setting">
             <h3>{t("settings.about")}</h3>
             <dl>

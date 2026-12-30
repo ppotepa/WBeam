@@ -243,6 +243,11 @@ export const pl: Catalogue = {
   "notify.ended": "Obraz na {name} się zatrzymał",
   "notify.failed": "Nie udało się uruchomić: {name}",
 
+  "report.title": "Zgłoś problem",
+  "report.what": "Zapisuje w Pobranych jeden plik tekstowy z wersjami i dziennikami. Nazwy, adresy i numery seryjne są zastąpione. Nic nie jest wysyłane.",
+  "report.button": "Zapisz raport",
+  "report.saved": "Zapisano w {path}. Dołącz ten plik, gdy będziesz opisywać problem.",
+
   "service.title": "Usługa w tle",
   "service.unavailable": "Nie da się nią tu zarządzać: brakuje usług użytkownika systemd.",
   "service.missing": "Nie jest zainstalowana.",
@@ -318,6 +323,7 @@ export const pl: Catalogue = {
   "native.no-pkexec": "Na tym komputerze nie ma okna na hasło administratora (pkexec). Uruchom w terminalu: sudo {detail} deps touch install",
   "native.no-password": "Nie podano hasła administratora, więc nic się nie zmieniło.",
   "native.touch-setup": "Nie udało się włączyć dotyku: {detail}",
+  "native.report": "Nie udało się zapisać raportu: {detail}",
   "native.autostart": "Nie udało się zmienić uruchamiania po zalogowaniu: {detail}",
   "native.keyboard": "GNOME nie zmienił ustawienia klawiatury na ekranie: {detail}",
   "native.driver-incomplete": "Brakuje części sterownika ekranu.",

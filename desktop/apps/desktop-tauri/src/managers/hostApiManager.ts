@@ -290,6 +290,14 @@ export class HostApiManager {
     }
   }
 
+  async writeProblemReport(details: string, hide: string[]): Promise<string> {
+    try {
+      return await withTimeout(invoke<string>("write_problem_report", { details, hide }), 60_000, "write_problem_report");
+    } catch (err) {
+      throw new Error(say(formatUnknownError(err)));
+    }
+  }
+
   // Best effort: a start sets the ports up again anyway.
   async preparePorts(device: DeviceBasic): Promise<void> {
     await invoke("device_prepare_ports", { serial: device.serial, streamPort: device.streamPort })

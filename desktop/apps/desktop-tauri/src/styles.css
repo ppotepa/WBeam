@@ -208,6 +208,7 @@ legend { padding: 0 0 8px; font-weight: 650; }
 .setting dt { color: var(--muted); }
 .setting dd { overflow-wrap: anywhere; }
 .setting details { margin-top: 8px; }
+.path { overflow-wrap: anywhere; user-select: text; }
 .log {
   max-height: 180px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px;
   background: var(--sunken); font: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere;

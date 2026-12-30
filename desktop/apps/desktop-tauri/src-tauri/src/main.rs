@@ -8,6 +8,7 @@ mod branding;
 mod device_name;
 mod device_setup;
 mod process_timeout;
+mod report;
 mod service;
 mod stream_stats;
 mod touch;
@@ -275,6 +276,10 @@ fn session_logs() -> &'static SessionLogs {
 
         SessionLogs { stamp, run_id, dir }
     })
+}
+
+pub(crate) fn session_log_dir() -> PathBuf {
+    session_logs().dir.clone()
 }
 
 fn ui_log_path() -> PathBuf {
@@ -1301,6 +1306,7 @@ fn main() {
             background::start_at_login,
             background::set_start_at_login,
             background::notify_if_hidden,
+            report::write_problem_report,
             adb_pair_device,
             adb_connect_device,
             adb_disconnect_device,

@@ -193,6 +193,30 @@ export default function App() {
     setKnown(forgetDevice(device.id));
   }
 
+  // What only the panel knows. The file is in English, for whoever reads it.
+  function writeReport(): Promise<string> {
+    const probe = session.hostProbe();
+    const errors = [
+      session.error(), session.refreshError(), evdi.doctor()?.message ?? "",
+      ...Object.values(session.deviceActionErrors()),
+      ...Object.values(session.streamStats()).map((stats) => stats?.lastError ?? ""),
+    ].filter(Boolean);
+    const details = [
+      `expected app version ${session.hostVersion()}`,
+      `service version ${session.daemonVersion()}`,
+      `ways to capture ${probe.availableBackends.join(", ")}`,
+      `devices ${session.devices().map((d) => `${d.model} (API ${d.apiLevel}, app ${d.apkVersion}, ${d.streamState})`).join("; ")}`,
+      "last errors:",
+      ...errors,
+    ].join("\n");
+    const hide = [
+      ...session.devices().flatMap((d) => [d.serial, d.deviceId]),
+      ...session.unreadyDevices().map((d) => d.serial),
+      ...known().flatMap((d) => [d.serial, d.id]),
+    ];
+    return api.writeProblemReport(details, hide);
+  }
+
   // Screen readers choose their voice by this.
   createEffect(() => { document.documentElement.lang = language(); });
 
@@ -406,6 +430,7 @@ export default function App() {
           }}
           streamsActive={streamsActive()}
           driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== undefined}
+          onReport={writeReport}
           background={{
             on: background(),
             keepRunning,

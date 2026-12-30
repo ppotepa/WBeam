@@ -238,6 +238,11 @@ export const en = {
   "notify.ended": "The picture on {name} stopped",
   "notify.failed": "{name} could not start",
 
+  "report.title": "Report a problem",
+  "report.what": "Saves one text file with versions and logs to your Downloads. Names, addresses and serial numbers are replaced. Nothing is sent.",
+  "report.button": "Save the report",
+  "report.saved": "Saved to {path}. Attach it when you describe the problem.",
+
   "service.title": "Background service",
   "service.unavailable": "Can't be managed here: systemd user services are not available.",
   "service.missing": "Not installed.",
@@ -313,6 +318,7 @@ export const en = {
   "native.no-pkexec": "This computer has no window for the administrator password (pkexec). Run this in a terminal instead: sudo {detail} deps touch install",
   "native.no-password": "The administrator password was not given, so nothing changed.",
   "native.touch-setup": "Touch could not be set up: {detail}",
+  "native.report": "The report could not be saved: {detail}",
   "native.autostart": "The start at login could not be changed: {detail}",
   "native.keyboard": "GNOME did not change its on-screen keyboard: {detail}",
   "native.driver-incomplete": "Some parts of the display driver are missing.",
