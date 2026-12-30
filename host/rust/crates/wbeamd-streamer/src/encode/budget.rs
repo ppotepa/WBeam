@@ -131,6 +131,16 @@ pub(super) fn attach(enc: &gst::Element, bitrate_kbps: Arc<AtomicU32>) -> Arc<At
         count.fetch_add(1, Ordering::Relaxed);
         gst::PadProbeReturn::Drop
     });
+    // A frame of another size or format must not go in after this.
+    let changed = Arc::clone(&budget);
+    input.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if let Some(gst::PadProbeData::Event(event)) = &info.data {
+            if event.type_() == gst::EventType::Caps {
+                lock(&changed).held = None;
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
     // The request for a full picture comes from downstream.
     let asked = Arc::clone(&budget);
     output.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
@@ -252,6 +262,63 @@ mod tests {
         budget.hold(at(2_000), 3);
         assert_eq!(budget.release(at(2_049), 8_000), None);
         assert_eq!(budget.release(at(2_050), 8_000), Some(3));
+    }
+
+    /// Noise, which is far more than any low limit.
+    fn noise(seed: u32, time: gst::ClockTime) -> gst::Buffer {
+        let mut state = seed;
+        let mut picture = vec![128u8; 320 * 240 * 3 / 2];
+        for luma in &mut picture[..320 * 240] {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *luma = (state >> 24) as u8;
+        }
+        let mut frame = gst::Buffer::from_slice(picture);
+        frame.get_mut().unwrap().set_pts(time);
+        frame
+    }
+
+    fn i420(width: i32, height: i32) -> gst::Caps {
+        gst::Caps::builder("video/x-raw")
+            .field("format", "I420")
+            .field("width", width)
+            .field("height", height)
+            .field("framerate", gst::Fraction::new(60, 1))
+            .build()
+    }
+
+    #[test]
+    fn a_frame_left_out_is_forgotten_when_the_picture_changes_its_size() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("openh264enc").is_none() {
+            eprintln!("skipped: openh264enc is not installed");
+            return;
+        }
+        let make = |name: &str| gst::ElementFactory::make(name).build().unwrap();
+        let (src, before, enc, sink) = (make("appsrc"), make("identity"), make("openh264enc"), make("appsink"));
+        let left_out = attach(&enc, Arc::new(AtomicU32::new(200)));
+        let pipeline = gst::Pipeline::new();
+        pipeline.add_many([&src, &before, &enc, &sink]).unwrap();
+        gst::Element::link_many([&src, &before, &enc, &sink]).unwrap();
+        let src = src.dynamic_cast::<gst_app::AppSrc>().unwrap();
+        let sink = sink.dynamic_cast::<gst_app::AppSink>().unwrap();
+        sink.set_sync(false);
+        src.set_format(gst::Format::Time);
+        src.set_caps(Some(&i420(320, 240)));
+        pipeline.set_state(gst::State::Playing).unwrap();
+        for n in 0..2 {
+            src.push_buffer(noise(n, gst::ClockTime::from_mseconds(u64::from(n) * 16))).unwrap();
+        }
+        while left_out.load(Ordering::Relaxed) == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The second frame is held now, and the next one has another size.
+        assert!(before.static_pad("src").unwrap().push_event(gst::event::Caps::new(&i420(640, 480))));
+        let pictures: Vec<_> = std::iter::from_fn(|| sink.try_pull_sample(gst::ClockTime::from_seconds(3)))
+            .collect();
+        let failed = pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]);
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert!(failed.is_none(), "{failed:?}");
+        assert_eq!(pictures.len(), 1, "the frame of the old size went in");
     }
 
     #[test]
