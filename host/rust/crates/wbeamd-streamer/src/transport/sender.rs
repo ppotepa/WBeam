@@ -30,9 +30,10 @@ use super::handshake::{Client, Door, Listener, HELLO_AUTH};
 use super::latency::lock;
 use super::link::Link;
 
-/// How long a frame that is partly on the wire may take to finish. Dropping
-/// the rest is no option: the client would read the next frame's header as
-/// picture data. Disconnecting at once would turn every hiccup into a reconnect.
+/// How long a frame that is partly on the wire may stand still. Dropping the
+/// rest is no option: the client would read the next frame's header as picture
+/// data. Disconnecting at once would turn every hiccup into a reconnect, and a
+/// frame that still moves, however slowly, is no stall.
 const PARTIAL_FRAME_GRACE: Duration = Duration::from_secs(1);
 /// A client that accepts no data for this long is hung. Disconnect it, so that
 /// it does not keep the only slot.
@@ -281,20 +282,23 @@ enum WriteOutcome {
 }
 
 fn write_frame(conn: &mut TcpStream, header: &[u8], payload: &[u8]) -> WriteOutcome {
-    let started_at = Instant::now();
     let mut sent = 0usize;
+    let (mut moved_at, mut moved) = (Instant::now(), 0);
     loop {
         let err = match send_all_vectored(conn, header, payload, &mut sent) {
             Ok(()) => return WriteOutcome::Complete,
             Err(err) => err,
         };
+        if sent > moved {
+            (moved_at, moved) = (Instant::now(), sent);
+        }
         match err.kind() {
             ErrorKind::Interrupted => {}
             ErrorKind::WouldBlock | ErrorKind::TimedOut if sent == 0 => {
                 return WriteOutcome::NothingSent;
             }
             ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-                if started_at.elapsed() >= PARTIAL_FRAME_GRACE {
+                if moved_at.elapsed() >= PARTIAL_FRAME_GRACE {
                     return WriteOutcome::Failed(io::Error::new(
                         ErrorKind::TimedOut,
                         format!(
@@ -1265,9 +1269,11 @@ mod tests {
         host.set_write_timeout(Some(Duration::from_millis(34))).unwrap();
         // Reads as a device on a link of this speed takes it.
         let reader = thread::spawn(move || {
+            client.read_exact(&mut [0u8; 24]).unwrap(); // HELLO
             let (mut began, mut bytes, mut frames) = (None, 0, 0);
             let mut header = [0u8; 22];
             while client.read_exact(&mut header).is_ok() {
+                assert_eq!(&header[0..4], b"WBTP", "lost the frame boundary");
                 let mut payload = vec![0; u32::from_be_bytes(header[18..22].try_into().unwrap()) as usize];
                 client.read_exact(&mut payload).unwrap();
                 let began = *began.get_or_insert_with(Instant::now);
@@ -1275,7 +1281,7 @@ mod tests {
                 let due = Duration::from_secs_f64(bytes as f64 * 8.0 / (megabit * 1e6));
                 thread::sleep(due.saturating_sub(began.elapsed()));
             }
-            frames
+            (frames, began.map(|began| began.elapsed()))
         });
         let (tx, rx) = mpsc::sync_channel(sender_queue_capacity(StreamMode::Ultra));
         let stats = QueueStats::new();
@@ -1304,7 +1310,34 @@ mod tests {
             &Link::default(),
         );
         producer.join().unwrap();
-        assert_eq!(reader.join().unwrap(), 240);
+        let (frames, took) = reader.join().unwrap();
+        assert_eq!(frames, 240);
+        // Four seconds of pictures, not held back by the send buffer.
+        assert!(took.unwrap() < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn a_slow_client_that_keeps_reading_is_not_disconnected() {
+        use std::io::Read;
+        init_gst();
+        let (mut host, mut client) = narrow_connection();
+        // 320 KB/s: the frame is on its way for longer than a stall may last.
+        let reader = thread::spawn(move || {
+            let mut left = 22 + 600_000;
+            let mut piece = [0u8; 16 * 1024];
+            while left > 0 {
+                let take = left.min(piece.len());
+                client.read_exact(&mut piece[..take]).unwrap();
+                left -= take;
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (mut seq, mut stats) = (0, SessionStats::new());
+        let started_at = Instant::now();
+        let outcome = send_frame(&mut host, test_runtime(), frame(true, 1, 600_000), &mut seq, &mut stats);
+        assert!(matches!(outcome, FrameSendOutcome::Sent));
+        assert!(started_at.elapsed() > PARTIAL_FRAME_GRACE);
+        reader.join().unwrap();
     }
 
     #[test]
