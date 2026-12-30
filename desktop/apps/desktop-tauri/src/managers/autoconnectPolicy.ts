@@ -1,6 +1,7 @@
 import {
   resolveExtendBackend, resolveSupportedBackend, type ProbeCapabilities, type SupportedCaptureBackend,
 } from "./backendPolicy";
+import { t } from "../i18n";
 
 export type AutoConnectDecision = {
   backend: SupportedCaptureBackend | null;
@@ -8,20 +9,20 @@ export type AutoConnectDecision = {
 };
 
 // Do not advertise multi-device Wayland Portal until real concurrent session
-// support is verified. EVDI is selected for multi-device when it is available.
+// support is verified. Several devices need displays that start by themselves.
 export function decideAutoConnectBackend(
   probe: ProbeCapabilities,
   deviceCount: number,
 ): AutoConnectDecision {
-  if (deviceCount < 1) return { backend: null, reason: "No connected devices." };
-  const evdi = resolveSupportedBackend("evdi", probe);
+  if (deviceCount < 1) return { backend: null, reason: t("many.none") };
   if (deviceCount > 1) {
-    if (evdi) return { backend: evdi, reason: "" };
-    return { backend: null, reason: "Multiple devices require EVDI. Wayland Portal multi-device streaming is not validated; connect one device at a time." };
+    const silent = resolveSupportedBackend("gnome", probe) ?? resolveSupportedBackend("evdi", probe);
+    if (silent) return { backend: silent, reason: "" };
+    return { backend: null, reason: t("many.needsDriver") };
   }
   const backend = resolveExtendBackend("auto", probe);
   if (!backend) {
-    return { backend: null, reason: "No supported capture backend is currently available. Configure EVDI or Wayland Portal." };
+    return { backend: null, reason: t("many.noBackend") };
   }
   return { backend, reason: "" };
 }

@@ -1,14 +1,19 @@
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 
 use axum::{
-    extract::Request,
-    http::{header, HeaderMap, StatusCode},
+    extract::{Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 
+use wbeamd_core::infra::process::build_revision;
+
+use crate::server::files::post_file;
 use crate::*;
 
 pub(crate) fn build_router(app_state: AppState) -> Router {
@@ -24,7 +29,6 @@ pub(crate) fn build_router(app_state: AppState) -> Router {
         .route("/start", post(post_start))
         .route("/stop", post(post_stop))
         .route("/apply", post(post_apply))
-        .route("/tuning", post(post_tuning))
         .route("/client-metrics", post(post_client_metrics))
         .route("/v1/status", get(get_status))
         .route("/v1/host-probe", get(get_host_probe))
@@ -37,10 +41,119 @@ pub(crate) fn build_router(app_state: AppState) -> Router {
         .route("/v1/start", post(post_start))
         .route("/v1/stop", post(post_stop))
         .route("/v1/apply", post(post_apply))
-        .route("/v1/tuning", post(post_tuning))
         .route("/v1/client-metrics", post(post_client_metrics))
+        .route("/v1/files", post(post_file))
+        .layer(middleware::from_fn_with_state(app_state.clone(), require_key))
+        // Added last, so asked first: a web page learns nothing about keys.
         .layer(middleware::from_fn(refuse_web_pages))
         .with_state(app_state)
+}
+
+/// What a caller has to know. The daemon's own token, new at every start, opens
+/// everything; the key of a session only what its device does with it.
+pub(crate) struct ApiAccess {
+    pub(crate) token: String,
+    /// Where the panel leaves the key of each session.
+    pub(crate) runtime_dir: PathBuf,
+}
+
+impl ApiAccess {
+    /// Make a new token and put it where only this user's programs can read
+    /// it, as a header line for `curl -H @file`.
+    pub(crate) fn create(runtime_dir: PathBuf) -> std::io::Result<Self> {
+        let mut bytes = [0u8; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Renamed into place: a reader never sees half a line.
+        let new = runtime_dir.join(format!("wbeam-api-header.{}", std::process::id()));
+        let _ = std::fs::remove_file(&new);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+            .open(&new)?
+            .write_all(format!("Authorization: Bearer {token}\n").as_bytes())?;
+        std::fs::rename(&new, runtime_dir.join("wbeam-api-header"))?;
+        Ok(Self { token, runtime_dir })
+    }
+
+    /// What the panel wrote for the session on `stream_port` under `name`.
+    fn session_value(&self, stream_port: u16, name: &str) -> Option<String> {
+        let file = self.runtime_dir.join(format!("wbeam-session-{stream_port}"));
+        let lines = std::fs::read_to_string(file).ok()?;
+        lines.lines().find_map(|line| {
+            line.split_once('=')
+                .filter(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    fn session_key(&self, stream_port: u16) -> Option<String> {
+        self.session_value(stream_port, "key")
+            .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// Whether the user lets this session's device send files.
+    pub(crate) fn allows_files(&self, stream_port: u16) -> bool {
+        self.session_value(stream_port, "clipboard").as_deref() == Some("1")
+    }
+}
+
+async fn require_key(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let sent = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_string);
+    if sent.as_deref() == Some(state.access.token.as_str()) {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    let path = path.strip_prefix("/v1").unwrap_or(path);
+    // Enough to see that the daemon runs, and nothing about its sessions.
+    if request.method() == Method::GET && path == "/health" {
+        let body = serde_json::json!({
+            "ok": true,
+            "service": "wbeamd-rust",
+            "build_revision": build_revision(),
+        });
+        return Json(body).into_response();
+    }
+    let of_a_device = matches!(
+        (request.method().as_str(), path),
+        ("GET", "/status") | ("POST", "/client-metrics") | ("POST", "/stop") | ("POST", "/files")
+    );
+    if let Some(key) = sent.filter(|_| of_a_device) {
+        if is_own_session(&state, request.uri(), &key).await {
+            return next.run(request).await;
+        }
+    }
+    let body = serde_json::json!({
+        "ok": false,
+        "error": "This request has no valid key. Start the stream again from the WayBeam panel.",
+    });
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+/// Whether `key` belongs to the session that the request is about.
+async fn is_own_session(state: &AppState, uri: &Uri, key: &str) -> bool {
+    let Ok(Query(query)) = Query::<SessionQuery>::try_from_uri(uri) else {
+        return false;
+    };
+    let serial = query.serial.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (Some(serial), Some(port)) = (serial, query.stream_port) else {
+        return false;
+    };
+    if state.access.session_key(port).as_deref() != Some(key) {
+        return false;
+    }
+    // The serial picks the session, so it has to be the one on this port.
+    match state.sessions.find_session(Some(serial), Some(port)).await {
+        Some(core) => core.stream_port() == port,
+        None => true,
+    }
 }
 
 async fn refuse_web_pages(request: Request, next: Next) -> Response {
@@ -89,8 +202,6 @@ fn is_address_or_localhost(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use axum::http::{HeaderName, HeaderValue};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -153,21 +264,20 @@ mod tests {
         response.lines().next().unwrap_or_default().to_string()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn router_answers_403_to_a_web_page_on_every_route() {
-        let root = std::env::temp_dir().join(format!("wbeam-routes-test-{}", std::process::id()));
-        let core = Arc::new(DaemonCore::new(root.clone(), 7100, 7101));
-        let sessions = Arc::new(SessionRegistry::new(root, 7100, 7101, core));
-        let router = build_router(AppState {
-            sessions,
-            kscreen: Default::default(),
-        });
+        let router = build_router(crate::session_tests::new_state());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await });
 
         let close = "Connection: close\r\n\r\n";
-        let plain = format!("GET /v1/presets HTTP/1.1\r\nHost: {address}\r\n{close}");
+        let plain = format!(
+            "GET /v1/presets HTTP/1.1\r\nHost: {address}\r\n\
+             Authorization: Bearer {}\r\n{close}",
+            "a".repeat(32)
+        );
         assert_eq!(status_line(address, &plain).await, "HTTP/1.1 200 OK");
 
         for path in ["/v1/presets", "/presets", "/v1/stop", "/no-such-route"] {

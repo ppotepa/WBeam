@@ -1,6 +1,5 @@
 package com.wbeam.stream;
 
-import android.media.MediaCodec;
 import android.util.Log;
 
 import com.wbeam.api.StatusListener;
@@ -15,9 +14,6 @@ final class StreamReconnectLoop {
 
     interface RuntimeState {
         boolean isRunning();
-        long getDroppedTotal();
-        long getTooLateTotal();
-        long getReconnects();
         long incrementReconnects();
         long getReconnectDelayMs();
         void setReconnectDelayMs(long reconnectDelayMs);
@@ -26,11 +22,13 @@ final class StreamReconnectLoop {
         void setSocket(Socket socket);
         void closeSocket();
         void onUnsupportedCodec();
+        /** Whether the connection that ended like this is made again at once, without a word. */
+        boolean reconnectAtOnce(Exception end);
     }
 
     @SuppressWarnings("java:S112")
     interface StreamWorker {
-        void run(BufferedInputStream input, MediaCodec[] codecHolder) throws Exception;
+        void run(BufferedInputStream input) throws Exception;
     }
 
     static class Config {
@@ -75,24 +73,31 @@ final class StreamReconnectLoop {
     void run() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
 
+        // The picture stays as it is while a connection is replaced at once.
+        boolean quiet = false;
         while (config.runtimeState.isRunning()) {
-            final MediaCodec[] codecHolder = {null};
+            boolean atOnce = false;
             try {
-                logConnectionAttempt();
-                connectAndStream(codecHolder);
+                if (!quiet) {
+                    logConnectionAttempt();
+                }
+                connectAndStream(quiet);
             } catch (UnsupportedCodecException e) {
                 Log.e(config.tag, "giving up: " + e.getMessage());
                 config.runtimeState.onUnsupportedCodec();
-                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported(), 0);
+                config.statusListener.onStatus(config.stateUnsupportedCodec, e.getUnsupported());
                 return;
             } catch (Exception e) {
-                handleStreamError(e);
+                atOnce = config.runtimeState.isRunning() && config.runtimeState.reconnectAtOnce(e);
+                if (!atOnce) {
+                    handleStreamError(e);
+                }
             } finally {
                 config.runtimeState.closeSocket();
-                releaseCodec(codecHolder[0]);
             }
 
-            if (config.runtimeState.isRunning()) {
+            quiet = atOnce;
+            if (config.runtimeState.isRunning() && !atOnce) {
                 sleepWithJitter();
             }
         }
@@ -100,15 +105,10 @@ final class StreamReconnectLoop {
 
     private void logConnectionAttempt() {
         config.statusListener.onStatus(config.stateConnecting,
-                "connecting to " + config.host + ":" + config.port, 0);
-        config.statusListener.onStats(
-                "fps in/out: - | drops: " + config.runtimeState.getDroppedTotal()
-                        + " | late: " + config.runtimeState.getTooLateTotal()
-                        + " | reconnects: " + config.runtimeState.getReconnects()
-        );
+                config.host + ":" + config.port);
     }
 
-    private void connectAndStream(MediaCodec[] codecHolder) throws Exception {
+    private void connectAndStream(boolean quiet) throws Exception {
         try (Socket socket = new Socket()) {
             config.runtimeState.setSocket(socket);
             socket.connect(new InetSocketAddress(config.host, config.port), 2000);
@@ -120,8 +120,10 @@ final class StreamReconnectLoop {
 
             // TCP connect is not equivalent to a decoded frame. The decoder
             // transitions to STREAMING only after actual frame presentation.
-            config.statusListener.onStatus(config.stateConnecting, "connected; awaiting first frame", 0);
-            config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024), codecHolder);
+            if (!quiet) {
+                config.statusListener.onStatus(config.stateConnecting, "");
+            }
+            config.streamWorker.run(new BufferedInputStream(socket.getInputStream(), 256 * 1024));
         }
     }
 
@@ -131,34 +133,14 @@ final class StreamReconnectLoop {
             long reconnectDelayMs = Math.min(5000L, config.runtimeState.getReconnectDelayMs() + 400L);
             config.runtimeState.setReconnectDelayMs(reconnectDelayMs);
             String reason = e.getClass().getSimpleName() + ": " + e.getMessage();
-            
+
             if (H264TcpPlayer.isExpectedStreamClose(e)) {
                 Log.w(config.tag, "stream worker reconnect #" + reconnects
                         + " delay_ms=" + reconnectDelayMs + " reason=" + reason);
-                config.statusListener.onStatus(config.stateConnecting, "stream reconnecting: " + reason, 0);
+                config.statusListener.onStatus(config.stateConnecting, reason);
             } else {
                 Log.e(config.tag, "stream worker failed", e);
-                config.statusListener.onStatus(config.stateError, "stream error: " + reason, 0);
-            }
-            config.statusListener.onStats(
-                    "fps in/out: - | drops: " + config.runtimeState.getDroppedTotal()
-                            + " | late: " + config.runtimeState.getTooLateTotal()
-                            + " | reconnects: " + config.runtimeState.getReconnects()
-            );
-        }
-    }
-
-    private void releaseCodec(MediaCodec codec) {
-        if (codec != null) {
-            try {
-                codec.stop();
-            } catch (IllegalStateException ignored) {
-                // Expected when codec is not in proper state
-            }
-            try {
-                codec.release();
-            } catch (IllegalStateException ignored) {
-                // Expected when codec is already released
+                config.statusListener.onStatus(config.stateError, reason);
             }
         }
     }

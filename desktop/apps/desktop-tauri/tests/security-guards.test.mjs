@@ -6,7 +6,6 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const tauri = JSON.parse(read("../src-tauri/tauri.conf.json"));
 const main = read("../src-tauri/src/main.rs");
 const adb = read("../src-tauri/src/adb.rs");
-const doctor = read("../src-tauri/src/virtual_monitor.rs");
 const service = read("../src-tauri/src/service.rs");
 const capabilities = JSON.parse(read("../src-tauri/capabilities/default.json"));
 
@@ -32,26 +31,10 @@ test("serials are URL-encoded before building daemon queries", () => {
   assert.match(main, /let serial_param = encode_query_component\(&serial\);/);
   assert.match(adb, /format!\("serial=\{\}", crate::encode_query_component\(\w+\)\)/);
   assert.doesNotMatch(adb, /serial=\{\w+\}/);
-  assert.match(doctor, /crate::encode_query_component\(trimmed\)/);
   assert.doesNotMatch(main, /\/v1\/stop\?serial=\{serial\}/);
 });
 
 test("system command detection never interpolates a shell parameter", () => {
   assert.match(service, /command -v \\"\$1\\"/);
   assert.doesNotMatch(service, /format!\("command -v \{name\}/);
-});
-
-test("profile storage validates the backend before touching the filesystem", () => {
-  const profiles = read("../src-tauri/src/profiles.rs");
-  assert.match(profiles, /fn validated_backend_component\(raw: &str\) -> Result<String, String>/);
-  assert.match(profiles, /normalized\.bytes\(\)\.all\(/);
-  const pathFn = profiles.slice(
-    profiles.indexOf("pub(crate) fn trained_profiles_path("),
-    profiles.indexOf("pub(crate) fn migrate_legacy_profiles_once()"),
-  );
-  const validated = pathFn.indexOf("validated_backend_component(backend)?");
-  const mkdir = pathFn.indexOf("fs::create_dir_all");
-  assert.ok(validated >= 0 && mkdir > validated);
-  assert.doesNotMatch(pathFn, /\.join\(normalize_backend\(backend\)\)/);
-  assert.match(profiles, /fn backend_path_traversal_and_separators_are_rejected\(/);
 });

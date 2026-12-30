@@ -1,69 +1,58 @@
 package com.wbeam;
 
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.RoundedCorner;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.webkit.WebView;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.wbeam.api.HostApiClient;
 import com.wbeam.api.SessionIdentity;
 import com.wbeam.api.SessionStore;
-import com.wbeam.hud.HudOverlayDisplay;
-import com.wbeam.hud.MainHudState;
 import com.wbeam.api.StatusPoller;
-import com.wbeam.api.StatusPollerCallbacksFactory;
-import com.wbeam.hud.HudDebugLogLimiter;
-import com.wbeam.hud.LiveStats;
-import com.wbeam.hud.MainHudCoordinator;
-import com.wbeam.hud.MainHudInputFactory;
-import com.wbeam.hud.MetricSeriesBuffer;
-import com.wbeam.hud.ResourceUsageTracker;
 import com.wbeam.input.ImmersiveModeController;
-import com.wbeam.input.TouchSender;
+import com.wbeam.input.Keys;
+import com.wbeam.input.MessageSender;
+import com.wbeam.input.PictureInput;
+import com.wbeam.input.TypingView;
+import com.wbeam.share.ClipboardSync;
+import com.wbeam.share.SystemClipboard;
+import com.wbeam.sound.SoundPlayer;
 import com.wbeam.startup.ConnectionScreen;
 import com.wbeam.startup.ConnectionScreenView;
 import com.wbeam.startup.HostError;
 import com.wbeam.startup.HostErrorTracker;
 import com.wbeam.startup.LocalVideoState;
-import com.wbeam.startup.TransportProbeCallbacksFactory;
-import com.wbeam.startup.TransportProbeCoordinator;
-import com.wbeam.startup.TransportProbeRuntimeCoordinator;
+import com.wbeam.stream.H264TcpPlayer;
 import com.wbeam.stream.MainStreamCoordinator;
-import com.wbeam.stream.SessionUiBridge;
-import com.wbeam.stream.SessionUiBridgeFactory;
-import com.wbeam.stream.StreamSessionController;
-import com.wbeam.ui.state.MainDaemonState;
-import com.wbeam.ui.state.MainUiState;
 import com.wbeam.telemetry.ClientMetricsReporter;
+import com.wbeam.ui.BuildRevisionGuard;
 import com.wbeam.ui.LiveBarController;
-import com.wbeam.ui.MainDaemonRuntimeCoordinator;
-import com.wbeam.ui.MainDaemonRuntimeInputFactory;
-import com.wbeam.ui.MainActivityRuntimeStateView;
-import com.wbeam.ui.MainActivityLifecycleCleaner;
-import com.wbeam.ui.MainActivityPrimaryViewsBinder;
-import com.wbeam.ui.MainActivityUiBinder;
-import com.wbeam.ui.MainInitializationCoordinator;
-import com.wbeam.ui.MainSessionControlCoordinator;
-import com.wbeam.ui.MainActivityStatusPresenter;
-import com.wbeam.ui.MainStatusCoordinator;
-import com.wbeam.ui.MainUiControlsCoordinator;
-import com.wbeam.ui.MainViewBehaviorCoordinator;
-import com.wbeam.ui.MainViewBindingCoordinator;
-import com.wbeam.ui.StreamConfigResolver;
-import com.wbeam.ui.state.MainStatusState;
-import com.wbeam.widget.FpsLossGraphView;
+import com.wbeam.ui.LiveStats;
+import com.wbeam.ui.state.MainDaemonState;
 
 import org.json.JSONObject;
 
@@ -71,49 +60,12 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-@SuppressWarnings({"java:S107", "java:S1450", "java:S1068", "java:S1192"})
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "WBeamMain";
-    private static final String STATE_IDLE = "idle";
-    private static final String STATE_ERROR = "error";
     /** Placeholder of the daemon state for values it has not reported. */
     private static final String UNKNOWN_VALUE = "-";
 
-    private static final long HUD_ADB_LOG_INTERVAL_MS = 1000;
-    private static final int TRANSPORT_QUEUE_MAX_FRAMES = 3;
-    private static final int DECODE_QUEUE_MAX_FRAMES = 2;
-    private static final int RENDER_QUEUE_MAX_FRAMES = 2;
-
-    /** Named by the debug HUD only: the computer chooses the real ones. */
-    private static final String DEFAULT_PROFILE = "default";
-    private static final String PREFERRED_VIDEO = "h264";
-
-    private static final float DEBUG_INFO_ALPHA_IDLE = 0.55f;
-    private static final float DEBUG_INFO_ALPHA_TOUCH = 0.92f;
-    private static final long DEBUG_INFO_ALPHA_RESET_MS = 1300L;
-    private static final long DEBUG_FPS_SAMPLE_MS = 1000L;
-    private static final int DEBUG_FPS_GRAPH_POINTS = 180;
-    private static final long PRESENT_FPS_STALE_GRACE_MS = 2500L;
-    private static final long METRICS_STALE_GRACE_MS = 3000L;
-    private static final int HUD_TEXT_COLOR_OFFLINE = 0xFFFCA5A5;
-    private static final int HUD_TEXT_COLOR_LIVE = 0xB3EAF4FF;
-    // Denser chart history so adjacent samples are visually closer at 4 Hz.
-    private static final int HUD_RESOURCE_SERIES_MAX = 120;
-    private static final double FPS_LOW_ANCHOR = 10.0;
-
-    // ── Views ──────────────────────────────────────────────────────────────────
-    private View perfHudPanel;
-    private View debugInfoPanel;
-    private FpsLossGraphView debugFpsGraphView;
-    private SurfaceView previewSurface;
-    private TextView perfHudText;
-    private WebView perfHudWebView;
-    private TextView debugInfoText;
-
-    // ── UI state ───────────────────────────────────────────────────────────────
-    private final MainUiState uiState = new MainUiState();
     private final MainDaemonState daemon = new MainDaemonState();
-    private final MainHudState hudState = new MainHudState();
     private final LocalVideoState localVideo = new LocalVideoState();
     private final LiveStats liveStats = new LiveStats();
     private final HostErrorTracker hostErrorTracker = new HostErrorTracker();
@@ -121,57 +73,38 @@ public class MainActivity extends AppCompatActivity {
     private String hostError;
     /** False until the computer has answered or failed to answer. */
     private boolean hostPolled = false;
-    private final HudDebugLogLimiter hudDebugLogLimiter = new HudDebugLogLimiter(HUD_ADB_LOG_INTERVAL_MS);
-    private final MainStatusState statusState =
-            new MainStatusState(STATE_IDLE, "waiting for desktop connect");
-    private final HudOverlayDisplay.State hudOverlayState = new HudOverlayDisplay.State();
-    private final ResourceUsageTracker resourceUsageTracker = new ResourceUsageTracker(HUD_RESOURCE_SERIES_MAX);
-    private final MetricSeriesBuffer runtimePresentSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
-    private final MetricSeriesBuffer runtimeMbpsSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
-    private final MetricSeriesBuffer runtimeDropSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
-    private final MetricSeriesBuffer runtimeLatencySeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
-    private final MetricSeriesBuffer runtimeQueueSeries = new MetricSeriesBuffer(HUD_RESOURCE_SERIES_MAX);
-    // ── Infrastructure ─────────────────────────────────────────────────────────
+    /**
+     * What the player or the last request said, for the details of the connection screen; null
+     * until one of them has.
+     */
+    private String deviceInfo;
+
     private volatile boolean activityTornDown = false;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService controlExecutor  = Executors.newSingleThreadExecutor();
+    private final ExecutorService controlExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService telemetryExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService probeExecutor    = Executors.newFixedThreadPool(2);
+    private final ExecutorService pollExecutor = Executors.newSingleThreadExecutor();
 
+    private SurfaceView previewSurface;
+    private TypingView typing;
+    private SoundPlayer sound;
+    private ClipboardManager clipboardManager;
+    private ClipboardSync clipboard;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardChanged = this::shareClipboard;
+    /** The connection that shared the clipboard when it was looked at last. */
+    private MessageSender clipboardConnection;
+    /** Height of the on-screen keyboard, 0 while it is closed. */
+    private int keyboardHeight;
+    private Surface surface;
     private StatusPoller statusPoller;
-    private StreamSessionController sessionController;
-    private ClientMetricsReporter metricsReporter;
-    private final TransportProbeCoordinator transportProbe = new TransportProbeCoordinator();
-    private MainDaemonRuntimeCoordinator.StatusContext daemonStatusContext;
+    private MainStreamCoordinator streamCoordinator;
     private ConnectionScreenView connectionScreenView;
     private LiveBarController liveBar;
-    /** Null while the finger on the picture is meant for the app itself. */
-    private TouchSender gestureTarget;
     private ImmersiveModeController immersiveModeController;
-    private MainHudCoordinator.Input hudInput;
+    /** Null while the finger on the picture is meant for the app itself. */
+    private PictureInput gestureTarget;
 
-    // ── Media ──────────────────────────────────────────────────────────────────
-    private Surface surface;
-    private MainStreamCoordinator streamCoordinator;
-    // ── Runnables ──────────────────────────────────────────────────────────────
-    private final Runnable debugInfoFadeTask = () -> {
-        if (debugInfoPanel != null) {
-            debugInfoPanel.setAlpha(DEBUG_INFO_ALPHA_IDLE);
-        }
-    };
-    private final Runnable debugGraphSampleTask = new Runnable() {
-        @Override
-        public void run() {
-            if (!BuildConfig.DEBUG || !uiState.debugOverlayVisible || debugFpsGraphView == null) {
-                return;
-            }
-            debugFpsGraphView.addSample(hudState.latestTargetFps, hudState.latestPresentFps);
-            uiHandler.postDelayed(this, DEBUG_FPS_SAMPLE_MS);
-        }
-    };
-    // ══════════════════════════════════════════════════════════════════════════
-    // Lifecycle
-    // ══════════════════════════════════════════════════════════════════════════
+    // ── Lifecycle ──────────────────────────────────────────────────────────────
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -184,9 +117,18 @@ public class MainActivity extends AppCompatActivity {
         }
         setContentView(R.layout.activity_main);
 
-        initializeUiBindings();
-        initializeControllers();
-        initializeStartupState();
+        sound = new SoundPlayer(ContextCompat.getSystemService(this, AudioManager.class));
+        // The volume keys change the computer's sound, also before there is any.
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        clipboardManager = ContextCompat.getSystemService(this, ClipboardManager.class);
+        clipboard = new ClipboardSync(new SystemClipboard(clipboardManager));
+        bindViews();
+        immersiveModeController.enterFullscreen();
+        ClientMetricsReporter metricsReporter = new ClientMetricsReporter(telemetryExecutor);
+        statusPoller = createStatusPoller();
+        streamCoordinator = createStreamCoordinator(metricsReporter);
+        keepClearOfCutouts();
+        refreshConnectionScreen();
     }
 
     @Override
@@ -208,9 +150,72 @@ public class MainActivity extends AppCompatActivity {
         if (session.isFromLaunch()) {
             outState.putString(SessionIdentity.EXTRA_SERIAL, session.getSerial());
             outState.putInt(SessionIdentity.EXTRA_STREAM_PORT, session.getStreamPort());
-            outState.putString(SessionIdentity.EXTRA_TOUCH_KEY, session.getTouchKey());
+            outState.putString(SessionIdentity.EXTRA_KEY, session.getKey());
         }
     }
+
+    // Polling goes on while the app is visible, also next to another one in split screen.
+    @Override
+    protected void onStart() {
+        super.onStart();
+        clipboardManager.addPrimaryClipChangedListener(clipboardChanged);
+        statusPoller.start();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        statusPoller.start(); // at once, also after a launch for another session
+        immersiveModeController.enforceImmersiveModeIfNeeded();
+    }
+
+    @Override
+    protected void onStop() {
+        clipboardManager.removePrimaryClipChangedListener(clipboardChanged);
+        statusPoller.stop();
+        super.onStop();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean inMultiWindow) {
+        super.onMultiWindowModeChanged(inMultiWindow);
+        // The bars to keep clear of depend on it.
+        ViewCompat.requestApplyInsets(findViewById(R.id.rootLayout));
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && immersiveModeController != null) {
+            immersiveModeController.enforceImmersiveModeIfNeeded();
+        }
+        PictureInput input = hasFocus || streamCoordinator == null ? null : input();
+        if (input != null) {
+            input.releaseAll();
+        }
+        clipboard.setFocused(hasFocus);
+        if (hasFocus && sound != null) {
+            sound.resume();
+        }
+        if (streamCoordinator != null) {
+            shareClipboard();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        activityTornDown = true;
+        statusPoller.stop();
+        liveBar.hide();
+        streamCoordinator.stopLiveView(); // joins the player thread
+        sound.stop();
+        controlExecutor.shutdown();
+        telemetryExecutor.shutdown();
+        pollExecutor.shutdown();
+        super.onDestroy();
+    }
+
+    // ── Session ────────────────────────────────────────────────────────────────
 
     private static Bundle extrasOf(Intent intent) {
         return intent == null ? null : intent.getExtras();
@@ -229,7 +234,7 @@ public class MainActivity extends AppCompatActivity {
             session = SessionIdentity.fromLaunch(
                     extras.getString(SessionIdentity.EXTRA_SERIAL),
                     extras.getInt(SessionIdentity.EXTRA_STREAM_PORT, 0),
-                    extras.getString(SessionIdentity.EXTRA_TOUCH_KEY)
+                    extras.getString(SessionIdentity.EXTRA_KEY)
             );
         } catch (RuntimeException e) {
             Log.w(TAG, "unreadable launch extras: " + e.getClass().getSimpleName());
@@ -245,145 +250,240 @@ public class MainActivity extends AppCompatActivity {
 
     /** Drops everything known about the previous session after a switch to another one. */
     private void forgetSession() {
-        stopLiveView();
+        streamCoordinator.stopLiveView();
         statusPoller.resetSession();
         localVideo.reset();
         liveStats.reset();
         hostErrorTracker.reset();
         hostError = null;
         hostPolled = false;
-        uiState.handshakeResolved = false;
-        daemon.applySnapshot(false, UNKNOWN_VALUE, "IDLE", "", 0L, 0L, UNKNOWN_VALUE, UNKNOWN_VALUE);
-        refreshUiAfterDaemonStateChange();
-    }
-
-    private void initializeUiBindings() {
-        MainInitializationCoordinator.initializeUiBindings(
-                new MainInitializationCoordinator.UiBindingsConfig()
-                        .setLogTag(TAG)
-                        .setActivity(this)
-                        .setBindViewsTask(this::bindViews)
-                        .setSetupSurfaceCallbacksTask(this::setupSurfaceCallbacks)
-        );
-    }
-
-    private void initializeControllers() {
-        metricsReporter = new ClientMetricsReporter(telemetryExecutor);
-        statusPoller = createStatusPoller();
-        sessionController = createSessionController();
-        streamCoordinator = createStreamCoordinator();
-    }
-
-    private MainStreamCoordinator createStreamCoordinator() {
-        return new MainStreamCoordinator(
-                TAG,
-                previewSurface,
-                this::effectiveStreamConfig,
-                this::onPlayerStatus,
-                this::updateStatsLine,
-                this::onPlayerMetrics,
-                this::runOnUiThread,
-                STATE_ERROR,
-                STATE_IDLE
-        );
-    }
-
-    private void onPlayerStatus(String state, String info, long bps) {
-        localVideo.onPlayerStatus(state, info);
-        updateStatus(state, info, bps);
+        daemon.reachable = false;
+        daemon.hostName = UNKNOWN_VALUE;
+        daemon.state = "IDLE";
+        daemon.lastError = "";
+        daemon.runId = 0L;
+        daemon.service = UNKNOWN_VALUE;
+        daemon.buildRevision = UNKNOWN_VALUE;
         refreshConnectionScreen();
     }
 
-    /** Called on the player thread. */
-    private void onPlayerMetrics(ClientMetricsSample sample) {
-        liveStats.onPlayerSample(sample.presentFps, sample.recvBps, SystemClock.elapsedRealtime());
-        metricsReporter.push(sample);
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // Some devices turn the right button of a mouse into Back, which would leave the app.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && localVideo.isShowing()
+                && (event.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            PictureInput input = input();
+            if (input != null) {
+                input.backButton(event.getAction() == KeyEvent.ACTION_DOWN);
+            }
+            return true;
+        }
+        PictureInput input = input();
+        int code = input != null && Keys.fromKeyboard(event)
+                ? Keys.evdev(event.getScanCode(), event.getKeyCode())
+                : 0;
+        if (code != 0 && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            input.key(code, event.getAction() == KeyEvent.ACTION_DOWN);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
-    private void initializeStartupState() {
-        MainInitializationCoordinator.initializeStartupState(
-                new MainInitializationCoordinator.StartupStateConfig()
-                        .setUiState(uiState)
-                        .setApplyBuildVariantUiTask(this::applyBuildVariantUi)
-                        .setSetDefaultStatsLineTask(
-                                () -> updateStatsLine(MainActivityStatusPresenter.DEFAULT_STATS_LINE)
-                        )
-                        .setUpdatePerfHudUnavailableTask(this::updatePerfHudUnavailable)
-                        .setRefreshConnectionScreenTask(this::refreshConnectionScreen)
-                        .setSetIdleWaitingStatusTask(
-                                () -> updateStatus(STATE_IDLE, "waiting for desktop connect", 0)
-                        )
-                        .setStatusPoller(statusPoller)
-        );
+    private void shareClipboard() {
+        MessageSender connection = streamCoordinator.clipboardSender();
+        clipboard.check(connection == null ? null : connection::clipboard);
     }
+
+    // ── Views ──────────────────────────────────────────────────────────────────
+
+    private void bindViews() {
+        previewSurface = findViewById(R.id.previewSurface);
+        View root = findViewById(R.id.rootLayout);
+        immersiveModeController = new ImmersiveModeController(this, root);
+        connectionScreenView = new ConnectionScreenView(this, this::retryConnection);
+        liveBar = new LiveBarController(
+                findViewById(R.id.liveBar),
+                findViewById(R.id.liveHandle),
+                uiHandler,
+                this::liveBarText,
+                this::disconnect,
+                this::toggleKeyboard,
+                () -> ContextCompat.getSystemService(this, AccessibilityManager.class).isTouchExplorationEnabled()
+        );
+        typing = findViewById(R.id.typing);
+        typing.setTarget(this::input);
+        previewSurface.addOnLayoutChangeListener(
+                (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> liftPicture());
+        TextView version = findViewById(R.id.startupBuildVersion);
+        version.setText(getString(R.string.version_label, BuildConfig.WBEAM_BUILD_REV));
+
+        previewSurface.setOnClickListener(v -> onPreviewTapped());
+        // The black bars around a picture of another shape.
+        root.setOnClickListener(v -> onPreviewTapped());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            previewSurface.setDefaultFocusHighlightEnabled(false);
+        }
+        previewSurface.setOnTouchListener(this::onPreviewTouch);
+        // A pen near the screen and a mouse without a button.
+        previewSurface.setOnHoverListener(this::onPreviewMotion);
+        previewSurface.setOnGenericMotionListener(this::onPreviewMotion);
+        previewSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                surface = holder.getSurface();
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                surface = holder.getSurface();
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                streamCoordinator.stopLiveView();
+                surface = null;
+            }
+        });
+    }
+
+    /**
+     * Keeps everything out from under a camera cutout and, next to another app, under the system
+     * bars; what is outside stays black.
+     */
+    private void keepClearOfCutouts() {
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.rootLayout), (root, insets) -> {
+            int covering = WindowInsetsCompat.Type.displayCutout();
+            // Only in split screen are the bars there to stay. Older Android reports their size
+            // also while they are hidden.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode()) {
+                covering |= WindowInsetsCompat.Type.systemBars();
+            }
+            Insets safe = insets.getInsets(covering);
+            root.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            streamCoordinator.onSafeAreaChanged(cornerRadii(insets.toWindowInsets()));
+            keyboardHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            liftPicture();
+            return insets;
+        });
+    }
+
+    /** Moves the picture, without changing its size, out from under the on-screen keyboard. */
+    private void liftPicture() {
+        int windowHeight = findViewById(R.id.rootLayout).getHeight();
+        previewSurface.setTranslationY(
+                -TypingView.lift(previewSurface.getBottom(), windowHeight, keyboardHeight));
+    }
+
+    private void toggleKeyboard() {
+        InputMethodManager keyboards = ContextCompat.getSystemService(this, InputMethodManager.class);
+        if (keyboardHeight > 0) {
+            keyboards.hideSoftInputFromWindow(typing.getWindowToken(), 0);
+        } else {
+            typing.requestFocus();
+            keyboards.showSoftInput(typing, 0);
+        }
+    }
+
+    private static int[] cornerRadii(WindowInsets insets) {
+        int[] radii = new int[4];
+        if (insets != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // In the order of RoundedCorner.POSITION_TOP_LEFT and the others.
+            for (int position = 0; position < radii.length; position++) {
+                RoundedCorner corner = insets.getRoundedCorner(position);
+                radii[position] = corner == null ? 0 : corner.getRadius();
+            }
+        }
+        return radii;
+    }
+
+    private boolean onPreviewTouch(View picture, MotionEvent event) {
+        boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+        if (started) {
+            gestureTarget = input();
+        }
+        // The whole gesture goes to the connection where it began. Otherwise a picture that
+        // stops for a moment could hide from the computer that the finger was lifted.
+        if (gestureTarget != null) {
+            if (started) {
+                // Movements at the rate of the touch screen, not collected per screen frame.
+                picture.requestUnbufferedDispatch(event);
+            }
+            gestureTarget.motion(event, picture.getWidth(), picture.getHeight());
+            return true;
+        }
+        return false;
+    }
+
+    private boolean onPreviewMotion(View picture, MotionEvent event) {
+        PictureInput input = input();
+        return input != null && input.motion(event, picture.getWidth(), picture.getHeight());
+    }
+
+    /** Takes what is done on the picture, null while that stays on this device. */
+    private PictureInput input() {
+        MessageSender sender = localVideo.isShowing() ? streamCoordinator.inputSender() : null;
+        return sender == null ? null : sender.picture();
+    }
+
+    private void onPreviewTapped() {
+        if (localVideo.isShowing()) {
+            liveBar.toggle();
+        }
+    }
+
+    // ── Daemon ─────────────────────────────────────────────────────────────────
 
     private StatusPoller createStatusPoller() {
         return new StatusPoller(
                 uiHandler,
-                probeExecutor,
-                () -> uiState.debugOverlayVisible,
+                pollExecutor,
                 () -> streamCoordinator == null ? 0L : streamCoordinator.getLastPresentAtMs(),
-                StatusPollerCallbacksFactory.create(
-                        (
-                                reachable,
-                                hostName,
-                                state,
-                                runId,
-                                lastError,
-                                uptimeSec,
-                                service,
-                                buildRevision,
-                                metrics
-                        ) -> handleDaemonStatusUpdate(
-                                MainDaemonRuntimeInputFactory.createStatusInput(
-                                        reachable,
-                                        hostName,
-                                        state,
-                                        runId,
-                                        lastError,
-                                        uptimeSec,
-                                        service,
-                                        buildRevision,
-                                        metrics
-                                )
-                        ),
-                        this::handleDaemonOffline,
-                        this::ensureDecoderRunning
-                )
+                new StatusPoller.Callbacks() {
+                    @Override
+                    public void onDaemonStatus(JSONObject status, JSONObject health) {
+                        applyDaemonStatus(status, health);
+                    }
+
+                    @Override
+                    public void onDaemonOffline(boolean wasReachable, Exception e) {
+                        handleDaemonOffline(wasReachable, e);
+                    }
+
+                    @Override
+                    public void ensureDecoderRunning() {
+                        streamCoordinator.ensureDecoderRunning(surface);
+                    }
+                }
         );
     }
 
-    private void handleDaemonStatusUpdate(MainDaemonRuntimeCoordinator.StatusInput input) {
+    private void applyDaemonStatus(JSONObject status, JSONObject health) {
         if (activityTornDown) return;
-        if (daemonStatusContext == null) {
-            daemonStatusContext = MainDaemonRuntimeInputFactory.createStatusContext(
-                    daemon,
-                    uiState,
-                    this::requiresTransportProbeNow,
-                    this::maybeStartTransportProbeNow,
-                    this::stopLiveView,
-                    this::refreshUiAfterDaemonStateChange,
-                    this::updateStatsLine,
-                    this::updatePerfHud
-            );
-        }
-        noteDaemonStatus(input.getState(), input.getRunId(), input.getLastError());
-        liveStats.onHostMetrics(input.getMetrics());
-        MainDaemonRuntimeCoordinator.onStatusUpdate(input, daemonStatusContext);
-        refreshConnectionScreen();
-    }
+        String state = status.optString("state", "IDLE").toUpperCase(Locale.US);
+        String lastError = status.optString("last_error", "");
+        long runId = status.optLong("run_id", daemon.runId);
 
-    /** Call before the daemon snapshot is replaced. */
-    private void noteDaemonStatus(String state, long runId, String lastError) {
         hostPolled = true;
-        hostError = hostErrorTracker.update(state, lastError);
+        hostError = localized(hostErrorTracker.update(state, lastError));
         if (runId != daemon.runId) {
             localVideo.onNewRun();
-            if (streamCoordinator != null) {
-                streamCoordinator.onNewRun();
-            }
+            streamCoordinator.onNewRun();
         }
         localVideo.onDaemonState(state, SystemClock.elapsedRealtime());
+
+        daemon.reachable = true;
+        daemon.hostName = status.optString("host_name", daemon.hostName);
+        daemon.state = state;
+        daemon.lastError = lastError;
+        daemon.runId = runId;
+        if (health != null) {
+            daemon.service = health.optString("service", daemon.service);
+            daemon.buildRevision = health.optString("build_revision", daemon.buildRevision);
+        }
+        if (!LocalVideoState.isActive(state)) {
+            streamCoordinator.stopLiveView();
+        }
+        refreshConnectionScreen();
     }
 
     private void handleDaemonOffline(boolean wasReachable, Exception e) {
@@ -392,448 +492,120 @@ public class MainActivity extends AppCompatActivity {
         hostErrorTracker.reset();
         hostError = null;
         localVideo.reset();
-        MainDaemonRuntimeCoordinator.OfflineContext context =
-                MainDaemonRuntimeInputFactory.createOfflineContext(
-                        daemon,
-                        uiState,
-                        transportProbe,
-                        STATE_ERROR,
-                        this::stopLiveView,
-                        this::updatePerfHudUnavailable,
-                        this::refreshConnectionScreen,
-                        this::updateStatus
-                );
-
-        MainDaemonRuntimeCoordinator.onOffline(wasReachable, e, context);
-    }
-
-    private StreamSessionController createSessionController() {
-        return new StreamSessionController(
-                uiHandler,
-                controlExecutor,
-                buildSessionUiBridge()
-        );
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (statusPoller != null) {
-            statusPoller.start();
+        daemon.markDisconnected();
+        streamCoordinator.stopLiveView();
+        if (wasReachable) {
+            deviceInfo = deviceLine(R.string.device_no_answer, e.getMessage());
         }
-        enforceImmersiveModeIfNeeded();
-    }
-
-    @Override
-    protected void onPause() {
-        if (statusPoller != null) {
-            statusPoller.stop();
-        }
-        super.onPause();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            enforceImmersiveModeIfNeeded();
-        }
-    }
-
-    @Override
-    protected void onDestroy() {
-        performLifecycleCleanup();
-        super.onDestroy();
-    }
-
-    private void performLifecycleCleanup() {
-        activityTornDown = true;
-        MainActivityLifecycleCleaner.cleanup(
-                statusPoller,
-                liveBar::hide,
-                uiHandler,
-                debugInfoFadeTask,
-                debugGraphSampleTask,
-                this::stopLiveView,
-                controlExecutor,
-                telemetryExecutor,
-                probeExecutor
-        );
-    }
-
-    private void refreshUiAfterDaemonStateChange() {
-        if (activityTornDown) return;
         refreshConnectionScreen();
     }
 
-    // ══════════════════════════════════════════════════════════════════════════
-    // View setup
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void bindViews() {
-        MainViewBindingCoordinator.BoundViews bound = MainViewBindingCoordinator.bind(this);
-        MainActivityPrimaryViewsBinder.Views primaryViews = bound.getPrimaryViews();
-        perfHudPanel = primaryViews.getPerfHudPanel();
-        debugInfoPanel = primaryViews.getDebugInfoPanel();
-        debugFpsGraphView = primaryViews.getDebugFpsGraphView();
-        perfHudText = primaryViews.getPerfHudText();
-        perfHudWebView = primaryViews.getPerfHudWebView();
-        debugInfoText = primaryViews.getDebugInfoText();
-        previewSurface = bound.getPreviewSurface();
-
-        immersiveModeController = bound.getImmersiveModeController();
-        connectionScreenView = new ConnectionScreenView(
-                this,
-                this::retryConnection
-        );
-        liveBar = new LiveBarController(
-                findViewById(R.id.liveBar),
-                findViewById(R.id.liveHandle),
-                uiHandler,
-                this::liveBarText,
-                () -> sessionController.requestStop(true)
-        );
-        bindLiveViewTouch();
-        MainActivityUiBinder.bindDebugInfoTouchFade(
-                debugInfoPanel,
-                uiHandler,
-                debugInfoFadeTask,
-                DEBUG_INFO_ALPHA_TOUCH,
-                DEBUG_INFO_ALPHA_RESET_MS
-        );
-        hudInput = null;
+    private void retryConnection() {
+        hostPolled = false; // back to "Looking for the computer" until the poll answers
+        refreshConnectionScreen();
+        statusPoller.start();
     }
 
-    private void bindLiveViewTouch() {
-        previewSurface.setOnClickListener(v -> onPreviewTapped());
-        // The black bars around a picture of another shape.
-        findViewById(R.id.rootLayout).setOnClickListener(v -> onPreviewTapped());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            previewSurface.setDefaultFocusHighlightEnabled(false);
-        }
-        // The debug HUD covers the picture; it has nothing to touch itself.
-        perfHudWebView.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                onPreviewTapped();
+    private void disconnect() {
+        controlExecutor.execute(() -> {
+            try {
+                JSONObject status = HostApiClient.stop();
+                uiHandler.post(() -> {
+                    if (activityTornDown) return;
+                    streamCoordinator.stopLiveView();
+                    applyDaemonStatus(status, null);
+                    Toast.makeText(this, R.string.disconnected, Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> showStopFailure(e));
             }
-            return true;
         });
-        findViewById(R.id.startupBuildVersion).setOnLongClickListener(v -> toggleDebugOverlay());
-        findViewById(R.id.liveBarText).setOnLongClickListener(v -> toggleDebugOverlay());
     }
 
-    private void applyBuildVariantUi() {
-        MainActivityUiBinder.applyVisibility(View.GONE, perfHudPanel);
-        MainViewBehaviorCoordinator.applyBuildVariantUi(
-                new MainViewBehaviorCoordinator.BuildVariantUiInput()
-                        .setBuildDebug(BuildConfig.DEBUG)
-                        .setUiState(uiState)
-                        .setDebugFpsGraphView(debugFpsGraphView)
-                        .setDebugFpsGraphPoints(DEBUG_FPS_GRAPH_POINTS)
-                        .setDebugInfoPanel(debugInfoPanel)
-                        .setForceFullscreenTask(() -> MainUiControlsCoordinator.enterFullscreen(immersiveModeController))
-                        .setOverlayVisibilityApplier(this::setDebugOverlayVisible)
-                        .setStartDebugGraphSamplingTask(this::startDebugGraphSampling)
-                        .setRefreshDebugInfoOverlayTask(this::refreshDebugInfoOverlay)
-                        .setStopDebugGraphSamplingTask(this::stopDebugGraphSampling)
-        );
-    }
-
-    private void setupSurfaceCallbacks() {
-        MainViewBehaviorCoordinator.setupSurfaceCallbacks(
-                previewSurface,
-                (nextSurface, ready) -> {
-                    surface = nextSurface;
-                    updateStatus(STATE_IDLE, "surface ready", 0);
-                },
-                (nextSurface, ready) -> surface = nextSurface,
-                () -> {
-                    stopLiveView();
-                    surface = null;
-                    updateStatus(STATE_IDLE, "surface destroyed", 0);
-                }
-        );
-        previewSurface.setOnTouchListener(this::onPreviewTouch);
-    }
-
-    private boolean onPreviewTouch(View picture, MotionEvent event) {
-        boolean started = event.getActionMasked() == MotionEvent.ACTION_DOWN;
-        if (started) {
-            gestureTarget = localVideo.isShowing() ? streamCoordinator.touchSender() : null;
-        }
-        // The whole gesture goes to the connection where it began. Otherwise a picture that
-        // stops for a moment could hide from the computer that the finger was lifted.
-        if (gestureTarget != null) {
-            if (started && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                // Movements at the rate of the touch screen, not collected per screen frame.
-                picture.requestUnbufferedDispatch(event);
-            }
-            gestureTarget.send(event, picture.getWidth(), picture.getHeight());
-            return true;
-        }
-        return false;
-    }
-
-    private void setDebugOverlayVisible(boolean visible) {
-        MainViewBehaviorCoordinator.setDebugOverlayVisible(
-                uiState,
-                BuildConfig.DEBUG,
-                visible,
-                debugInfoPanel,
-                perfHudPanel
-        );
-        if (!BuildConfig.DEBUG) {
-            return;
-        }
-        if (visible) {
-            refreshDebugInfoOverlay();
-            startDebugGraphSampling();
-            return;
-        }
-        stopDebugGraphSampling();
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // Core helpers (called by callbacks and internally)
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void ensureDecoderRunning() {
-        if (streamCoordinator != null) {
-            streamCoordinator.ensureDecoderRunning(surface);
-        }
-    }
-
-    private SessionUiBridge buildSessionUiBridge() {
-        return SessionUiBridgeFactory.create(
-                this,
-                this::updateStatus,
-                status -> {
-                    if (status == null) {
-                        return;
-                    }
-                    String state = status.optString("state", "IDLE").toUpperCase(Locale.US);
-                    String lastError = status.optString("last_error", daemon.lastError);
-                    long runId = status.optLong("run_id", daemon.runId);
-                    noteDaemonStatus(state, runId, lastError);
-                    daemon.applySnapshot(
-                            true,
-                            status.optString("host_name", daemon.hostName),
-                            state,
-                            lastError,
-                            runId,
-                            status.optLong("uptime", daemon.uptimeSec),
-                            daemon.service,
-                            daemon.buildRevision
-                    );
-                    refreshUiAfterDaemonStateChange();
-                },
-                this::stopLiveView,
-                this::handleApiFailure
-        );
-    }
-
-    private void handleApiFailure(String prefix, boolean userAction, Exception e) {
+    private void showStopFailure(Exception e) {
+        if (activityTornDown) return;
+        Log.e(TAG, "stop failed", e);
+        deviceInfo = deviceLine(R.string.device_stop_failed, e.getMessage());
         liveBar.hide();
-        MainSessionControlCoordinator.handleApiFailure(
-                new MainSessionControlCoordinator.ApiFailureInput()
-                        .setContext(this)
-                        .setTag(TAG)
-                        .setStateError(STATE_ERROR)
-                        .setPrefix(prefix)
-                        .setUserAction(userAction)
-                        .setError(e)
-                        .setStatusSink(this::updateStatus)
-        );
+        Toast.makeText(this, stopFailureMessage(e), Toast.LENGTH_LONG).show();
     }
 
-    private boolean isBuildMismatch() {
-        return MainSessionControlCoordinator.isBuildMismatch(
-                daemon.reachable,
-                uiState.handshakeResolved,
-                daemon.buildRevision
-        );
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // Stream / media
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void startLiveView() {
-        if (streamCoordinator != null) {
-            streamCoordinator.startLiveView(surface);
+    private String stopFailureMessage(Exception e) {
+        String message = e.getMessage();
+        // HostApiClient starts its messages with "HTTP " for answers other than success.
+        if (message == null || !message.startsWith("HTTP ")) {
+            return getString(R.string.api_no_answer);
         }
+        String reason = localized(HostError.readable(message.substring(message.indexOf(':') + 1)));
+        return reason == null || reason.isEmpty()
+                ? getString(R.string.api_refused)
+                : getString(R.string.api_refused_reason, reason);
     }
 
-    private void stopLiveView() {
-        if (streamCoordinator != null) {
-            streamCoordinator.stopLiveView();
-        }
+    // ── Player ─────────────────────────────────────────────────────────────────
+
+    private MainStreamCoordinator createStreamCoordinator(ClientMetricsReporter metricsReporter) {
+        return new MainStreamCoordinator(previewSurface, new MainStreamCoordinator.Listener() {
+            @Override
+            public void onPlayerStatus(String state, String info) {
+                localVideo.onPlayerStatus(state, info);
+                deviceInfo = deviceLine(playerStateName(state), info);
+                if ("idle".equals(state)) {
+                    sound.stop();
+                }
+                refreshConnectionScreen();
+            }
+
+            @Override
+            public void onAudio(long timeMs, byte[] opusPacket) {
+                sound.play(opusPacket);
+            }
+
+            @Override
+            public void onClipboard(String text) {
+                clipboard.fromComputer(text);
+            }
+
+            @Override
+            public void onPlayerMetrics(ClientMetricsSample sample) {
+                liveStats.onPlayerSample(sample.presentFps, sample.recvBps, SystemClock.elapsedRealtime());
+                metricsReporter.push(sample);
+            }
+        });
     }
 
-    // ══════════════════════════════════════════════════════════════════════════
-    // UI - fullscreen
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void enforceImmersiveModeIfNeeded() {
-        MainUiControlsCoordinator.enforceImmersiveModeIfNeeded(immersiveModeController);
-    }
-
-    private void setScreenAlwaysOn(boolean enable) {
-        MainUiControlsCoordinator.setScreenAlwaysOn(immersiveModeController, enable);
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // UI - status text
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void updateStatus(String state, String info, long bps) {
-        MainStatusCoordinator.updateStatus(
-                state,
-                info,
-                bps,
-                STATE_IDLE,
-                STATE_ERROR,
-                statusState,
-                TAG
-        );
-        refreshDebugInfoOverlay();
-    }
-
-    private void updateStatsLine(String line) {
-        MainStatusCoordinator.updateStatsLine(statusState, line);
-        refreshDebugInfoOverlay();
-    }
-
-    private void startDebugGraphSampling() {
-        uiHandler.removeCallbacks(debugGraphSampleTask);
-        if (BuildConfig.DEBUG && uiState.debugOverlayVisible && debugFpsGraphView != null) {
-            uiHandler.post(debugGraphSampleTask);
-        }
-    }
-
-    private void stopDebugGraphSampling() {
-        uiHandler.removeCallbacks(debugGraphSampleTask);
-    }
-
-    private void showHudTextOnly(String modeTag, String text, int color) {
-        HudOverlayDisplay.showTextOnly(
-                perfHudWebView,
-                perfHudText,
-                modeTag,
-                text,
-                color,
-                hudOverlayState
-        );
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // UI - perf HUD
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void updatePerfHudUnavailable() {
-        MainHudCoordinator.updateUnavailable(buildHudInput());
-    }
-
-    private void updatePerfHud(JSONObject metrics) {
-        MainHudCoordinator.update(buildHudInput(), metrics);
-    }
-
-    private MainHudCoordinator.Input buildHudInput() {
-        if (hudInput == null
-                || hudInput.getPerfHudWebView() != perfHudWebView
-                || hudInput.getPerfHudText() != perfHudText
-                || hudInput.getPerfHudPanel() != perfHudPanel) {
-            hudInput = MainHudInputFactory.create(
-                    TAG,
-                    hudState,
-                    hudOverlayState,
-                    runtimePresentSeries,
-                    runtimeMbpsSeries,
-                    runtimeDropSeries,
-                    runtimeLatencySeries,
-                    runtimeQueueSeries,
-                    resourceUsageTracker,
-                    perfHudWebView,
-                    perfHudText,
-                    perfHudPanel,
-                    TRANSPORT_QUEUE_MAX_FRAMES,
-                    DECODE_QUEUE_MAX_FRAMES,
-                    RENDER_QUEUE_MAX_FRAMES,
-                    PRESENT_FPS_STALE_GRACE_MS,
-                    METRICS_STALE_GRACE_MS,
-                    FPS_LOW_ANCHOR,
-                    HUD_TEXT_COLOR_OFFLINE,
-                    HUD_TEXT_COLOR_LIVE,
-                    BuildConfig.WBEAM_BUILD_REV,
-                    () -> StreamConfigResolver.FPS,
-                    () -> DEFAULT_PROFILE,
-                    () -> PREFERRED_VIDEO,
-                    () -> new int[]{StreamConfigResolver.WIDTH, StreamConfigResolver.HEIGHT},
-                    () -> daemon.reachable,
-                    () -> daemon.state,
-                    () -> daemon.hostName,
-                    () -> daemon.buildRevision,
-                    () -> daemon.lastError,
-                    () -> daemon.runId,
-                    () -> daemon.uptimeSec,
-                    this::effectiveDaemonStateUi,
-                    () -> uiState.debugOverlayVisible,
-                    BuildConfig.DEBUG,
-                    this::setDebugOverlayVisible,
-                    this::showHudTextOnly,
-                    this::refreshDebugInfoOverlay,
-                    this::emitHudDebugAdb
-            );
-        }
-        return hudInput;
-    }
-
-    private void refreshDebugInfoOverlay() {
-        if (!BuildConfig.DEBUG || !uiState.debugOverlayVisible) {
-            return;
-        }
-        MainActivityRuntimeStateView.refreshDebugOverlayText(
-                BuildConfig.DEBUG,
-                debugInfoText,
-                debugInfoPanel,
-                statusState.getUiState(),
-                daemon.hostName,
-                effectiveDaemonStateUi(),
-                hudState.latestTargetFps,
-                hudState.latestPresentFps,
-                StreamConfigResolver.FPS,
-                statusState.getStatsLine(),
-                hudState.compactLine
-        );
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // UI - connection screen and live bar
-    // ══════════════════════════════════════════════════════════════════════════
+    // ── Connection screen and live bar ─────────────────────────────────────────
 
     private void refreshConnectionScreen() {
-        if (connectionScreenView == null) {
+        if (connectionScreenView == null || streamCoordinator == null) {
             return;
         }
-        long nowMs = SystemClock.elapsedRealtime();
         ConnectionScreen.Input input = new ConnectionScreen.Input();
         input.polled = hostPolled;
         input.reachable = daemon.reachable;
-        input.versionsDiffer = isBuildMismatch();
+        input.versionsDiffer = BuildRevisionGuard.isMismatch(
+                daemon.reachable, daemon.buildRevision, BuildConfig.WBEAM_BUILD_REV);
         input.daemonState = daemon.state;
         input.hostError = hostError;
         input.hostName = UNKNOWN_VALUE.equals(daemon.hostName) ? null : daemon.hostName;
         input.video = localVideo;
-        input.nowMs = nowMs;
+        input.nowMs = SystemClock.elapsedRealtime();
         connectionScreenView.show(ConnectionScreen.resolve(input), connectionDetails());
-        setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
+        immersiveModeController.setScreenAlwaysOn(ConnectionScreen.keepsScreenOn(input));
         boolean showing = localVideo.isShowing();
-        boolean touch = showing && streamCoordinator.touchSender() != null;
+        boolean touch = input() != null;
+        if (streamCoordinator.clipboardSender() != clipboardConnection) {
+            clipboardConnection = streamCoordinator.clipboardSender();
+            shareClipboard();
+        }
         liveBar.setTouchMode(touch);
         previewSurface.setContentDescription(
                 getString(touch ? R.string.live_picture_touch : R.string.live_picture));
         if (!showing) {
             liveBar.hide();
+        }
+        if (!touch && keyboardHeight > 0) {
+            toggleKeyboard();
         }
     }
 
@@ -848,106 +620,76 @@ public class MainActivity extends AppCompatActivity {
                 HostApiClient.API_BASE,
                 session.getSerial().isEmpty() ? UNKNOWN_VALUE : session.getSerial(),
                 session.getStreamPort(),
-                daemon.state.toLowerCase(Locale.US),
-                statusState.getUiInfo()
+                daemonStateName(daemon.state),
+                deviceInfo != null ? deviceInfo : getString(R.string.device_waiting)
         );
-        String lastMessage = HostError.readable(daemon.lastError);
+        String lastMessage = localized(HostError.readable(daemon.lastError));
         return lastMessage == null || lastMessage.isEmpty()
                 ? details
                 : details + "\n" + getString(R.string.screen_details_error, lastMessage);
+    }
+
+    private String localized(String hostErrorText) {
+        return HostError.NO_PICTURE_IN_TIME.equals(hostErrorText)
+                ? getString(R.string.host_error_timed_out)
+                : hostErrorText;
+    }
+
+    private String deviceLine(int stateName, String detail) {
+        return detail == null || detail.isEmpty()
+                ? getString(stateName)
+                : getString(R.string.device_state_reason, getString(stateName), detail);
+    }
+
+    private static int playerStateName(String state) {
+        switch (state) {
+            case "streaming":
+                return R.string.device_showing;
+            case "connecting":
+                return R.string.device_connecting;
+            case H264TcpPlayer.STATE_UNSUPPORTED_CODEC:
+                return R.string.device_unsupported;
+            case "error":
+                return R.string.device_error;
+            default:
+                return R.string.device_stopped;
+        }
+    }
+
+    private String daemonStateName(String state) {
+        switch (state) {
+            case "IDLE":
+                return getString(R.string.state_idle);
+            case "STARTING":
+                return getString(R.string.state_starting);
+            case "STREAMING":
+                return getString(R.string.state_streaming);
+            case "RECONNECTING":
+                return getString(R.string.state_reconnecting);
+            case "STOPPING":
+                return getString(R.string.state_stopping);
+            case "ERROR":
+                return getString(R.string.state_error);
+            case "DISCONNECTED":
+                return getString(R.string.state_disconnected);
+            default:
+                return state.toLowerCase(Locale.US);
+        }
     }
 
     private String liveBarText() {
         long nowMs = SystemClock.elapsedRealtime();
         int fps = liveStats.fps(nowMs);
         String line = getString(R.string.live_rate, fps, liveStats.mbps(nowMs));
-        if (liveStats.latencyMs() >= 0) {
-            line = getString(R.string.live_latency, line, liveStats.latencyMs());
-        }
         if (fps < 2) {
             line = getString(R.string.live_still, line);
         }
         String host = UNKNOWN_VALUE.equals(daemon.hostName)
                 ? getString(R.string.screen_unknown_host)
                 : daemon.hostName;
-        if (streamCoordinator.touchSender() != null) {
+        if (input() != null) {
             line = line + "\n" + getString(R.string.live_touch);
         }
         return getString(R.string.live_host, host) + "\n" + line;
     }
-
-    private void onPreviewTapped() {
-        if (localVideo.isShowing()) {
-            liveBar.toggle();
-        }
-    }
-
-    private void retryConnection() {
-        hostPolled = false; // back to "Looking for the computer" until the poll answers
-        refreshConnectionScreen();
-        statusPoller.start();
-    }
-
-    /** Debug builds only; the volume keys keep their normal function. */
-    private boolean toggleDebugOverlay() {
-        if (!BuildConfig.DEBUG) {
-            return false;
-        }
-        boolean nextVisible = !uiState.debugOverlayVisible;
-        setDebugOverlayVisible(nextVisible);
-        Toast.makeText(
-                this,
-                nextVisible ? "Debug overlay ON" : "Debug overlay OFF",
-                Toast.LENGTH_SHORT
-        ).show();
-        return true;
-    }
-
-    private String effectiveDaemonStateUi() {
-        return MainActivityRuntimeStateView.effectiveDaemonState(
-                daemon.state,
-                hudState.latestPresentFps,
-                hudState.latestStreamUptimeSec,
-                hudState.latestFrameOutHost
-        );
-    }
-
-    private boolean requiresTransportProbeNow() {
-        return TransportProbeRuntimeCoordinator.requiresProbe(
-                transportProbe,
-                daemon.reachable,
-                uiState.handshakeResolved,
-                BuildConfig.WBEAM_API_IMPL,
-                BuildConfig.WBEAM_API_HOST
-        );
-    }
-
-    private void maybeStartTransportProbeNow(boolean requiresProbe) {
-        TransportProbeRuntimeCoordinator.maybeStartProbe(
-                transportProbe,
-                requiresProbe,
-                probeExecutor,
-                uiHandler,
-                TransportProbeCallbacksFactory.create(this::refreshConnectionScreen)
-        );
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // Utilities
-    // ══════════════════════════════════════════════════════════════════════════
-
-    private void emitHudDebugAdb(String snapshot) {
-        if (hudDebugLogLimiter.shouldLog(snapshot)) {
-            Log.i(TAG, "HUDDBG " + snapshot);
-        }
-    }
-
-    private boolean isLegacyAndroidDevice() {
-        return Build.VERSION.SDK_INT <= Build.VERSION_CODES.JELLY_BEAN_MR2;
-    }
-
-    private StreamConfigResolver.Resolved effectiveStreamConfig() {
-        return StreamConfigResolver.resolve(isLegacyAndroidDevice());
-    }
-
 }

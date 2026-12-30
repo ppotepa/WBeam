@@ -1,4 +1,5 @@
-import type { ConnectSessionConfig, DeviceBasic, SessionUse, TrainedProfile, VirtualDoctor } from "../types";
+import { t } from "../i18n";
+import type { DeviceBasic, SessionUse, VirtualDoctor } from "../types";
 import type { HostApiManager } from "./hostApiManager";
 import type { createSessionManager, DeviceActionResult } from "./sessionManager";
 import { decideAutoConnectBackend } from "./autoconnectPolicy";
@@ -7,10 +8,7 @@ import { connectBlockReason } from "./deviceView";
 import { buildSessionConfig, resolveUseBackend, type SessionOptions } from "./sessionOptions";
 
 type Session = ReturnType<typeof createSessionManager>;
-type Api = Pick<HostApiManager, "getEvdiDepsDoctor" | "listTrainedProfiles">;
-
-const STALE = "The device list is out of date. Refresh it and try again.";
-const GONE = "The device was disconnected. Connect it again.";
+type Api = Pick<HostApiManager, "getEvdiDepsDoctor">;
 
 export type StartAllResult = { started: number; skipped: number; failed: number; reason: string };
 
@@ -33,9 +31,9 @@ export function createSessionLauncher(api: Api, session: Session) {
     try {
       doctor = await api.getEvdiDepsDoctor();
     } catch (err) {
-      throw new Error(`Could not check the virtual display driver: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(t("driver.cantCheck", { detail: err instanceof Error ? err.message : String(err) }));
     }
-    if (!doctor.ok) throw new Error(`The virtual display driver needs setup: ${doctor.message}`);
+    if (!doctor.ok) throw new Error(t("driver.needsSetup", { detail: doctor.message }));
   }
 
   function refuse(serial: string, error: string): DeviceActionResult {
@@ -43,23 +41,25 @@ export function createSessionLauncher(api: Api, session: Session) {
     return { ok: false, serial, action: "connect", state: "failed", error };
   }
 
+  function canStart(device: DeviceBasic, use: SessionUse, options: SessionOptions): boolean {
+    return blockReason(device, resolveUseBackend(use, options, session.hostProbe())) === "";
+  }
+
   async function start(serial: string, use: SessionUse, options: SessionOptions): Promise<DeviceActionResult> {
-    if (session.deviceSnapshotStale()) return refuse(serial, STALE);
+    if (session.deviceSnapshotStale()) return refuse(serial, t("block.listStale"));
     // Always the current entry, never the one the card was drawn with.
     const device = session.devices().find((item) => item.serial === serial);
-    if (!device) return refuse(serial, GONE);
+    if (!device) return refuse(serial, t("block.gone"));
     const backend = resolveUseBackend(use, options, session.hostProbe());
     const blocked = blockReason(device, backend);
     if (blocked || !backend) return refuse(serial, blocked);
 
-    let profiles: TrainedProfile[] = [];
     const result = await session.connectDevice(
       device,
       use === "mirror" ? "duplicate" : "virtual_monitor",
-      () => buildSessionConfig(use, options, device, backend, profiles),
+      () => buildSessionConfig(use, options, device, backend),
       async () => {
         if (backend === "evdi") await requireEvdi();
-        if (options.quality === "profile") profiles = await api.listTrainedProfiles(backend);
       },
     );
     await session.refreshSnapshot({ silent: true, forceDevices: true });
@@ -75,7 +75,7 @@ export function createSessionLauncher(api: Api, session: Session) {
   // Each device starts with the size, format and quality chosen for it, as Start does.
   async function startAll(optionsOf: (serial: string) => SessionOptions): Promise<StartAllResult> {
     const result: StartAllResult = { started: 0, skipped: 0, failed: 0, reason: "" };
-    if (session.deviceSnapshotStale()) return { ...result, reason: STALE };
+    if (session.deviceSnapshotStale()) return { ...result, reason: t("block.listStale") };
     const targets = eligible().map((device) => device.serial);
     const decision = decideAutoConnectBackend(session.hostProbe(), targets.length);
     if (!decision.backend) return { ...result, reason: decision.reason };
@@ -85,15 +85,6 @@ export function createSessionLauncher(api: Api, session: Session) {
         await requireEvdi();
       } catch (err) {
         return { ...result, reason: err instanceof Error ? err.message : String(err) };
-      }
-    }
-    let profiles: TrainedProfile[] = [];
-    let profilesReason = "";
-    if (targets.some((serial) => optionsOf(serial).quality === "profile")) {
-      try {
-        profiles = await api.listTrainedProfiles(backend);
-      } catch (err) {
-        profilesReason = `Could not read the saved profiles: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
     for (const serial of targets) {
@@ -107,17 +98,7 @@ export function createSessionLauncher(api: Api, session: Session) {
         result.skipped += 1;
         continue;
       }
-      const options = optionsOf(serial);
-      let config: ConnectSessionConfig;
-      try {
-        if (profilesReason && options.quality === "profile") throw new Error(profilesReason);
-        config = buildSessionConfig("extend", options, device, backend, profiles);
-      } catch (err) {
-        // Only this device fails; its card says why.
-        refuse(serial, err instanceof Error ? err.message : String(err));
-        result.failed += 1;
-        continue;
-      }
+      const config = buildSessionConfig("extend", optionsOf(serial), device, backend);
       const outcome = await session.connectDevice(device, "virtual_monitor", config);
       if (outcome.ok) result.started += 1;
       else result.failed += 1;
@@ -126,5 +107,5 @@ export function createSessionLauncher(api: Api, session: Session) {
     return result;
   }
 
-  return { start, startAll, eligible };
+  return { start, startAll, eligible, canStart };
 }

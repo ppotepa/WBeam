@@ -15,8 +15,11 @@ import java.net.URLEncoder;
 public final class SessionIdentity {
     public static final String EXTRA_SERIAL = "wbeam_serial";
     public static final String EXTRA_STREAM_PORT = "wbeam_stream_port";
-    /** Lets this app control the computer by touch. The desktop makes a new one for each start. */
-    public static final String EXTRA_TOUCH_KEY = "wbeam_touch_key";
+    /**
+     * Proves to the computer that this is the app it started: for the video connection and for
+     * the API. The desktop makes a new one for each start.
+     */
+    public static final String EXTRA_KEY = "wbeam_key";
 
     static final int MAX_SERIAL_LENGTH = 128;
     /** Device port the host always maps to this session's stream port with adb reverse. */
@@ -30,14 +33,14 @@ public final class SessionIdentity {
     private final String serial;
     private final int streamPort;
     private final boolean fromLaunch;
-    private final String touchKey;
+    private final String key;
     private final String query;
 
-    private SessionIdentity(String serial, int streamPort, boolean fromLaunch, String touchKey) {
+    private SessionIdentity(String serial, int streamPort, boolean fromLaunch, String key) {
         this.serial = serial;
         this.streamPort = streamPort;
         this.fromLaunch = fromLaunch;
-        this.touchKey = touchKey;
+        this.key = key;
         this.query = "stream_port=" + streamPort
                 + (serial.isEmpty() ? "" : "&serial=" + encode(serial));
     }
@@ -52,19 +55,15 @@ public final class SessionIdentity {
      * acceptable. A half-valid pair is refused as a whole: the daemon stops the
      * session of a known serial when it is queried with another port.
      */
-    public static SessionIdentity fromLaunch(String serial, int streamPort, String touchKey) {
+    public static SessionIdentity fromLaunch(String serial, int streamPort, String key) {
         String trimmed = serial == null ? "" : serial.trim();
         if (!isAcceptableSerial(trimmed) || streamPort < MIN_PORT || streamPort > MAX_PORT) {
             return null;
         }
-        return new SessionIdentity(trimmed, streamPort, true, isTouchKey(touchKey) ? touchKey : "");
+        return new SessionIdentity(trimmed, streamPort, true, isKey(key) ? key : "");
     }
 
-    public SessionIdentity withTouchKey(String key) {
-        return new SessionIdentity(serial, streamPort, fromLaunch, isTouchKey(key) ? key : "");
-    }
-
-    private static boolean isTouchKey(String key) {
+    private static boolean isKey(String key) {
         return key != null && key.matches("[0-9a-f]{32}");
     }
 
@@ -90,9 +89,9 @@ public final class SessionIdentity {
         return streamPort;
     }
 
-    /** Empty when touch is off. It never goes into an API query: other apps can read those answers. */
-    public String getTouchKey() {
-        return touchKey;
+    /** Empty when the desktop gave none. It never goes into a query, only into headers and signatures. */
+    public String getKey() {
+        return key;
     }
 
     /** False for the values built into the APK. */
@@ -118,7 +117,7 @@ public final class SessionIdentity {
         return other != null && serial.equals(other.serial) && streamPort == other.streamPort;
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         try {
             return URLEncoder.encode(value, "UTF-8").replace("+", "%20");
         } catch (UnsupportedEncodingException e) {

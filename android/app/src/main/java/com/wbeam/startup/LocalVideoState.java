@@ -66,7 +66,7 @@ public final class LocalVideoState {
         return showing || waitingSinceMs == NOT_WAITING ? 0L : Math.max(0L, nowMs - waitingSinceMs);
     }
 
-    static boolean isActive(String daemonState) {
+    public static boolean isActive(String daemonState) {
         return "STARTING".equals(daemonState)
                 || "STREAMING".equals(daemonState)
                 || "RECONNECTING".equals(daemonState);

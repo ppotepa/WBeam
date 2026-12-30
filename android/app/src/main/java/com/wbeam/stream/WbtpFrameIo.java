@@ -9,13 +9,6 @@ final class WbtpFrameIo {
     private WbtpFrameIo() {
     }
 
-    static int parseFrameMagic(byte[] hdrBuf) {
-        return ((hdrBuf[0] & 0xFF) << 24)
-                | ((hdrBuf[1] & 0xFF) << 16)
-                | ((hdrBuf[2] & 0xFF) << 8)
-                | (hdrBuf[3] & 0xFF);
-    }
-
     /**
      * Waits for the next byte without consuming it, so that a read timeout between
      * frames cannot drop a partly read header. The input must support mark.

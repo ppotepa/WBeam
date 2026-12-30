@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,14 +12,12 @@ use serde::Deserialize;
 use tracing::{error, info, warn};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
-use wbeamd_api::{
-    ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse, TuningStatusPatch,
-};
+use wbeamd_api::{ClientMetricsRequest, ClientMetricsResponse, ConfigPatch, StatusResponse};
 use wbeamd_core::{CoreError, DaemonCore, StartOverrides};
 
 mod server;
 use server::kscreen_layout::{Arrange, Before, Kscreen};
-use server::routes::build_router;
+use server::routes::{build_router, ApiAccess};
 use server::runtime_utils::{
     core_error_response, fill_pseudorandom, shutdown_signal, workspace_root_from_manifest,
 };
@@ -39,14 +37,6 @@ const NEW_OUTPUT_WAIT: Duration = Duration::from_secs(5);
 struct Args {
     #[arg(long, default_value_t = 5001)]
     control_port: u16,
-    // ADB reverse connects from Android to 127.0.0.1 on the host, so a
-    // public listener is unnecessary for the supported USB workflow.
-    #[arg(long, default_value = "127.0.0.1")]
-    control_bind_address: IpAddr,
-    // There is no authentication layer on /v1/start, /v1/stop or /v1/apply.
-    // A non-loopback listener therefore requires deliberately opting in.
-    #[arg(long, default_value_t = false)]
-    allow_unauthenticated_lan_control: bool,
     #[arg(long, default_value_t = 5000)]
     stream_port: u16,
     #[arg(long, default_value = "/tmp/wbeamd.lock")]
@@ -57,74 +47,7 @@ struct Args {
     log_dir: Option<String>,
 }
 
-fn validate_control_bind_address(
-    address: IpAddr,
-    allow_unauthenticated_lan_control: bool,
-) -> Result<IpAddr, &'static str> {
-    if !address.is_loopback() && !allow_unauthenticated_lan_control {
-        return Err(
-            "Refusing to expose the unauthenticated control API beyond localhost. \
-             For an explicitly trusted LAN only, pass both --control-bind-address IP \
-             and --allow-unauthenticated-lan-control.",
-        );
-    }
-    Ok(address)
-}
-
-#[cfg(test)]
-mod control_bind_policy_tests {
-    use super::{validate_control_bind_address, Args};
-    use clap::Parser;
-    use std::net::IpAddr;
-
-    fn ip(raw: &str) -> IpAddr {
-        raw.parse().expect("valid test IP")
-    }
-
-    #[test]
-    fn cli_defaults_to_loopback_without_unsafe_lan_acknowledgement() {
-        let args = Args::parse_from(["wbeamd-rust"]);
-        assert_eq!(args.control_bind_address, ip("127.0.0.1"));
-        assert!(!args.allow_unauthenticated_lan_control);
-    }
-
-    #[test]
-    fn cli_rejects_invalid_ip_addresses() {
-        let invalid = Args::try_parse_from([
-            "wbeamd-rust",
-            "--control-bind-address",
-            "hostname-not-an-ip",
-        ]);
-        assert!(invalid.is_err());
-    }
-
-    #[test]
-    fn ipv4_and_ipv6_loopback_are_safe_by_default() {
-        assert_eq!(validate_control_bind_address(ip("127.0.0.1"), false), Ok(ip("127.0.0.1")));
-        assert_eq!(validate_control_bind_address(ip("::1"), false), Ok(ip("::1")));
-    }
-
-    #[test]
-    fn remote_ipv4_and_ipv6_require_explicit_acknowledgement() {
-        for candidate in ["0.0.0.0", "192.168.1.10", "10.0.0.2", "::", "2001:db8::1"] {
-            assert!(validate_control_bind_address(ip(candidate), false).is_err(), "{candidate}");
-        }
-    }
-
-    #[test]
-    fn non_loopback_is_allowed_only_after_explicit_opt_in() {
-        assert_eq!(
-            validate_control_bind_address(ip("0.0.0.0"), true),
-            Ok(ip("0.0.0.0"))
-        );
-        assert_eq!(
-            validate_control_bind_address(ip("192.168.1.10"), true),
-            Ok(ip("192.168.1.10"))
-        );
-    }
-}
-
-// A packaged WayBeam root under /usr/share/wbeam is deliberately read-only.
+// A packaged WayBeam root under /usr/lib/waybeam is deliberately read-only.
 // Resolve mutable daemon logs to the user's XDG state directory. Keep source
 // builds and explicit --log-dir overrides backwards-compatible.
 fn resolve_daemon_log_dir(
@@ -169,7 +92,7 @@ mod daemon_log_dir_tests {
 
     #[test]
     fn installed_runtime_uses_xdg_state_not_read_only_package_root() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         assert_eq!(
             resolve_daemon_log_dir(
                 root, true, None,
@@ -182,7 +105,7 @@ mod daemon_log_dir_tests {
 
     #[test]
     fn installed_runtime_falls_back_to_home_when_xdg_is_missing_or_relative() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         for xdg in [None, Some(Path::new("relative/path"))] {
             assert_eq!(
                 resolve_daemon_log_dir(root, true, None, xdg, Some(Path::new("/home/test"))).unwrap(),
@@ -193,7 +116,7 @@ mod daemon_log_dir_tests {
 
     #[test]
     fn explicit_log_dir_takes_precedence_in_all_installation_modes() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         let requested = PathBuf::from("/mnt/approved/logs");
         assert_eq!(
             resolve_daemon_log_dir(root, true, Some(requested.clone()), None, None).unwrap(),
@@ -203,7 +126,7 @@ mod daemon_log_dir_tests {
 
     #[test]
     fn installed_runtime_without_writable_state_home_fails_clearly() {
-        let root = Path::new("/usr/share/wbeam");
+        let root = Path::new("/usr/lib/waybeam");
         let error = resolve_daemon_log_dir(root, true, None, None, None).unwrap_err();
         assert!(error.contains("XDG_STATE_HOME"));
         assert!(error.contains("--log-dir"));
@@ -255,23 +178,12 @@ mod daemon_log_appender_tests {
 struct AppState {
     sessions: Arc<SessionRegistry>,
     kscreen: Arc<Kscreen>,
+    access: Arc<ApiAccess>,
 }
 
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-
-    // Fail before creating logs, taking the daemon lock or starting sessions.
-    let bind_ip = match validate_control_bind_address(
-        args.control_bind_address,
-        args.allow_unauthenticated_lan_control,
-    ) {
-        Ok(ip) => ip,
-        Err(message) => {
-            eprintln!("[wbeam] {message} Requested: {}", args.control_bind_address);
-            std::process::exit(2);
-        }
-    };
 
     let root = args
         .root
@@ -316,6 +228,17 @@ async fn main() {
         .with_ansi(false)
         .init();
 
+    let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+    else {
+        let message = "XDG_RUNTIME_DIR is not set. Start WayBeam from your desktop session, \
+                       for example with the WayBeam panel.";
+        error!("{message}");
+        eprintln!("[wbeam] {message}");
+        std::process::exit(2);
+    };
+
     let lock_path = PathBuf::from(&args.lock_file);
     let _lock_guard = match DaemonCore::acquire_lock(&lock_path) {
         Ok(lock) => lock,
@@ -336,24 +259,8 @@ async fn main() {
         args.control_port,
         core.clone(),
     ));
-    let app_state = AppState {
-        sessions,
-        kscreen: Arc::default(),
-    };
-
-    let app = build_router(app_state.clone());
-
-    if !bind_ip.is_loopback() {
-        eprintln!(
-            "[wbeam] WARNING: unauthenticated, unencrypted control API exposed at {}; restrict access to a trusted LAN",
-            bind_ip
-        );
-        warn!(
-            bind_address = %bind_ip,
-            "INSECURE LAN CONTROL: WayBeam HTTP start/stop/apply endpoints have no authentication or TLS; restrict access with a firewall and use only on a trusted network"
-        );
-    }
-    let addr = SocketAddr::new(bind_ip, args.control_port);
+    // Only this computer: the app comes in through `adb reverse`.
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, args.control_port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => {
@@ -362,9 +269,24 @@ async fn main() {
         }
     };
 
+    // After the bind: a second daemon must not replace the token of the first.
+    let access = match ApiAccess::create(runtime_dir) {
+        Ok(access) => Arc::new(access),
+        Err(err) => {
+            error!(error = %err, "failed to write the API token");
+            eprintln!("[wbeam] failed to write the API token: {err}");
+            std::process::exit(1);
+        }
+    };
+    let app_state = AppState {
+        sessions,
+        kscreen: Arc::default(),
+        access,
+    };
+    let app = build_router(app_state.clone());
+
     info!(
         control_port = args.control_port,
-        control_bind_address = %bind_ip,
         stream_port = args.stream_port,
         root = %root.display(),
         "wbeamd-rust started"
@@ -795,23 +717,6 @@ async fn post_apply(
         }
         Err(err) => core_error_response(state.sessions.default_core(), err).await,
     }
-}
-
-async fn post_tuning(
-    State(state): State<AppState>,
-    Query(query): Query<SessionQuery>,
-    body: Option<Json<TuningStatusPatch>>,
-) -> impl IntoResponse {
-    let patch = body.map(|Json(v)| v).unwrap_or_default();
-    let resp = match state
-        .sessions
-        .find_session(query.serial.as_deref(), query.stream_port)
-        .await
-    {
-        Some(core) => core.update_tuning_status(patch).await,
-        None => sessionless_status(&state, &query).await,
-    };
-    (StatusCode::OK, Json(resp)).into_response()
 }
 
 async fn post_client_metrics(

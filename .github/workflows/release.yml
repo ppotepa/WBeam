@@ -1,0 +1,124 @@
+# A tag like v0.2.0 or v0.2.0-beta.1 makes a draft release with all packages.
+# A person tries the packages out and then publishes the draft.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # Builds the packages without a release, to see that it works.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WBEAM_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  app:
+    needs: checks
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          WBEAM_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          WBEAM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          WBEAM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          WBEAM_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+        run: |
+          base64 -d <<< "$KEYSTORE" > "$WBEAM_ANDROID_KEYSTORE_PATH"
+          bash scripts/ci/build_apk_release.sh
+          rm "$WBEAM_ANDROID_KEYSTORE_PATH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist/*.apk
+
+  package:
+    needs: app
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { kind: deb, image: 'debian:12' }
+          - { kind: rpm, image: 'fedora:43' }
+    container: ${{ matrix.image }}
+    steps:
+      - name: Tools
+        shell: bash
+        run: |
+          if command -v apt-get; then
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3 dpkg-dev \
+              libdbus-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+          else
+            dnf -y install ca-certificates curl git gcc gcc-c++ make pkgconf-pkg-config python3 rpm-build tar gzip xz \
+              dbus-devel gstreamer1-devel gstreamer1-plugins-base-devel webkit2gtk4.1-devel gtk3-devel libsoup3-devel
+          fi
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: app
+      - shell: bash
+        run: bash scripts/ci/build_package.sh ${{ matrix.kind }} app/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.kind }}
+          path: dist/*.${{ matrix.kind }}
+
+  install:
+    needs: package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: deb, image: 'debian:12' }
+          - { kind: deb, image: 'debian:13' }
+          - { kind: deb, image: 'ubuntu:24.04' }
+          - { kind: rpm, image: 'fedora:43' }
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.kind }}
+          path: packages
+      - run: bash scripts/ci/try-package.sh packages/*
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [app, install]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum -- * > SHA256SUMS)
+          flags=(--draft --verify-tag --title "WayBeam ${WBEAM_TAG#v}")
+          [[ "$WBEAM_TAG" != *-* ]] || flags+=(--prerelease)
+          awk -v version="${WBEAM_TAG#v}" '/^## /{on = ($2 == version); next} on' CHANGELOG.md > notes.md
+          gh release create "$WBEAM_TAG" "${flags[@]}" --notes-file notes.md files/*

@@ -13,6 +13,7 @@ import com.wbeam.R;
 /**
  * Bar over the live picture: a tap shows it for a few seconds, another tap hides it.
  * While touches go to the computer, a small handle at the top edge takes that tap.
+ * With a screen reader it stays until it is closed, however long reading it takes.
  */
 public final class LiveBarController {
     private static final long VISIBLE_MS = 5_000L;
@@ -23,12 +24,18 @@ public final class LiveBarController {
         String get();
     }
 
+    public interface ScreenReader {
+        boolean isOn();
+    }
+
     private final View bar;
     private final View handle;
     private final TextView text;
     private final Button disconnectButton;
+    private final View keyboardButton;
     private final Handler uiHandler;
     private final TextProvider status;
+    private final ScreenReader screenReader;
     private boolean disconnecting;
     private long hideAtMs;
     private boolean touchMode;
@@ -36,7 +43,7 @@ public final class LiveBarController {
     private final Runnable refreshTask = new Runnable() {
         @Override
         public void run() {
-            if (!disconnecting && SystemClock.elapsedRealtime() >= hideAtMs) {
+            if (expired(SystemClock.elapsedRealtime(), hideAtMs, disconnecting, screenReader.isOn())) {
                 hide();
                 return;
             }
@@ -45,7 +52,13 @@ public final class LiveBarController {
         }
     };
 
-    public LiveBarController(View bar, View handle, Handler uiHandler, TextProvider status, Runnable onDisconnect) {
+    static boolean expired(long nowMs, long hideAtMs, boolean disconnecting, boolean screenReader) {
+        return !disconnecting && !screenReader && nowMs >= hideAtMs;
+    }
+
+    public LiveBarController(View bar, View handle, Handler uiHandler, TextProvider status,
+            Runnable onDisconnect, Runnable onKeyboard, ScreenReader screenReader) {
+        this.screenReader = screenReader;
         this.bar = bar;
         this.handle = handle;
         handle.setOnClickListener(v -> toggle());
@@ -53,6 +66,11 @@ public final class LiveBarController {
         this.status = status;
         this.text = bar.findViewById(R.id.liveBarText);
         this.disconnectButton = bar.findViewById(R.id.liveBarDisconnect);
+        this.keyboardButton = bar.findViewById(R.id.liveBarKeyboard);
+        keyboardButton.setOnClickListener(v -> {
+            hide();
+            onKeyboard.run();
+        });
         disconnectButton.setOnClickListener(v -> {
             disconnecting = true;
             disconnectButton.setEnabled(false);
@@ -68,6 +86,8 @@ public final class LiveBarController {
         }
         touchMode = enabled;
         handle.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        // Typing goes where touches go.
+        keyboardButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) bar.getLayoutParams();
         params.gravity = Gravity.CENTER_HORIZONTAL | (enabled ? Gravity.TOP : Gravity.BOTTOM);
         bar.setLayoutParams(params);

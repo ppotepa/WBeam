@@ -11,6 +11,19 @@ use super::*;
 
 const STARTED: &str = r#"echo 'WBEAM_EVENT:{"event":"streaming_started"}'"#;
 const STREAMS: &str = "exec sleep 30";
+const CONTROL_PORT: u16 = 5901;
+
+fn gnome_wayland() -> HostFacts {
+    HostFacts {
+        os: HostOs::Linux,
+        session: SessionKind::Wayland,
+        desktop: DesktopFlavor::Gnome,
+        is_remote: false,
+        display: None,
+        wayland_display: None,
+        gnome_display: false,
+    }
+}
 
 fn test_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -30,7 +43,8 @@ fn test_dir() -> &'static PathBuf {
              [ -e \"$dir/adb-hangs\" ] && exec sleep 30\n\
              [ -e \"$dir/adb-fails\" ] && exit 1\n\
              echo 'List of devices attached'\n\
-             cat \"$dir\"/devices/* 2>/dev/null;;\n\
+             cat \"$dir\"/devices/* 2>/dev/null\n\
+             true;; # a device unplugged while this lists is no failure\n\
              *' reverse '*) echo \"$*\" >> \"$dir/reverses\"\n\
              case \"$2\" in *-hangs) exec sleep 120;; esac;;\n\
              *'adb-'*'wm size'*)\n\
@@ -77,6 +91,10 @@ impl Session {
     }
 
     fn build(name: &str, serial: Option<&str>, body: &str) -> Self {
+        Self::on(gnome_wayland(), name, serial, body)
+    }
+
+    fn on(host: HostFacts, name: &str, serial: Option<&str>, body: &str) -> Self {
         static PORT: AtomicU16 = AtomicU16::new(17_000);
         let dir = test_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -90,14 +108,6 @@ impl Session {
                  {body}"
             ),
         );
-        let facts = HostFacts {
-            os: HostOs::Linux,
-            session: SessionKind::Wayland,
-            desktop: DesktopFlavor::Gnome,
-            is_remote: false,
-            display: None,
-            wayland_display: None,
-        };
         let settings = HashMap::from([(
             "WBEAM_RUST_STREAMER_BIN".to_string(),
             dir.join("streamer").display().to_string(),
@@ -105,11 +115,11 @@ impl Session {
         let core = DaemonCore::with_environment(
             dir.clone(),
             PORT.fetch_add(1, Ordering::Relaxed),
-            0,
+            CONTROL_PORT,
             Some(format!("test-{name}-{}", std::process::id())),
             serial.map(str::to_string),
             settings,
-            KnownHost::fixed(HostProbe::from_facts(&facts, &DefaultHostBackendResolver)),
+            KnownHost::fixed(HostProbe::from_facts(&host, &DefaultHostBackendResolver)),
             Duration::from_millis(10),
         );
         Self { core, dir }
@@ -424,7 +434,7 @@ async fn a_stop_cancels_a_pending_automatic_restart() {
     let launches = session.lines("launches").len();
     session
         .core
-        .restart_run(run_id, None, StartReason::AutoReconnect, ticket)
+        .restart_run(run_id, StartReason::AutoReconnect, ticket)
         .await;
     assert_eq!(session.lines("launches").len(), launches);
     assert_eq!(session.core.status().await.base.state, STATE_IDLE);
@@ -661,6 +671,131 @@ async fn a_running_stream_has_no_error() {
     session.core.stop().await.unwrap();
 }
 
+/// A streamer that keeps what it is told on its stdin.
+fn listening_stub() -> String {
+    format!("{STARTED}\nwhile read line; do echo \"$line\" >> heard; done\n{STREAMS}")
+}
+
+/// An "Automatic" start of a 1920x1200 picture at 60 fps.
+fn automatic() -> ConfigPatch {
+    ConfigPatch {
+        profile: Some("adaptive".to_string()),
+        size: Some("1920x1200".to_string()),
+        ..Default::default()
+    }
+}
+
+impl Session {
+    /// As if the stream ran for a while: the rate moves only then.
+    async fn settle(&self) {
+        self.core.inner.lock().await.stream_started_at = Some(Instant::now() - Duration::from_secs(10));
+    }
+
+    async fn report_queued(&self, frames: u32) {
+        let report = ClientMetricsRequest {
+            recv_fps: 60.0,
+            present_fps: 60.0,
+            transport_queue_depth: frames,
+            ..Default::default()
+        };
+        self.core.ingest_client_metrics(report).await.unwrap();
+    }
+
+    async fn says(&self, event: &str) {
+        let run_id = self.core.inner.lock().await.run_id;
+        let line = format!("WBEAM_EVENT:{event}");
+        self.core.on_stream_output(run_id, &line).await;
+    }
+
+    async fn heard(&self, lines: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.lines("heard").len() < lines {
+            assert!(Instant::now() < deadline, "{:?}", self.lines("heard"));
+            sleep(Duration::from_millis(5)).await;
+        }
+        self.lines("heard")
+    }
+}
+
+#[tokio::test]
+async fn automatic_follows_what_gets_through_without_a_restart() {
+    let session = Session::new("live-rate", "TESTPAD-rate", &listening_stub());
+    session.start(automatic()).await;
+    session.wait(1, STATE_STREAMING).await;
+    assert!(session.lines("launches")[0].contains("--bitrate-kbps 27648 "));
+    session.settle().await;
+
+    session.report_queued(3).await;
+    session.report_queued(3).await;
+    assert_eq!(session.heard(1).await, ["bitrate 19353"]);
+    let metrics = session.core.metrics().await;
+    assert_eq!(metrics.base.active_config.bitrate_kbps, 19_353);
+    assert_eq!(
+        (metrics.metrics.adaptive_level, metrics.metrics.adaptive_action.as_str()),
+        (3, "degrade")
+    );
+
+    // The latency that the streamer measures is shown, and counts too.
+    session.says(r#"{"event":"latency","p50_ms":40.5,"p95_ms":380.0}"#).await;
+    session.core.inner.lock().await.rate = Some(RateControl::new(27_648, 19_353, false));
+    session.report_queued(0).await;
+    session.report_queued(0).await;
+    assert_eq!(session.heard(2).await[1], "bitrate 13547");
+    let kpi = session.core.metrics().await.metrics.kpi;
+    assert_eq!(
+        (kpi.e2e_latency_available, kpi.e2e_latency_ms_p50, kpi.e2e_latency_ms_p95),
+        (true, 40.5, 380.0)
+    );
+
+    // A smaller picture needs less, in the same proportion.
+    session.says(r#"{"event":"size","width":960,"height":600}"#).await;
+    assert_eq!(session.heard(3).await[2], "bitrate 5879");
+    let status = session.core.status().await.base;
+    assert_eq!(status.effective_runtime_config.unwrap().size, "960x600");
+
+    // Asking for the same again is not a reason to start over.
+    session.start(automatic()).await;
+    assert_eq!(session.lines("launches").len(), 1);
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_chosen_data_rate_never_changes() {
+    let session = Session::new("fixed-rate", "TESTPAD-fixed", &listening_stub());
+    let chosen = ConfigPatch {
+        bitrate_kbps: Some(9_000),
+        ..Default::default()
+    };
+    session.start(chosen).await;
+    session.wait(1, STATE_STREAMING).await;
+    session.settle().await;
+    for _ in 0..5 {
+        session.report_queued(5).await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    assert!(session.lines("heard").is_empty());
+    let metrics = session.core.metrics().await;
+    assert_eq!(metrics.base.active_config.bitrate_kbps, 9_000);
+    assert_eq!(metrics.metrics.adaptive_action, "fixed");
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_device_on_wifi_starts_with_less() {
+    let _adb = ADB_ANSWERS.read().await;
+    let [name, _] = wireless_names("TESTPADslow");
+    let session = Session::new("wifi-rate", &name, &streaming_stub());
+    let patch = ConfigPatch {
+        size: Some("2560x1600".to_string()),
+        ..automatic()
+    };
+    session.start(patch).await;
+    session.wait(1, STATE_STREAMING).await;
+    let launch = &session.lines("launches")[0];
+    assert!(launch.contains("--bitrate-kbps 30000 "), "{launch}");
+    session.core.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_mirror_start_forgets_the_chosen_screen_and_a_restart_keeps_it() {
     // Like the portal: read the stored token, then store the one of this run.
@@ -694,8 +829,78 @@ async fn a_mirror_start_forgets_the_chosen_screen_and_a_restart_keeps_it() {
         ]
     );
     let file = session.core.restore_token_file(true);
-    assert!(file.starts_with(test_dir().join("XDG_RUNTIME_DIR")));
+    // It outlives a logout.
+    assert!(file.starts_with(test_dir().join("XDG_STATE_HOME")));
     session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_streamer_is_the_installed_one_or_else_the_one_just_built() {
+    let root = test_dir().join("streamer-places");
+    let installed = root.join("bin/wbeamd-streamer");
+    let built = root.join("host/rust/target/release/wbeamd-streamer");
+    for path in [&installed, &built] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let core = DaemonCore::with_environment(
+        root,
+        5920,
+        CONTROL_PORT,
+        Some("places".to_string()),
+        None,
+        HashMap::new(),
+        KnownHost::fixed(HostProbe::from_facts(&gnome_wayland(), &DefaultHostBackendResolver)),
+        Duration::from_secs(1),
+    );
+    assert_eq!(core.rust_streamer_bin_path().unwrap(), installed);
+    std::fs::remove_file(&installed).unwrap();
+    assert_eq!(core.rust_streamer_bin_path().unwrap(), built);
+}
+
+#[tokio::test]
+async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
+    let host = HostFacts {
+        gnome_display: true,
+        ..gnome_wayland()
+    };
+    let session = Session::on(host, "gnome-display", Some("1600x2560"), &streaming_stub());
+    session.plug("1600x2560", "device");
+    session.start_virtual(fps(30)).await;
+    session.wait(1, STATE_STREAMING).await;
+    let mirror = |backend: &str| StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some(backend.to_string()),
+    };
+    // It has nothing to mirror: that is still the portal's work.
+    session.core.start_with(fps(30), mirror("auto")).await.unwrap();
+    session.wait(2, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(launches[0].starts_with("--capture-backend gnome "), "{}", launches[0]);
+    assert!(launches[0].contains("--size 2560x1600"), "{}", launches[0]);
+    assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
+    let refused = session.core.start_with(fps(30), mirror("gnome")).await;
+    assert!(refused.unwrap_err().to_string().contains("only extend"));
+    session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_a_session_writes_about_itself_is_private_and_gone_after_a_week() {
+    let session = Session::new("week-old", "TESTPAD-week", &streaming_stub());
+    let logs = session.dir.join("logs/effective-runtime");
+    std::fs::create_dir_all(&logs).unwrap();
+    let day = Duration::from_secs(24 * 3600);
+    for (name, age) in [("old.jsonl", 8), ("recent.jsonl", 6)] {
+        let file = std::fs::File::create(logs.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - day * age).unwrap();
+    }
+    session.stream().await;
+    session.core.stop().await.unwrap();
+    assert!(!logs.join("old.jsonl").exists());
+    assert!(logs.join("recent.jsonl").exists());
+    let written = session.core.effective_runtime_log_path().unwrap();
+    let mode = std::fs::metadata(written).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
@@ -851,25 +1056,17 @@ async fn a_stream_with_a_client_stays_whatever_adb_says() {
 }
 
 #[tokio::test]
-async fn sessions_without_a_device_and_benchmarks_and_starts_are_left_alone() {
+async fn sessions_without_a_device_and_starts_are_left_alone() {
     let _adb = ADB_ANSWERS.read().await;
     let nobody = Session::build("nobody", None, &streaming_stub());
     nobody.stream().await;
-    let benchmark = Session::new("benchmark", "TESTPAD-bench", &streaming_stub());
-    let overrides = StartOverrides {
-        display_mode: Some("benchmark_game".to_string()),
-        ..Default::default()
-    };
-    benchmark.core.start_with(ConfigPatch::default(), overrides).await.unwrap();
-    benchmark.wait(1, STATE_STREAMING).await;
     let starting = Session::new("starting", "TESTPAD-starting", STREAMS);
     starting.start(ConfigPatch::default()).await;
     starting.wait(1, STATE_STARTING).await;
-    benchmark.unplug("TESTPAD-bench");
     starting.unplug("TESTPAD-starting");
 
     let far = far_ahead();
-    for session in [&nobody, &benchmark, &starting] {
+    for session in [&nobody, &starting] {
         session.check_at(far, 0).await;
         session.check_at(far, 30).await;
         assert!(!session.core.is_closed());
@@ -898,7 +1095,7 @@ fn reverses(serial: &str) -> usize {
     std::fs::read_to_string(test_dir().join("reverses"))
         .unwrap_or_default()
         .lines()
-        .filter(|call| call.starts_with(&format!("-s {serial} reverse tcp:5001 ")))
+        .filter(|call| *call == format!("-s {serial} reverse tcp:{CONTROL_PORT} tcp:{CONTROL_PORT}"))
         .count()
 }
 
@@ -947,20 +1144,11 @@ async fn a_client_that_left_takes_its_numbers_with_it() {
 #[tokio::test]
 async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
     let _adb = ADB_ANSWERS.read().await;
-    let root = test_dir().join("hung-reverse");
-    std::fs::create_dir_all(root.join("host/scripts")).unwrap();
-    write_script(
-        &root.join("host/scripts/usb_reverse.sh"),
-        "case \"$WBEAM_ANDROID_SERIAL\" in *-hangs) exec sleep 120;; esac",
-    );
-    let hung = tokio::spawn({
-        let root = root.clone();
-        async move { adb::ensure_usb_reverse(&root, 5900, 5901, "test", Some("TESTPAD-hangs")).await }
-    });
+    let hung = tokio::spawn(adb::ensure_usb_reverse(5900, CONTROL_PORT, "test", Some("TESTPAD-hangs")));
     sleep(Duration::from_millis(200)).await;
-    adb::ensure_usb_reverse(&root, 5902, 5901, "test", Some("TESTPAD-beside")).await;
+    adb::ensure_usb_reverse(5902, CONTROL_PORT, "test", Some("TESTPAD-beside")).await;
     assert_eq!(reverses("TESTPAD-beside"), 1);
-    // The script and both adb calls are given up on.
+    // Both adb calls are given up on.
     tokio::time::timeout(Duration::from_secs(40), hung)
         .await
         .expect("still waiting for the hung device")
@@ -970,9 +1158,8 @@ async fn a_hung_device_holds_up_only_itself_and_not_for_ever() {
 #[tokio::test]
 async fn the_pause_between_renewals_is_per_device() {
     let _adb = ADB_ANSWERS.read().await;
-    let root = test_dir().join("two-devices");
     for serial in ["TESTPAD-first", "TESTPAD-next", "TESTPAD-first"] {
-        adb::ensure_usb_reverse(&root, 5910, 5901, "test", Some(serial)).await;
+        adb::ensure_usb_reverse(5910, CONTROL_PORT, "test", Some(serial)).await;
     }
     assert_eq!((reverses("TESTPAD-first"), reverses("TESTPAD-next")), (1, 1));
 }

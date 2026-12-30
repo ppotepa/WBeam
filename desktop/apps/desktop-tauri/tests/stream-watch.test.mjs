@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { device } from "./fixtures.mjs";
+import { loadModule } from "./load-module.mjs";
+
+const { createStreamWatch } = await loadModule("../src/managers/streamWatch.ts");
+const { startsByItself } = await loadModule("../src/managers/sessionOptions.ts");
+
+const idle = device({ serial: "TESTPAD1" });
+const live = { ...idle, streamState: "STREAMING" };
+const yes = () => true;
+
+function watcher() {
+  const watch = createStreamWatch();
+  const look = (devices, wanted = yes, ready = yes) => watch.look(devices, wanted, ready);
+  return { watch, look, starts: (devices, ...rest) => look(devices, ...rest).start !== undefined };
+}
+
+test("a device starts by itself once, and again after it was away", () => {
+  const { starts } = watcher();
+  assert.equal(starts([idle]), true);
+  assert.equal(starts([idle]), false);
+  assert.equal(starts([]), false);
+  assert.equal(starts([idle]), true);
+});
+
+test("it waits until the device can start, and starts one at a time", () => {
+  const { look, starts } = watcher();
+  assert.equal(starts([idle], yes, () => false), false);
+  assert.equal(starts([idle], () => false), false);
+  const second = device({ serial: "TESTPAD2", deviceId: "second" });
+  assert.equal(look([idle, second]).start, idle);
+  assert.equal(look([idle, second]).start, second);
+});
+
+test("a stop by the user is not undone until the device was away", () => {
+  const { watch, look, starts } = watcher();
+  look([live]);
+  watch.stopped(live.deviceId);
+  // The list may still show the picture while it goes down.
+  assert.deepEqual(look([live]).ended, []);
+  assert.deepEqual(look([idle]).ended, []);
+  assert.equal(starts([idle]), false);
+  look([]);
+  assert.equal(starts([idle]), true);
+});
+
+test("a picture that ends by itself is named once and not started again", () => {
+  const { look } = watcher();
+  look([live]);
+  const after = look([idle]);
+  assert.deepEqual([after.ended, after.start], [["Tablet"], undefined]);
+  assert.deepEqual(look([idle]).ended, []);
+});
+
+test("a pulled cable is not reported, a lost Wi-Fi connection is", () => {
+  const cable = watcher();
+  cable.look([live]);
+  assert.deepEqual(cable.look([]).ended, []);
+  const wifi = watcher();
+  wifi.look([{ ...live, serial: "192.168.1.20:41234" }]);
+  assert.deepEqual(wifi.look([]).ended, ["Tablet"]);
+});
+
+test("a device with the app gets its ports once each time it appears", () => {
+  const { look } = watcher();
+  const ports = (devices, ...rest) => look(devices, ...rest).prepare.length;
+  const no = () => false;
+  assert.equal(ports([{ ...idle, apkInstalled: false }], no), 0);
+  assert.equal(ports([idle], no), 1);
+  assert.equal(ports([idle], no), 0);
+  ports([], no);
+  assert.equal(ports([idle], no), 1);
+  // A start, and a running picture, have their ports already.
+  ports([], no);
+  assert.equal(ports([idle]), 0);
+  ports([], no);
+  assert.equal(ports([live], no), 0);
+});
+
+test("only a device that extends starts by itself, and only if asked to", () => {
+  assert.equal(startsByItself({ autoStart: true, lastUse: "extend" }), true);
+  assert.equal(startsByItself({ autoStart: true, lastUse: "mirror" }), false);
+  assert.equal(startsByItself({ autoStart: false, lastUse: "extend" }), false);
+});

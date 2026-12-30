@@ -69,17 +69,13 @@ fn capture_backend_name(capture: &PreparedCapture) -> &'static str {
     match capture {
         PreparedCapture::Wayland(_) => "wayland_portal",
         PreparedCapture::X11 => "x11",
-        #[cfg(feature = "evdi")]
         PreparedCapture::Evdi => "evdi",
         PreparedCapture::BenchmarkGame => "benchmark_game",
     }
 }
 
 fn effective_drop_only(capture: &PreparedCapture, cfg: &ResolvedConfig) -> bool {
-    #[cfg(feature = "evdi")]
     let is_evdi = matches!(capture, PreparedCapture::Evdi);
-    #[cfg(not(feature = "evdi"))]
-    let is_evdi = false;
     matches!(capture, PreparedCapture::Wayland(_)) || is_evdi || cfg.videorate_drop_only
 }
 

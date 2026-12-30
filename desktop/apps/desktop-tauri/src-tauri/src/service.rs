@@ -15,7 +15,7 @@ struct ServiceActionGuard;
 impl ServiceActionGuard {
     fn acquire() -> Result<Self, String> {
         SERVICE_ACTION_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "Another service action is already in progress".to_string())?;
+            .map_err(|_| "@service-busy".to_string())?;
         Ok(Self)
     }
 }
@@ -39,13 +39,13 @@ pub(crate) struct ServiceStatus {
 pub(crate) fn service_ready_for_device_actions() -> Result<(), String> {
     let svc = service_status_blocking();
     if !svc.available {
-        return Err("Desktop service control is unavailable on this host.".to_string());
+        return Err("@no-systemd".to_string());
     }
     if !svc.installed {
-        return Err("Desktop service is not installed.".to_string());
+        return Err("@service-missing".to_string());
     }
     if !svc.active {
-        return Err("Desktop service is not running.".to_string());
+        return Err("@service-off".to_string());
     }
     Ok(())
 }
@@ -173,7 +173,7 @@ pub(crate) fn ensure_systemctl() -> Result<(), String> {
     if command_exists("systemctl") {
         Ok(())
     } else {
-        Err("systemctl is not available on this host".to_string())
+        Err("@no-systemd".to_string())
     }
 }
 
@@ -252,21 +252,13 @@ pub(crate) fn unit_file_path() -> PathBuf {
 }
 
 // The shell installer and Tauri manage the same user unit. A desktop reinstall
-// must not silently replace the selected backend or explicit network/EVDI
-// overrides. Preserve only recognized single-key Environment= directives in
-// the original [Service] section; never carry over arbitrary ExecStart lines.
+// must not silently replace explicit overrides. Preserve only recognized
+// single-key Environment= directives in the original [Service] section; never
+// carry over arbitrary ExecStart lines.
 fn preserved_service_environment(previous: &str) -> String {
-    const KEYS: &[&str] = &[
-        "WBEAM_CAPTURE_BACKEND",
-        "WBEAM_RUST_STREAMER_BIN",
-        "WBEAM_EVDI_LIB_DIR",
-        "WBEAM_CONTROL_BIND_ADDR",
-        "WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL",
-        "WBEAM_STREAM_BIND_ADDR",
-        "WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM",
-    ];
+    const KEYS: &[&str] = &["WBEAM_CAPTURE_BACKEND", "WBEAM_RUST_STREAMER_BIN", "WBEAM_EVDI_LIB_DIR"];
     let mut in_service = false;
-    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut entries: Vec<(String, String, String)> = Vec::new();
     for raw_line in previous.lines() {
         let line = raw_line.trim();
         if line.starts_with('[') && line.ends_with(']') {
@@ -279,20 +271,28 @@ fn preserved_service_environment(previous: &str) -> String {
         let Some(assignment) = line.strip_prefix("Environment=") else {
             continue;
         };
-        let Some((key, _)) = assignment.trim_start_matches('"').split_once('=') else {
+        let Some((key, value)) = assignment.trim_matches('"').split_once('=') else {
             continue;
         };
         if !KEYS.contains(&key) {
             continue;
         }
         // systemd interprets the last assignment to a key as authoritative.
-        if let Some((_, existing_line)) = entries.iter_mut().find(|(name, _)| name.as_str() == key) {
-            *existing_line = line.to_string();
+        let entry = (key.to_string(), value.to_string(), line.to_string());
+        if let Some(existing) = entries.iter_mut().find(|(name, ..)| name.as_str() == key) {
+            *existing = entry;
         } else {
-            entries.push((key.to_string(), line.to_string()));
+            entries.push(entry);
         }
     }
-    entries.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n")
+    // Older installers wrote wayland_portal for everybody, which would hide the
+    // desktop's own way of adding a display. Only evdi was a choice.
+    entries
+        .into_iter()
+        .filter(|(key, value, _)| key != "WBEAM_CAPTURE_BACKEND" || value == "evdi")
+        .map(|(.., line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `daemon_bin` overrides the runner of the repository.
@@ -337,7 +337,6 @@ fn unit_quoted(text: &str) -> String {
 
 pub(crate) fn service_unit_content(previous_unit: &str) -> String {
     let root_path = crate::repo_root();
-    let _ = crate::ensure_user_wbeam_config(&root_path);
     let daemon_bin = crate::wbeam_config_value("WBEAM_DAEMON_BIN");
     render_unit(
         &root_path.to_string_lossy(),
@@ -392,41 +391,37 @@ mod service_unit_migration_tests {
     }
 
     #[test]
-    fn desktop_service_reinstall_preserves_explicit_installer_backend_and_binds() {
+    fn a_reinstall_keeps_the_chosen_driver_and_never_opens_the_network() {
         let previous = r#"[Unit]
 Description=WayBeam
 [Service]
 ExecStart=/old/command --do-not-preserve
 Environment=RUST_LOG=trace
-Environment=WBEAM_CAPTURE_BACKEND=wayland_portal
+Environment=WBEAM_CAPTURE_BACKEND=evdi
 Environment="WBEAM_STREAM_BIND_ADDR=192.0.2.10"
 Environment="WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1"
 Environment="WBEAM_CONTROL_BIND_ADDR=192.0.2.10"
 Environment="WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1"
 Environment="WBEAM_EVDI_LIB_DIR=/opt/old evdi"
 [Install]
-Environment=WBEAM_CAPTURE_BACKEND=evdi
+Environment=WBEAM_RUST_STREAMER_BIN=/elsewhere
 "#;
-        let preserved = preserved_service_environment(previous);
-        for expected in [
-            "Environment=WBEAM_CAPTURE_BACKEND=wayland_portal",
-            "Environment=\"WBEAM_STREAM_BIND_ADDR=192.0.2.10\"",
-            "Environment=\"WBEAM_ALLOW_UNAUTHENTICATED_LAN_STREAM=1\"",
-            "Environment=\"WBEAM_CONTROL_BIND_ADDR=192.0.2.10\"",
-            "Environment=\"WBEAM_ALLOW_UNAUTHENTICATED_LAN_CONTROL=1\"",
-            "Environment=\"WBEAM_EVDI_LIB_DIR=/opt/old evdi\"",
-        ] {
-            assert!(preserved.lines().any(|line| line == expected), "{expected}");
-        }
-        assert!(!preserved.contains("RUST_LOG"));
-        assert!(!preserved.contains("ExecStart"));
-        assert!(!preserved.contains("BACKEND=evdi"));
+        assert_eq!(
+            preserved_service_environment(previous),
+            "Environment=WBEAM_CAPTURE_BACKEND=evdi\nEnvironment=\"WBEAM_EVDI_LIB_DIR=/opt/old evdi\""
+        );
     }
 
     #[test]
-    fn last_duplicate_environment_assignment_wins() {
-        let previous = "[Service]\nEnvironment=WBEAM_CAPTURE_BACKEND=evdi\nEnvironment=WBEAM_CAPTURE_BACKEND=wayland_portal\n";
-        assert_eq!(preserved_service_environment(previous), "Environment=WBEAM_CAPTURE_BACKEND=wayland_portal");
+    fn a_backend_that_every_installation_got_is_dropped() {
+        for old in ["WBEAM_CAPTURE_BACKEND=wayland_portal", "\"WBEAM_CAPTURE_BACKEND=wayland_portal\""] {
+            assert_eq!(preserved_service_environment(&format!("[Service]\nEnvironment={old}\n")), "");
+        }
+        // The last assignment is the one systemd uses.
+        let both = "[Service]\nEnvironment=WBEAM_CAPTURE_BACKEND=evdi\nEnvironment=WBEAM_CAPTURE_BACKEND=wayland_portal\n";
+        assert_eq!(preserved_service_environment(both), "");
+        let quoted = "[Service]\nEnvironment=\"WBEAM_CAPTURE_BACKEND=evdi\"\n";
+        assert_eq!(preserved_service_environment(quoted), "Environment=\"WBEAM_CAPTURE_BACKEND=evdi\"");
     }
 }
 
@@ -445,16 +440,16 @@ fn service_install_blocking() -> Result<ServiceStatus, String> {
     ensure_systemctl()?;
     let unit_path = unit_file_path();
     if let Some(parent) = unit_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create unit dir: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("@service-files|{e}"))?;
     }
 
     let previous = match fs::read_to_string(&unit_path) {
         Ok(contents) => contents,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("cannot read existing unit before reinstall: {err}")),
+        Err(err) => return Err(format!("@service-files|{err}")),
     };
     fs::write(&unit_path, service_unit_content(&previous))
-        .map_err(|e| format!("cannot write unit file: {e}"))?;
+        .map_err(|e| format!("@service-files|{e}"))?;
 
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", SERVICE_NAME])?;
@@ -478,7 +473,7 @@ fn service_uninstall_blocking() -> Result<ServiceStatus, String> {
     let _ = systemctl_user(&["disable", SERVICE_NAME]);
     let unit_path = unit_file_path();
     if unit_path.exists() {
-        fs::remove_file(&unit_path).map_err(|e| format!("cannot remove unit file: {e}"))?;
+        fs::remove_file(&unit_path).map_err(|e| format!("@service-files|{e}"))?;
     }
     systemctl_user(&["daemon-reload"])?;
     Ok(service_status_blocking())
@@ -501,13 +496,13 @@ fn service_start_blocking() -> Result<ServiceStatus, String> {
     let unit_path = unit_file_path();
     if !unit_path.exists() {
         crate::ui_service_log("service_start", "error", "service is not installed");
-        return Err("service is not installed".to_string());
+        return Err("@service-missing".to_string());
     }
     let current = fs::read_to_string(&unit_path)
-        .map_err(|e| format!("cannot read service unit before starting: {e}"))?;
+        .map_err(|e| format!("@service-files|{e}"))?;
     let expected = service_unit_content(&current);
     if current != expected {
-        fs::write(&unit_path, expected).map_err(|e| format!("cannot rewrite unit file: {e}"))?;
+        fs::write(&unit_path, expected).map_err(|e| format!("@service-files|{e}"))?;
         systemctl_user(&["daemon-reload"])?;
     }
     // Do not search for or kill a same-named process to free its port/lock.

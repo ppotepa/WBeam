@@ -1,4 +1,5 @@
 //! The touch screen and the mouse together: what the fingers do on the desktop.
+//! And what the device's pen, keyboard and mouse do.
 
 use std::io;
 use std::thread;
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::gestures::{Action, Gestures};
 use super::screen::{Area, EventSink, TouchScreen};
 use super::uinput::code;
-use super::wire::Contact;
+use super::wire::{self, pen, Contact};
 use super::Picture;
 use crate::gnome::Placement;
 
@@ -90,6 +91,28 @@ impl<S: EventSink> Mouse<S> {
             (code::EV_SYN, code::SYN_REPORT, 0),
         ])
     }
+
+    /// Presses and releases what changed; 1 left, 2 right, 4 middle.
+    fn buttons(&mut self, held: &mut u8, wanted: u8) -> io::Result<()> {
+        for (bit, button) in [(1, code::BTN_LEFT), (2, code::BTN_RIGHT), (4, code::BTN_MIDDLE)] {
+            if (*held ^ wanted) & bit != 0 {
+                *held ^= bit;
+                self.button(button, wanted & bit != 0)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lift_tool(tablet: &mut impl EventSink, tool: u16) -> io::Result<()> {
+    tablet.emit(&[
+        (code::EV_ABS, code::ABS_PRESSURE, 0),
+        (code::EV_KEY, code::BTN_TOUCH, 0),
+        (code::EV_KEY, code::BTN_STYLUS, 0),
+        (code::EV_KEY, code::BTN_STYLUS2, 0),
+        (code::EV_KEY, tool, 0),
+        (code::EV_SYN, code::SYN_REPORT, 0),
+    ])
 }
 
 pub(super) struct Controls<S> {
@@ -108,6 +131,18 @@ pub(super) struct Controls<S> {
     pressed_at: Option<Instant>,
     /// The last message and when it came, for `tick`.
     latest: Option<(Instant, u32, Vec<Contact>)>,
+    /// A real pen with pressure. Without it the pen is the mouse.
+    pub(super) tablet: Option<S>,
+    pub(super) keyboard: Option<S>,
+    /// The tool in range of the tablet, and whether its tip is down.
+    tool: Option<u16>,
+    tip: bool,
+    /// Buttons that the pen and the mouse of the device hold, as in `wire::Mouse`.
+    pen_buttons: u8,
+    buttons: u8,
+    keys: Vec<u16>,
+    /// What is left of a wheel step, down and right.
+    wheel: (i32, i32),
 }
 
 impl<S: EventSink> Controls<S> {
@@ -123,7 +158,147 @@ impl<S: EventSink> Controls<S> {
             last_touch: None,
             pressed_at: None,
             latest: None,
+            tablet: None,
+            keyboard: None,
+            tool: None,
+            tip: false,
+            pen_buttons: 0,
+            buttons: 0,
+            keys: Vec::new(),
+            wheel: (0, 0),
         }
+    }
+
+    pub(super) fn pen(&mut self, view: View, state: wire::Pen) -> io::Result<()> {
+        let in_range = state.flags & pen::IN_RANGE != 0;
+        let eraser = state.flags & pen::ERASER != 0;
+        let at = Contact { id: 0, x: state.x, y: state.y };
+        let (place, inside) = view.touch.locate(at);
+        // A tip that comes down on a border does nothing.
+        let tip = in_range && state.flags & pen::TIP != 0 && (inside || self.tip);
+        let first = in_range && state.flags & pen::FIRST_BUTTON != 0;
+        let second = in_range && state.flags & pen::SECOND_BUTTON != 0;
+        let was_touching = std::mem::replace(&mut self.tip, tip);
+
+        if let Some(tablet) = &mut self.tablet {
+            let tool = in_range.then_some(if eraser { code::BTN_TOOL_RUBBER } else { code::BTN_TOOL_PEN });
+            if let Some(old) = self.tool.filter(|old| tool != Some(*old)) {
+                lift_tool(tablet, old)?;
+            }
+            self.tool = tool;
+            let Some(tool) = tool else {
+                return Ok(());
+            };
+            // Without pressure the desktop sees no touch of the tip.
+            let pressure = if tip { i32::from(state.pressure.max(1)) } else { 0 };
+            let tilt = |degrees: i8| i32::from(degrees.clamp(-90, 90));
+            return tablet.emit(&[
+                (code::EV_ABS, code::ABS_X, i32::from(place.x)),
+                (code::EV_ABS, code::ABS_Y, i32::from(place.y)),
+                (code::EV_ABS, code::ABS_PRESSURE, pressure),
+                (code::EV_ABS, code::ABS_TILT_X, tilt(state.tilt.0)),
+                (code::EV_ABS, code::ABS_TILT_Y, tilt(state.tilt.1)),
+                (code::EV_KEY, tool, 1),
+                (code::EV_KEY, code::BTN_TOUCH, i32::from(tip)),
+                (code::EV_KEY, code::BTN_STYLUS, i32::from(first)),
+                (code::EV_KEY, code::BTN_STYLUS2, i32::from(second)),
+                (code::EV_SYN, code::SYN_REPORT, 0),
+            ]);
+        }
+
+        let Some(mouse) = &mut self.mouse else {
+            return Ok(());
+        };
+        // There is no eraser here, and a left button would draw instead.
+        let buttons = u8::from(tip && !eraser) | u8::from(first) << 1 | u8::from(second) << 2;
+        if in_range {
+            mouse.move_to(view.on_desktop(at))?;
+            // A pen that touches without hovering first, see `POINTER_RETURNS`.
+            if tip && !was_touching && self.pen_buttons == 0 {
+                thread::sleep(POINTER_RETURNS);
+            }
+        }
+        mouse.buttons(&mut self.pen_buttons, buttons)
+    }
+
+    /// The mouse of the device: where it is, what it holds, how far it scrolled.
+    pub(super) fn mouse(&mut self, view: View, state: wire::Mouse) -> io::Result<()> {
+        let Some(mouse) = &mut self.mouse else {
+            return Ok(());
+        };
+        mouse.move_to(view.on_desktop(Contact { id: 0, x: state.x, y: state.y }))?;
+        mouse.buttons(&mut self.buttons, state.buttons)?;
+        let (down, right) = (i32::from(state.wheel_y), i32::from(state.wheel_x));
+        if (down, right) == (0, 0) {
+            return Ok(());
+        }
+        self.wheel.0 += down;
+        self.wheel.1 += right;
+        let steps = (self.wheel.0 / 120, self.wheel.1 / 120);
+        self.wheel = (self.wheel.0 % 120, self.wheel.1 % 120);
+        // The kernel counts up as positive. Programs read either the fine or
+        // the whole steps.
+        let mut events = vec![
+            (code::EV_REL, code::REL_WHEEL_HI_RES, -down),
+            (code::EV_REL, code::REL_HWHEEL_HI_RES, right),
+        ];
+        if steps.0 != 0 {
+            events.push((code::EV_REL, code::REL_WHEEL, -steps.0));
+        }
+        if steps.1 != 0 {
+            events.push((code::EV_REL, code::REL_HWHEEL, steps.1));
+        }
+        events.push((code::EV_SYN, code::SYN_REPORT, 0));
+        mouse.device.emit(&events)
+    }
+
+    pub(super) fn key(&mut self, key: u16, down: bool) -> io::Result<()> {
+        let held = self.keys.contains(&key);
+        if !(1..=code::LAST_KEY).contains(&key) || held == down {
+            return Ok(());
+        }
+        let Some(keyboard) = &mut self.keyboard else {
+            return Ok(());
+        };
+        if down {
+            self.keys.push(key);
+        } else {
+            self.keys.retain(|other| *other != key);
+        }
+        keyboard.emit(&[
+            (code::EV_KEY, key, i32::from(down)),
+            (code::EV_SYN, code::SYN_REPORT, 0),
+        ])
+    }
+
+    pub(super) fn text(&mut self, text: &str) {
+        if let Some(keyboard) = &mut self.keyboard {
+            keyboard.type_text(text);
+        }
+    }
+
+    /// Releases what the pen, the keyboard and the mouse of the device hold.
+    pub(super) fn release_held(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
+        for key in self.keys.clone() {
+            result = result.and(self.key(key, false));
+        }
+        if let (Some(tool), Some(tablet)) = (self.tool.take(), &mut self.tablet) {
+            result = result.and(lift_tool(tablet, tool));
+        }
+        if let Some(mouse) = &mut self.mouse {
+            result = result.and(mouse.buttons(&mut self.pen_buttons, 0));
+            result = result.and(mouse.buttons(&mut self.buttons, 0));
+        }
+        self.tip = false;
+        self.wheel = (0, 0);
+        result
+    }
+
+    /// Nothing of this device stays pressed.
+    pub(super) fn cancel_all(&mut self) -> io::Result<()> {
+        let held = self.release_held();
+        self.cancel().and(held)
     }
 
     /// `contacts` are all the fingers on the glass at this time.
@@ -276,6 +451,7 @@ pub(super) mod tests {
         from: (0.5, 0.0),
         to: (1.0, 1.0),
         pixels: (1920, 1080),
+        size: (1920.0, 1080.0),
         turn: 0,
     };
 
@@ -467,6 +643,83 @@ pub(super) mod tests {
         controls.update(view(), 5, &[]).unwrap();
         assert!(begin.elapsed() >= ONE_FRAME);
         assert_eq!(controls.taken().0.iter().filter(|e| e.1 == code::BTN_TOUCH).count(), 2);
+    }
+
+    fn pen_at(flags: u8, x: u16, pressure: u16) -> wire::Pen {
+        wire::Pen { flags, x, y: 32_768, pressure, tilt: (10, -10) }
+    }
+
+    #[test]
+    fn a_pen_draws_with_pressure_and_erases() {
+        let mut controls = Controls::recorded();
+        controls.tablet = Some(Recorder::default());
+        let near = pen::IN_RANGE;
+        let down = near | pen::TIP;
+        for state in [
+            pen_at(near, 100, 0),
+            pen_at(down, 200, 30_000),
+            pen_at(down | pen::ERASER, 300, 0),
+            pen_at(0, 300, 0),
+        ] {
+            controls.pen(view(), state).unwrap();
+        }
+        let events = controls.tablet.as_mut().unwrap().take();
+        let of = |code| events.iter().filter(move |e| e.1 == code).map(|e| e.2).collect::<Vec<_>>();
+        // Hovering, drawing, the eraser end, and gone.
+        assert_eq!(of(code::ABS_PRESSURE), [0, 30_000, 0, 1, 0]);
+        assert_eq!(of(code::BTN_TOOL_PEN), [1, 1, 0]);
+        assert_eq!(of(code::BTN_TOOL_RUBBER), [1, 0]);
+        assert_eq!(of(code::ABS_TILT_X), [10, 10, 10]);
+        assert!(controls.taken().1.is_empty(), "the mouse is left alone");
+    }
+
+    #[test]
+    fn without_a_tablet_the_pen_is_the_mouse() {
+        let mut controls = Controls::recorded();
+        let near = pen::IN_RANGE;
+        controls.pen(view(), pen_at(near, 0, 0)).unwrap();
+        controls.pen(view(), pen_at(near | pen::TIP, 0, 5)).unwrap();
+        controls.pen(view(), pen_at(near | pen::FIRST_BUTTON, 0, 0)).unwrap();
+        controls.pen(view(), pen_at(near | pen::TIP | pen::ERASER, 0, 5)).unwrap();
+        controls.release_held().unwrap();
+        let buttons: Vec<_> = controls.taken().1.into_iter().filter(|e| e.0 == code::EV_KEY).collect();
+        let key = |button, pressed| (code::EV_KEY, button, pressed);
+        let (left, right) = (code::BTN_LEFT, code::BTN_RIGHT);
+        assert_eq!(buttons, [key(left, 1), key(left, 0), key(right, 1), key(right, 0)]);
+    }
+
+    #[test]
+    fn a_mouse_scrolls_in_steps_and_releases_its_buttons() {
+        let mut controls = Controls::recorded();
+        let state = |buttons, wheel_y| wire::Mouse { x: 0, y: 0, buttons, wheel_y, wheel_x: 0 };
+        for wheel in [50, 50, 50, -30] {
+            controls.mouse(view(), state(5, wheel)).unwrap();
+        }
+        controls.cancel_all().unwrap();
+        let events = controls.taken().1;
+        let of = |kind, code| {
+            events.iter().filter(move |e| e.0 == kind && e.1 == code).map(|e| e.2).collect::<Vec<_>>()
+        };
+        // Down is negative for the kernel. 120 make one step.
+        assert_eq!(of(code::EV_REL, code::REL_WHEEL), [-1]);
+        assert_eq!(of(code::EV_REL, code::REL_WHEEL_HI_RES), [-50, -50, -50, 30]);
+        assert_eq!(of(code::EV_KEY, code::BTN_LEFT), [1, 0]);
+        assert_eq!(of(code::EV_KEY, code::BTN_MIDDLE), [1, 0]);
+    }
+
+    #[test]
+    fn held_keys_are_released_and_other_codes_ignored() {
+        let mut controls = Controls::recorded();
+        controls.keyboard = Some(Recorder::default());
+        for (key, down) in [(42, true), (30, true), (30, true), (30, false), (code::BTN_LEFT, true)] {
+            controls.key(key, down).unwrap();
+        }
+        // The fingers go silent: the key stays.
+        controls.release().unwrap();
+        controls.release_held().unwrap();
+        let events = controls.keyboard.as_mut().unwrap().take();
+        let keys: Vec<_> = events.iter().filter(|e| e.0 == code::EV_KEY).map(|e| (e.1, e.2)).collect();
+        assert_eq!(keys, [(42, 1), (30, 1), (30, 0), (42, 0)]);
     }
 
     #[test]

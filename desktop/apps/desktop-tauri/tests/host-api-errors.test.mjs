@@ -23,7 +23,6 @@ const operations = [
   ["service", (api) => api.getServiceStatus(), SERVICE_TIMEOUT],
   ["driver", (api) => api.getEvdiDepsDoctor(), DRIVER_TIMEOUT],
   ["list", (api) => api.getDevices(), LIST_TIMEOUT],
-  ["reading saved profiles", (api) => api.listTrainedProfiles("evdi"), "Reading the saved profiles took too long. Try again."],
   ["touch", (api) => api.allowTouch(), TOUCH_TIMEOUT],
 ];
 

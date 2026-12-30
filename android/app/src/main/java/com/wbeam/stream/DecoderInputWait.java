@@ -9,11 +9,12 @@ import java.io.IOException;
  */
 final class DecoderInputWait {
     interface Decoder {
-        /** A free input buffer, negative when none came free within the timeout. */
-        int dequeueInput(long timeoutUs);
-
-        /** Takes out the finished pictures, without which the decoder may take no input. */
-        void drainOutput();
+        /**
+         * A free input buffer, negative when none came free within the timeout.
+         *
+         * @throws IOException when the decoder failed
+         */
+        int dequeueInput(long timeoutUs) throws IOException;
     }
 
     interface Clock {
@@ -27,7 +28,7 @@ final class DecoderInputWait {
     static final int STOPPED = -1;
     private static final long STUCK_AFTER_MS = 1_000L;
     private static final long FIRST_TRY_US = 1_000L;
-    /** Short, so that a stopped player is noticed and the output drained soon. */
+    /** Short, so that a stopped player is noticed soon. */
     private static final long RETRY_US = 2_000L;
 
     private final Decoder decoder;
@@ -52,7 +53,6 @@ final class DecoderInputWait {
         }
         long startMs = clock.nowMs();
         while (player.isRunning()) {
-            decoder.drainOutput();
             index = decoder.dequeueInput(RETRY_US);
             if (index >= 0) {
                 return index;

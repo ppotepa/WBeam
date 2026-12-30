@@ -306,9 +306,9 @@ print_post_check() {
   echo "[fedora-setup] Post-install checks:"
   echo "  command -v cargo node npm java adb pkg-config"
   echo "  pkg-config --exists glib-2.0 gobject-2.0 gstreamer-1.0"
-  echo "  ./wbeam deps virtual check"
-  echo "  ./wbeam host build"
-  echo "  ./wbeam android build"
+  echo "  ./waybeam status"
+  echo "  ./waybeam host build"
+  echo "  ./waybeam android build"
 }
 
 gst_element_present() {
@@ -320,7 +320,7 @@ verify_gstreamer_encoders() {
   local h264_ok=0
   local h265_ok=0
 
-  for element in nvh264enc x264enc openh264enc; do
+  for element in nvh264enc vah264enc vah264lpenc x264enc openh264enc; do
     if gst_element_present "$element"; then
       h264_ok=1
       echo "[fedora-setup] H.264 encoder available: $element"
@@ -328,7 +328,7 @@ verify_gstreamer_encoders() {
     fi
   done
 
-  for element in nvh265enc x265enc; do
+  for element in nvh265enc vah265enc vah265lpenc x265enc; do
     if gst_element_present "$element"; then
       h265_ok=1
       echo "[fedora-setup] H.265 encoder available: $element"
@@ -466,7 +466,7 @@ ensure_running_kernel_devel() {
   rpm -q kernel-core kernel-devel 2>/dev/null | sed 's/^/[fedora-setup]   /' >&2 || true
   echo "[fedora-setup] Fix: reboot into a kernel that has matching kernel-devel installed, then rerun:" >&2
   echo "[fedora-setup]   sudo reboot" >&2
-  echo "[fedora-setup]   ./redeploy-local" >&2
+  echo "[fedora-setup]   scripts/fedora-setup.sh --evdi-only --yes" >&2
   echo "[fedora-setup] Or update kernel packages together before rebooting:" >&2
   echo "[fedora-setup]   sudo dnf upgrade --refresh kernel kernel-core kernel-modules kernel-devel" >&2
   return 1
@@ -589,7 +589,7 @@ ensure_dkms_mok_enrolled() {
   fi
   if evdi_mok_import_pending "$mok_pub"; then
     echo "[fedora-setup] DKMS MOK enrollment is already queued for this key." >&2
-    echo "[fedora-setup] Reboot and complete firmware MOK enrollment before rerunning redeploy-local." >&2
+    echo "[fedora-setup] Reboot and complete firmware MOK enrollment before you run this again." >&2
     echo "[fedora-setup] On reboot choose: Enroll MOK -> Continue -> Yes, then enter the password you set." >&2
     return 1
   fi
@@ -663,7 +663,6 @@ BASE_PACKAGES=(
   python3
   java-21-openjdk-devel
   android-tools
-  mokutil
   glib2-devel
   gstreamer1-devel
   gstreamer1-plugins-base-devel
@@ -671,19 +670,11 @@ BASE_PACKAGES=(
   gstreamer1-plugins-good
   gstreamer1-plugins-bad-free
   gstreamer1-plugin-openh264
-  gstreamer1-vaapi
   pipewire-gstreamer
   polkit
   webkit2gtk4.1-devel
   libappindicator-gtk3-devel
   librsvg2-devel
-  libxdo-devel
-  xrandr
-  xorg-x11-server-Xvfb
-  akmods
-  dkms
-  kernel-devel
-  kernel-headers
 )
 
 if [[ "$EVDI_ONLY" -eq 0 ]]; then
@@ -709,7 +700,7 @@ else
 fi
 
 if [[ "$WITH_EVDI" -eq 1 ]]; then
-  dnf_install akmods dkms kernel-devel kernel-headers
+  dnf_install akmods dkms mokutil kernel-devel kernel-headers
 
   if [[ "$ENABLE_EVDI_COPR" -eq 1 ]]; then
     enable_evdi_copr || true

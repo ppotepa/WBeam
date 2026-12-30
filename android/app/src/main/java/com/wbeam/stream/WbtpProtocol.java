@@ -1,159 +1,111 @@
 package com.wbeam.stream;
 
+import com.wbeam.api.AuxSink;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.util.Arrays;
 
-@SuppressWarnings("java:S3776")
+/**
+ * What the computer sends: one HELLO, then frames, all numbers big-endian.
+ *
+ * <p>HELLO: magic "WBS1", version u8, flags u8, length u16, session id u64, width u16,
+ * height u16, fps u16 and two spare bytes.
+ *
+ * <p>Frame: magic "WBTP", version u8, flags u8, seq u32, capture time u64, payload length u32,
+ * then the payload. A frame with the AUX flag is no picture: its payload is a kind u8 and data,
+ * its seq is 0 and it is not counted.
+ */
 final class WbtpProtocol {
+    static final int HELLO_HEADER_SIZE = 16;
+    static final int FRAME_HEADER_SIZE = 22;
+    private static final int HELLO_BUF_SIZE = 32; // headroom for future extensions
+    private static final int HELLO_MAGIC = 0x57425331; // "WBS1"
+    private static final int HELLO_VERSION = 3;
+    private static final int FRAME_MAGIC = 0x57425450; // "WBTP"
+    private static final int FRAME_FLAG_KEYFRAME = 0x02;
+    private static final int FRAME_FLAG_AUX = 0x08;
+    private static final int AUX_CLIPBOARD = 1;
+    private static final int AUX_AUDIO = 2;
+    /** Far more than a clipboard text or a sound packet; anything larger is passed over. */
+    private static final int AUX_MAX_LENGTH = 1024 * 1024;
 
     private WbtpProtocol() {
     }
 
-    /**
-     * Read and validate the WBTP HELLO from the stream.
-     *
-     * <p>Supports both v1 (16-byte) and v2 (24-byte) hellos:
-     * <ul>
-     *   <li>v1: flags + sessionId only.</li>
-     *   <li>v2: flags + sessionId + width + height + fps.</li>
-     * </ul>
-     *
-     * <p>The caller must allocate {@code helloBuf} large enough for the maximum
-     * supported hello size (use {@link #HELLO_BUF_SIZE}).
-     */
-    static final int HELLO_BUF_SIZE = 32; // headroom for future extensions
-
-    static Hello readHello(InputStream input, byte[] helloBuf, int helloMagic, byte helloVersion, int helloHeaderSize)
-            throws IOException {
-        WbtpFrameIo.readFully(input, helloBuf, helloHeaderSize);
-        int magic = parseMagic(helloBuf);
-        int helloLen = parseHelloLength(helloBuf);
-        if (magic != helloMagic) {
+    static Hello readHello(InputStream input) throws IOException {
+        byte[] helloBuf = new byte[HELLO_BUF_SIZE];
+        WbtpFrameIo.readFully(input, helloBuf, HELLO_HEADER_SIZE);
+        if (u32(helloBuf, 0) != HELLO_MAGIC) {
             throw new IOException("WBTP: bad stream hello magic");
         }
-        if (helloBuf[4] < helloVersion) {
-            throw new IOException(
-                    "WBTP: server hello version " + (helloBuf[4] & 0xFF) + " < expected " + (helloVersion & 0xFF)
-            );
+        int version = helloBuf[4] & 0xFF;
+        if (version < HELLO_VERSION) {
+            throw new IOException("WBTP: server hello version " + version + " < expected " + HELLO_VERSION);
         }
-        if (helloLen < helloHeaderSize) {
-            throw new IOException("WBTP: hello helloLen=" + helloLen + " < expected " + helloHeaderSize);
+        int helloLen = u16(helloBuf, 6);
+        if (helloLen < HELLO_HEADER_SIZE) {
+            throw new IOException("WBTP: hello helloLen=" + helloLen + " < expected " + HELLO_HEADER_SIZE);
         }
-        int flags = helloBuf[5] & 0xFF;
-        long sessionId = parseSessionId(helloBuf);
-        int extraBytes = helloLen - helloHeaderSize;
-        HelloGeometry geometry = readHelloGeometry(input, helloBuf, helloHeaderSize, extraBytes);
-        return new Hello(flags, sessionId, geometry.width, geometry.height, geometry.fps);
+        int extra = helloLen - HELLO_HEADER_SIZE;
+        int kept = Math.min(extra, HELLO_BUF_SIZE - HELLO_HEADER_SIZE);
+        WbtpFrameIo.readFully(input, helloBuf, HELLO_HEADER_SIZE, kept);
+        WbtpFrameIo.skipFully(input, new byte[256], extra - kept);
+        boolean geometry = kept >= 6;
+        return new Hello(
+                helloBuf[5] & 0xFF,
+                ((long) u32(helloBuf, 8) << 32) | (u32(helloBuf, 12) & 0xFFFFFFFFL),
+                geometry ? u16(helloBuf, 16) : 0,
+                geometry ? u16(helloBuf, 18) : 0,
+                geometry ? u16(helloBuf, 20) : 0);
     }
 
-    private static int parseMagic(byte[] helloBuf) {
-        return ((helloBuf[0] & 0xFF) << 24)
-                | ((helloBuf[1] & 0xFF) << 16)
-                | ((helloBuf[2] & 0xFF) << 8)
-                | (helloBuf[3] & 0xFF);
-    }
-
-    private static int parseHelloLength(byte[] helloBuf) {
-        return ((helloBuf[6] & 0xFF) << 8) | (helloBuf[7] & 0xFF);
-    }
-
-    private static long parseSessionId(byte[] helloBuf) {
-        return ((helloBuf[8] & 0xFFL) << 56)
-                | ((helloBuf[9] & 0xFFL) << 48)
-                | ((helloBuf[10] & 0xFFL) << 40)
-                | ((helloBuf[11] & 0xFFL) << 32)
-                | ((helloBuf[12] & 0xFFL) << 24)
-                | ((helloBuf[13] & 0xFFL) << 16)
-                | ((helloBuf[14] & 0xFFL) << 8)
-                | (helloBuf[15] & 0xFFL);
-    }
-
-    private static HelloGeometry readHelloGeometry(
-            InputStream input,
-            byte[] helloBuf,
-            int helloHeaderSize,
-            int extraBytes
-    ) throws IOException {
-        if (extraBytes <= 0) {
-            return new HelloGeometry(0, 0, 0);
+    /** Reads the next header into {@code hdrBuf}, looking for it when the stream is out of step. */
+    static FrameHeader readFrameHeader(InputStream input, byte[] hdrBuf, int resyncScanLimit)
+            throws IOException {
+        WbtpFrameIo.readFully(input, hdrBuf, FRAME_HEADER_SIZE);
+        int magic = u32(hdrBuf, 0);
+        if (magic != FRAME_MAGIC
+                && !WbtpFrameIo.tryResyncHeader(input, hdrBuf, FRAME_HEADER_SIZE, FRAME_MAGIC, resyncScanLimit)) {
+            throw new IOException("WBTP: bad frame magic 0x" + Integer.toHexString(magic) + " – resync failed");
         }
-        int toRead = Math.min(extraBytes, helloBuf.length - helloHeaderSize);
-        WbtpFrameIo.readFully(input, helloBuf, helloHeaderSize, toRead);
-        drainExtendedHello(input, extraBytes - toRead);
-        return parseHelloGeometry(helloBuf, helloHeaderSize, extraBytes);
+        return new FrameHeader(
+                (hdrBuf[5] & FRAME_FLAG_AUX) != 0,
+                (hdrBuf[5] & FRAME_FLAG_KEYFRAME) != 0,
+                u32(hdrBuf, 6) & 0xFFFFFFFFL,
+                u32(hdrBuf, 18));
     }
 
-    private static void drainExtendedHello(InputStream input, int remaining) throws IOException {
-        if (remaining <= 0) {
+    /** Reads the payload of an AUX frame and hands it on; an unknown kind is dropped. */
+    static void readAux(InputStream input, int payloadLen, AuxSink sink) throws IOException {
+        if (payloadLen > AUX_MAX_LENGTH) {
+            WbtpFrameIo.skipFully(input, new byte[4096], payloadLen);
             return;
         }
-        WbtpFrameIo.skipFully(input, new byte[Math.min(remaining, 256)], remaining);
+        byte[] data = new byte[payloadLen];
+        WbtpFrameIo.readFully(input, data, payloadLen);
+        if (payloadLen >= 1 && data[0] == AUX_CLIPBOARD) {
+            sink.onClipboard(new String(data, 1, payloadLen - 1, Charset.forName("UTF-8")));
+        } else if (payloadLen > 5 && data[0] == AUX_AUDIO) {
+            sink.onAudio(u32(data, 1) & 0xFFFFFFFFL, Arrays.copyOfRange(data, 5, payloadLen));
+        }
     }
 
-    private static HelloGeometry parseHelloGeometry(byte[] helloBuf, int helloHeaderSize, int extraBytes) {
-        if (helloHeaderSize + 6 > helloBuf.length || extraBytes < 6) {
-            return new HelloGeometry(0, 0, 0);
-        }
-        int width = ((helloBuf[helloHeaderSize] & 0xFF) << 8)
-                | (helloBuf[helloHeaderSize + 1] & 0xFF);
-        int height = ((helloBuf[helloHeaderSize + 2] & 0xFF) << 8)
-                | (helloBuf[helloHeaderSize + 3] & 0xFF);
-        int fps = ((helloBuf[helloHeaderSize + 4] & 0xFF) << 8)
-                | (helloBuf[helloHeaderSize + 5] & 0xFF);
-        return new HelloGeometry(width, height, fps);
+    private static int u16(byte[] data, int at) {
+        return ((data[at] & 0xFF) << 8) | (data[at + 1] & 0xFF);
     }
 
-    static FrameHeader readFrameHeader(
-            InputStream input,
-            byte[] hdrBuf,
-            int frameHeaderSize,
-            int frameMagic,
-            int frameResyncScanLimit,
-            int frameFlagKeyframe
-    ) throws IOException {
-        WbtpFrameIo.readFully(input, hdrBuf, frameHeaderSize);
-        int magic = WbtpFrameIo.parseFrameMagic(hdrBuf);
-        boolean resynced = false;
-        if (magic != frameMagic) {
-            resynced = WbtpFrameIo.tryResyncHeader(
-                    input,
-                    hdrBuf,
-                    frameHeaderSize,
-                    frameMagic,
-                    frameResyncScanLimit
-            );
-            if (!resynced) {
-                throw new IOException("WBTP: bad frame magic 0x" + Integer.toHexString(magic) + " – resync failed");
-            }
-        }
-        boolean frameIsKey = (hdrBuf[5] & frameFlagKeyframe) != 0;
-        long seqU32 = ((hdrBuf[6] & 0xFFL) << 24)
-                | ((hdrBuf[7] & 0xFFL) << 16)
-                | ((hdrBuf[8] & 0xFFL) << 8)
-                | (hdrBuf[9] & 0xFFL);
-        long ptsUs = ((hdrBuf[10] & 0xFFL) << 56)
-                | ((hdrBuf[11] & 0xFFL) << 48)
-                | ((hdrBuf[12] & 0xFFL) << 40)
-                | ((hdrBuf[13] & 0xFFL) << 32)
-                | ((hdrBuf[14] & 0xFFL) << 24)
-                | ((hdrBuf[15] & 0xFFL) << 16)
-                | ((hdrBuf[16] & 0xFFL) << 8)
-                | (hdrBuf[17] & 0xFFL);
-        int payloadLen = ((hdrBuf[18] & 0xFF) << 24)
-                | ((hdrBuf[19] & 0xFF) << 16)
-                | ((hdrBuf[20] & 0xFF) << 8)
-                | (hdrBuf[21] & 0xFF);
-        return new FrameHeader(frameIsKey, seqU32, ptsUs, payloadLen, resynced);
+    private static int u32(byte[] data, int at) {
+        return (u16(data, at) << 16) | u16(data, at + 2);
     }
 
     static final class Hello {
         final int flags;
         final long sessionId;
-        /** Authoritative stream width from v2 Hello; 0 when not provided (fall back to UI config). */
+        /** 0 when the HELLO named none. */
         final int width;
-        /** Authoritative stream height from v2 Hello; 0 when not provided (fall back to UI config). */
         final int height;
-        /** Authoritative stream fps from v2 Hello; 0 when not provided. */
         final int fps;
 
         Hello(int flags, long sessionId, int width, int height, int fps) {
@@ -166,30 +118,16 @@ final class WbtpProtocol {
     }
 
     static final class FrameHeader {
+        final boolean aux;
         final boolean frameIsKey;
         final long seqU32;
-        final long ptsUs;
         final int payloadLen;
-        final boolean resynced;
 
-        FrameHeader(boolean frameIsKey, long seqU32, long ptsUs, int payloadLen, boolean resynced) {
+        FrameHeader(boolean aux, boolean frameIsKey, long seqU32, int payloadLen) {
+            this.aux = aux;
             this.frameIsKey = frameIsKey;
             this.seqU32 = seqU32;
-            this.ptsUs = ptsUs;
             this.payloadLen = payloadLen;
-            this.resynced = resynced;
-        }
-    }
-
-    private static final class HelloGeometry {
-        final int width;
-        final int height;
-        final int fps;
-
-        HelloGeometry(int width, int height, int fps) {
-            this.width = width;
-            this.height = height;
-            this.fps = fps;
         }
     }
 }

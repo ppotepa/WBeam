@@ -3,7 +3,7 @@
     <string name="screen_looking_title">Looking for the computer</string>
     <string name="screen_looking_text">This can take a few seconds.</string>
     <string name="screen_not_found_title">Computer not found</string>
-    <string name="screen_not_found_text">Check that the %1$s service is running on the computer and that the cable or wireless debugging is connected.</string>
+    <string name="screen_not_found_text">On the computer, press Extend desktop or Mirror a screen in %1$s. This device then connects by itself. If it does not, check the cable or wireless debugging.</string>
     <string name="screen_versions_title">App and computer versions differ</string>
     <string name="screen_versions_text">Update the app from %1$s on the computer.</string>
     <string name="screen_idle_title">Connected to %2$s</string>
@@ -35,13 +35,56 @@
     <string name="live_touch">Touch controls the computer. The handle at the top opens this bar.</string>
     <string name="live_host">Connected to %1$s</string>
     <string name="live_rate">%1$d fps, %2$.1f Mbps</string>
-    <string name="live_latency">%1$s, %2$d ms delay</string>
     <string name="live_still">%1$s (only changes are sent)</string>
     <string name="live_disconnect">Disconnect</string>
+    <string name="live_keyboard">Keyboard</string>
     <string name="live_disconnecting">Disconnecting</string>
 
     <!-- Answers to something the user pressed -->
     <string name="api_no_answer">The computer did not answer. Check the connection and try again.</string>
     <string name="api_refused">The computer could not do that.</string>
     <string name="api_refused_reason">The computer could not do that: %1$s</string>
+    <string name="disconnected">Disconnected</string>
+
+    <string name="version_label">Version %1$s</string>
+    <string name="host_error_timed_out">The computer did not send a picture in time.</string>
+
+    <!-- Details of the connection screen: what this device does, with a technical reason. -->
+    <string name="device_waiting">waiting for the computer</string>
+    <string name="device_connecting">connecting</string>
+    <string name="device_showing">showing the picture</string>
+    <string name="device_error">connection lost</string>
+    <string name="device_stopped">stopped</string>
+    <string name="device_unsupported">can\'t play this video</string>
+    <string name="device_no_answer">the computer stopped answering</string>
+    <string name="device_stop_failed">could not stop</string>
+    <string name="device_state_reason">%1$s (%2$s)</string>
+
+    <!-- Details of the connection screen: what the computer does. -->
+    <string name="state_idle">ready</string>
+    <string name="state_starting">starting</string>
+    <string name="state_streaming">sending the picture</string>
+    <string name="state_reconnecting">reconnecting</string>
+    <string name="state_stopping">stopping</string>
+    <string name="state_error">error</string>
+    <string name="state_disconnected">no connection</string>
+
+    <!-- "Send to computer": %1$s is a file or the app name. -->
+    <string name="send_label">Send to computer</string>
+    <string name="send_looking">Looking for the computer</string>
+    <string name="send_sending">Sending %1$s</string>
+    <string name="send_sending_of">Sending %1$s (%2$d of %3$d)</string>
+    <string name="send_done_one">%1$s is in the Downloads folder on the computer.</string>
+    <plurals name="send_done">
+        <item quantity="one">%1$d file is in the Downloads folder on the computer.</item>
+        <item quantity="other">%1$d files are in the Downloads folder on the computer.</item>
+    </plurals>
+    <string name="send_nothing">There is no file to send. Only files can be sent.</string>
+    <string name="send_no_computer">Computer not found. Start the picture from %1$s on the computer, then share again.</string>
+    <string name="send_no_picture">The picture is not running. Press Extend desktop or Mirror a screen in %1$s on the computer, then share again.</string>
+    <string name="send_not_allowed">The computer does not accept files from this device. Allow it in %1$s on the computer and start again.</string>
+    <string name="send_unreadable">Could not read %1$s. Try to share it from another app.</string>
+    <string name="send_failed">Could not send %1$s. Check the connection and share it again.</string>
+    <string name="send_cancel">Cancel</string>
+    <string name="send_close">Close</string>
 </resources>

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import test from "node:test";
+import { loadModule } from "./load-module.mjs";
+
+const { en } = await loadModule("../src/i18n/en.ts");
+const { pl } = await loadModule("../src/i18n/pl.ts");
+const { say, setLanguage, systemLanguage, t } = await loadModule("../src/i18n/index.ts");
+
+const forms = (entry) => typeof entry === "string" ? [entry] : Object.values(entry);
+const placeholders = (text) => [...new Set(text.match(/\{\w+\}/g))].sort().join();
+
+test("both languages have the same texts with the same placeholders", () => {
+  assert.deepEqual(Object.keys(pl).sort(), Object.keys(en).sort());
+  for (const [key, english] of Object.entries(en)) {
+    assert.equal(typeof pl[key], typeof english, key);
+    const wanted = placeholders(forms(english).join(" "));
+    for (const text of [...forms(english), ...forms(pl[key])]) {
+      assert.ok(text.trim(), key);
+      assert.equal(placeholders(text), wanted, `${key}: ${text}`);
+    }
+    if (typeof english !== "string") assert.deepEqual(Object.keys(pl[key]).sort(), ["few", "many", "one", "other"], key);
+  }
+});
+
+test("Polish counts devices correctly", () => {
+  setLanguage("pl");
+  const devices = (count) => t("app.extendAll", { count });
+  assert.match(devices(1), /1 urządzenie naraz/);
+  for (const count of [2, 4, 22]) assert.match(devices(count), /urządzenia naraz/, String(count));
+  for (const count of [5, 12, 25]) assert.match(devices(count), /urządzeń naraz/, String(count));
+  setLanguage("en");
+  assert.equal(devices(2), "Extend to 2 devices at once");
+});
+
+test("the system's language is used when nothing is chosen", () => {
+  assert.equal(systemLanguage("pl-PL"), "pl");
+  assert.equal(systemLanguage("de-DE"), "en");
+  assert.equal(systemLanguage(""), "en");
+});
+
+test("codes from the program are said in the chosen language, other texts stay", () => {
+  setLanguage("pl");
+  assert.equal(say("@bad-code"), pl["native.bad-code"]);
+  assert.match(say("@install-failed|Failure [X]"), /Failure \[X\]$/);
+  assert.equal(say("adb: device offline"), "adb: device offline");
+  assert.equal(say("@nothing-like-this"), "@nothing-like-this");
+  setLanguage("en");
+});
+
+test("every code of the Rust side has a text", () => {
+  const dir = new URL("../src-tauri/src/", import.meta.url);
+  const codes = readdirSync(dir).flatMap((file) =>
+    [...readFileSync(new URL(file, dir), "utf8").matchAll(/"@([a-z-]+)[|"]/g)].map((match) => match[1]));
+  assert.ok(codes.length > 20, `${codes.length} codes`);
+  assert.deepEqual(codes.filter((code) => !(`native.${code}` in en)), []);
+});
