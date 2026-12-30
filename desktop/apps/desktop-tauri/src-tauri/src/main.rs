@@ -497,6 +497,26 @@ mod panel_io_tests {
     }
 
     #[test]
+    fn what_the_computer_can_do_is_read_from_the_service() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // As the service does: it answers under /v1 only.
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let length = client.read(&mut request).unwrap_or(0);
+            let body = r#"{"desktop":"gnome","available_backends":["gnome"]}"#;
+            let answer = if request[..length].starts_with(b"GET /v1/host-probe ") {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+            };
+            let _ = client.write_all(answer.as_bytes());
+        });
+        assert_eq!(super::host_probe_from(port).available_backends, ["gnome"]);
+    }
+
+    #[test]
     fn a_port_that_another_account_listens_on_is_recognised() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n\
                      \x20 0: 0100007F:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001\n\
@@ -838,8 +858,11 @@ async fn host_probe_brief() -> HostProbeBrief {
 }
 
 fn host_probe_brief_blocking() -> HostProbeBrief {
-    let control_port = wbeam_control_port();
-    let url = format!("http://127.0.0.1:{control_port}/host-probe");
+    host_probe_from(wbeam_control_port())
+}
+
+fn host_probe_from(control_port: u16) -> HostProbeBrief {
+    let url = format!("http://127.0.0.1:{control_port}/v1/host-probe");
     let output = curl()
         .args(["-fsS", "--max-time", "1", &url])
         .output();

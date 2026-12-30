@@ -186,7 +186,7 @@ fn collect(details: &str) -> String {
     let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let system = release.lines().find(|line| line.starts_with("PRETTY_NAME=")).unwrap_or("unknown");
     let env = |name: &str| std::env::var(name).unwrap_or_default();
-    let probe_url = format!("http://127.0.0.1:{}/host-probe", crate::wbeam_control_port());
+    let probe_url = format!("http://127.0.0.1:{}/v1/host-probe", crate::wbeam_control_port());
     let probe = crate::curl()
         .args(["-sS", "--max-time", "2", &probe_url])
         .output()
