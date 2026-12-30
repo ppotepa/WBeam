@@ -496,6 +496,7 @@ async fn post_start(
     let overrides = StartOverrides {
         display_mode: query.display_mode.clone(),
         capture_backend: query.capture_backend.clone(),
+        monitor: query.monitor.clone(),
     };
     // Before a session is created or moved to another port.
     if let Err(err) = overrides.validate() {

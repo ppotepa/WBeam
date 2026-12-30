@@ -873,6 +873,7 @@ async fn on_gnome_the_desktop_itself_adds_the_display_to_extend() {
     let mirror = |backend: &str| StartOverrides {
         display_mode: Some("duplicate".to_string()),
         capture_backend: Some(backend.to_string()),
+        ..Default::default()
     };
     // It has nothing to mirror: that is still the portal's work.
     session.core.start_with(fps(30), mirror("auto")).await.unwrap();
@@ -904,6 +905,7 @@ async fn on_kde_that_allows_it_kde_itself_adds_and_mirrors_screens() {
     let mirror = StartOverrides {
         display_mode: Some("duplicate".to_string()),
         capture_backend: Some("kde".to_string()),
+        monitor: Some("DP-2".to_string()),
     };
     session.core.start_with(fps(30), mirror).await.unwrap();
     session.wait(2, STATE_STREAMING).await;
@@ -911,6 +913,23 @@ async fn on_kde_that_allows_it_kde_itself_adds_and_mirrors_screens() {
     assert!(launches[0].starts_with("--capture-backend kde "), "{}", launches[0]);
     assert!(launches[1].starts_with("--capture-backend wayland-portal "), "{}", launches[1]);
     assert!(launches[1].contains("--wayland-source-type monitor"), "{}", launches[1]);
+    assert!(launches[1].ends_with("--monitor DP-2"), "{}", launches[1]);
+    // A start that names no screen means the main one.
+    let main = StartOverrides {
+        display_mode: Some("duplicate".to_string()),
+        capture_backend: Some("kde".to_string()),
+        monitor: None,
+    };
+    session.core.start_with(fps(30), main).await.unwrap();
+    session.wait(3, STATE_STREAMING).await;
+    let launches = session.lines("launches");
+    assert!(!launches[2].contains("--monitor"), "{}", launches[2]);
+    let option = StartOverrides {
+        monitor: Some("--port=1".to_string()),
+        ..Default::default()
+    };
+    let refused = session.core.start_with(fps(30), option).await;
+    assert!(refused.unwrap_err().to_string().contains("not the name of a screen"));
     session.core.stop().await.unwrap();
 }
 

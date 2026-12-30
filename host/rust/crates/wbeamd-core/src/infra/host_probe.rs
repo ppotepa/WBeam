@@ -393,6 +393,22 @@ mod release_capture_policy_tests {
     }
 }
 
+/// The names of the connectors that the EVDI driver adds, such as DVI-I-1.
+pub(crate) fn evdi_connectors() -> Vec<String> {
+    let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    entries(Path::new("/sys/bus/platform/devices"))
+        .filter(|device| device.file_name().to_string_lossy().starts_with("evdi"))
+        .flat_map(|device| entries(&device.path().join("drm")))
+        .flat_map(|card| entries(&card.path()))
+        // A connector is `card1-DVI-I-1`.
+        .filter_map(|connector| {
+            let name = connector.file_name().into_string().ok()?;
+            let (card, connector) = name.split_once('-')?;
+            card.starts_with("card").then(|| connector.to_string())
+        })
+        .collect()
+}
+
 fn evdi_card_exists(platform_devices: &Path, dev_dri: &Path) -> bool {
     let Ok(platform) = fs::read_dir(platform_devices) else {
         return false;

@@ -449,7 +449,7 @@ impl DaemonCore {
         // then shows the screen without a question.
         let mirrors_itself =
             matches!(capture_backend.as_str(), "gnome" | "kde") && !requested_mode.is_virtual();
-        let cmd = self.build_streamer_command(
+        let mut cmd = self.build_streamer_command(
             rust_streamer_bin,
             &cfg,
             &launch_size,
@@ -458,6 +458,9 @@ impl DaemonCore {
             wayland_virtual_source,
             &restore_token_file,
         );
+        if let Some(monitor) = launch.monitor.as_ref().filter(|_| !requested_mode.is_virtual()) {
+            cmd.arg("--monitor").arg(monitor);
+        }
         self.spawn_stream_child(run_id, cmd).await
     }
 }

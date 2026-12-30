@@ -87,6 +87,8 @@ pub struct LaunchRequest {
     pub(crate) capture_backend: Option<String>,
     /// Size named by /start; wins over the detected device size.
     pub(crate) explicit_size: Option<String>,
+    /// The screen to mirror, such as DP-1. `None` is the main one.
+    pub(crate) monitor: Option<String>,
 }
 
 impl Default for LaunchRequest {
@@ -95,6 +97,7 @@ impl Default for LaunchRequest {
             display_mode: "duplicate".to_string(),
             capture_backend: None,
             explicit_size: None,
+            monitor: None,
         }
     }
 }
@@ -115,6 +118,7 @@ impl LaunchRequest {
 pub struct StartOverrides {
     pub display_mode: Option<String>,
     pub capture_backend: Option<String>,
+    pub monitor: Option<String>,
 }
 
 impl StartOverrides {
@@ -133,6 +137,9 @@ impl StartOverrides {
         };
         let mut launch = current.clone();
         if let Some(mode) = given(&self.display_mode) {
+            // Who says what the device is for names the screen too, or means
+            // the main one.
+            launch.monitor = None;
             launch.display_mode = display_backends::normalize_requested_mode(Some(&mode))
                 .as_str()
                 .to_string();
@@ -140,6 +147,14 @@ impl StartOverrides {
         if let Some(backend) = given(&self.capture_backend) {
             launch.capture_backend =
                 DaemonCore::parse_capture_backend(&backend)?.map(str::to_string);
+        }
+        if let Some(monitor) = given(&self.monitor) {
+            // It becomes an argument of the streamer.
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            if monitor.len() > 64 || monitor.starts_with('-') || !monitor.bytes().all(plain) {
+                return Err(ValidationError::InvalidMonitor(monitor).into());
+            }
+            launch.monitor = Some(monitor);
         }
         Ok(launch)
     }
@@ -282,6 +297,7 @@ impl DaemonCore {
         a.display_mode == b.display_mode
             && a.explicit_size == b.explicit_size
             && self.resolve_start_capture_backend(a) == self.resolve_start_capture_backend(b)
+            && (a.mode().is_virtual() || a.monitor == b.monitor)
     }
 
     /// Turn a portrait size around before validation clamps its height.

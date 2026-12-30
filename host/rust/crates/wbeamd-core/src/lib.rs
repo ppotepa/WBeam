@@ -56,7 +56,7 @@ use domain::state::{
     STATE_ERROR, STATE_IDLE, STATE_RECONNECTING, STATE_STARTING, STATE_STOPPING, STATE_STREAMING,
 };
 use infra::process as proc;
-use infra::{adb, config_store, display_backends, host_probe, telemetry};
+use infra::{adb, config_store, display_backends, host_probe, monitors, telemetry};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(45);
 /// Client metrics may not restart a run younger than this.
