@@ -69,6 +69,13 @@ public class FileSenderTest {
         assertEquals("nothing of the file was sent", 0, daemon.bodies.get(1).length);
     }
 
+    @Test(timeout = 10_000) public void aFileWhoseAppIsGoneIsNamed() {
+        FileSender.Result result = FileSender.send(
+                Arrays.asList(new FileSender.Item("gone.txt", 1, () -> null)),
+                (index, name, sent, total) -> true);
+        assertEquals(FileSender.Problem.UNREADABLE, result.problem);
+    }
+
     @Test(timeout = 10_000) public void aFileThatCannotBeOpenedIsNamed() {
         FileSender.Result result = FileSender.send(Arrays.asList(new FileSender.Item("gone.txt", 1, () -> {
             throw new IOException("no such file");

@@ -1,5 +1,7 @@
 package com.wbeam.api;
 
+import android.util.Log;
+
 import com.wbeam.startup.LocalVideoState;
 
 import org.json.JSONException;
@@ -12,6 +14,8 @@ import java.util.Locale;
 
 /** Sends files, one after the other, into the download folder of the computer. */
 public final class FileSender {
+    private static final String TAG = "WBeamFiles";
+
     public interface Source {
         InputStream open() throws IOException;
     }
@@ -74,10 +78,14 @@ public final class FileSender {
         for (int i = 0; i < items.size(); i++) {
             Item item = items.get(i);
             int index = i;
-            InputStream data;
+            InputStream data = null;
             try {
                 data = item.source.open();
             } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "cannot open a shared file: " + e.getClass().getSimpleName());
+            }
+            // Android answers null for a file whose app is gone.
+            if (data == null) {
                 return result.failed(Problem.UNREADABLE, item.name);
             }
             try (InputStream open = data) {

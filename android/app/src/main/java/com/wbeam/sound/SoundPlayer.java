@@ -75,6 +75,13 @@ public final class SoundPlayer {
         }
     }
 
+    private synchronized void giveUpFocus() {
+        // A newer thread may have asked for the focus again in the meantime.
+        if (thread == null || thread == Thread.currentThread()) {
+            audio.abandonAudioFocus(focus);
+        }
+    }
+
     private synchronized void pause() {
         paused = true;
         stop();
@@ -111,7 +118,7 @@ public final class SoundPlayer {
         } finally {
             if (track != null) {
                 track.release();
-                audio.abandonAudioFocus(focus);
+                giveUpFocus();
             }
             if (decoder != null) {
                 decoder.release();
