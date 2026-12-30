@@ -73,13 +73,22 @@ pub(super) fn try_out(
         &[gst::MessageType::Application, gst::MessageType::Error],
     );
     let result = match message.as_ref().map(|message| message.view()) {
-        Some(gst::MessageView::Error(err)) => Err(err.error().to_string()),
+        Some(gst::MessageView::Error(err)) => Err(why(err.error(), err.debug())),
         Some(_) => Ok(()),
         None if started.is_err() => Err("it does not start".to_string()),
         None => Err("it encoded nothing within 3 seconds".to_string()),
     };
     let _ = pipeline.set_state(gst::State::Null);
     result
+}
+
+/// The element's own sentence is often only "could not configure the library".
+/// What the driver refused stands after the place in the source code.
+fn why(error: gst::glib::Error, debug: Option<gst::glib::GString>) -> String {
+    match debug.as_ref().and_then(|debug| debug.split_once('\n')) {
+        Some((_, said)) if !said.trim().is_empty() => format!("{error} ({})", said.trim()),
+        _ => error.to_string(),
+    }
 }
 
 #[cfg(test)]
