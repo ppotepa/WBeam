@@ -1384,7 +1384,8 @@ mod tests {
         });
         let (mut seq, mut stats) = (0, SessionStats::new());
         let started_at = Instant::now();
-        let outcome = send_frame(&mut host, test_runtime(), frame(true, 1, 600_000), &mut seq, &mut stats);
+        let frame = frame(true, 1, 600_000);
+        let outcome = send_frame(&mut host, test_runtime(), frame, &mut seq, &mut stats, &mut || false);
         assert!(matches!(outcome, FrameSendOutcome::Sent));
         assert!(started_at.elapsed() > PARTIAL_FRAME_GRACE);
         reader.join().unwrap();
