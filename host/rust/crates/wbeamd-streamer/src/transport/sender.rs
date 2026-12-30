@@ -1265,9 +1265,13 @@ mod tests {
         host.set_write_timeout(Some(Duration::from_millis(34))).unwrap();
         // Reads as a device on a link of this speed takes it.
         let reader = thread::spawn(move || {
-            let (mut began, mut bytes, mut frames) = (None, 0, 0);
+            let mut greeting = [0u8; 24];
+            client.read_exact(&mut greeting).unwrap();
+            assert_eq!(&greeting[0..4], b"WBS1");
             let mut header = [0u8; 22];
+            let (mut began, mut bytes, mut frames) = (None, 0, 0);
             while client.read_exact(&mut header).is_ok() {
+                assert_eq!(&header[0..4], b"WBTP", "lost the frame boundary");
                 let mut payload = vec![0; u32::from_be_bytes(header[18..22].try_into().unwrap()) as usize];
                 client.read_exact(&mut payload).unwrap();
                 let began = *began.get_or_insert_with(Instant::now);
@@ -1303,6 +1307,8 @@ mod tests {
             &stats,
             &Link::default(),
         );
+        // A producer that fills a queue nobody reads would wait for ever.
+        drop(rx);
         producer.join().unwrap();
         assert_eq!(reader.join().unwrap(), 240);
     }
