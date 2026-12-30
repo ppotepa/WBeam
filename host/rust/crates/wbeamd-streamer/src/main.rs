@@ -210,20 +210,26 @@ async fn shared_monitor(capture: &PreparedCapture) -> Result<gnome::Monitor> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("{}", describe_exit(&err));
-            ExitCode::FAILURE
+    let err = match run().await {
+        Ok(None) => return ExitCode::SUCCESS,
+        // Everything is put back, as at any end, and KWin removes the display as
+        // our connection closes. The app connects to the new start.
+        Ok(Some(view)) => {
+            let failed = start_again(|command| _ = command.env(NEW_VIEW, view).env_remove(SECOND_TRY));
+            anyhow::Error::new(failed).context("cannot change the size of the display")
         }
-    }
+        Err(err) => err,
+    };
+    eprintln!("{}", describe_exit(&err));
+    ExitCode::FAILURE
 }
 
-async fn run() -> Result<()> {
+/// The new view to start again with, if KDE's display has to change its size.
+async fn run() -> Result<Option<String>> {
     let args = Args::parse();
     if args.probe_kde {
         println!("kde={}", if capture::kde_available() { "yes" } else { "no" });
-        return Ok(());
+        return Ok(None);
     }
     // Fail before capture consent/setup if the socket is unavailable.
     let listener = transport::listen(args.port)
@@ -350,6 +356,7 @@ async fn run() -> Result<()> {
 
     // GNOME's own session needs watching: the size of the app, and whether the
     // user ended the sharing.
+    let again = Rc::new(RefCell::new(None::<String>));
     let timer = cast.as_ref().map(|cast| {
         let flows = Arc::clone(&flows);
         let mut resize = Resize::new(&cfg, &pipeline, control.sizes(), viewed, cast, flows);
@@ -357,8 +364,12 @@ async fn run() -> Result<()> {
         resize.share = view.map(|(_, share)| share);
         let ended = Arc::clone(&cast.ended);
         let (main_loop, failure) = (main_loop.clone(), Rc::clone(&failure));
+        let again = Rc::clone(&again);
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            resize.follow_view();
+            if let Some(view) = resize.follow_view() {
+                *again.borrow_mut() = Some(view);
+                main_loop.quit();
+            }
             if ended.load(Ordering::Acquire) {
                 *failure.borrow_mut() =
                     Some("The desktop stopped sharing the screen. Start again to continue.".into());
@@ -380,8 +391,11 @@ async fn run() -> Result<()> {
     if let Some(reason) = failure.take() {
         anyhow::bail!(reason);
     }
-    println!("[wbeam] streamer exit");
-    Ok(())
+    let again = again.take();
+    if again.is_none() {
+        println!("[wbeam] streamer exit");
+    }
+    Ok(again)
 }
 
 /// "WIDTHxHEIGHT SHARE", as `Resize` leaves it for the next start.
@@ -425,7 +439,7 @@ fn start_again(change: impl FnOnce(&mut Command)) -> std::io::Error {
     command.exec()
 }
 
-/// Changes the size of GNOME's new display, and of the picture, to what the
+/// Changes the size of the desktop's new display, and of the picture, to what the
 /// app can show, after a turn or a change of its window.
 struct Resize {
     /// The largest that the start asked for.
@@ -496,39 +510,28 @@ impl Resize {
         source.set_property("caps", caps);
     }
 
-    fn follow_view(&mut self) {
-        if self.source.is_none() {
-            return;
-        }
+    /// Returns the view to start again with, where the size needs a new start.
+    fn follow_view(&mut self) -> Option<String> {
+        self.source.as_ref()?;
         self.lift_rate_limit();
         let settled = self
             .viewed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take_if(|(_, at)| at.elapsed() >= VIEW_SETTLES);
-        let Some((view, _)) = settled else {
-            return;
-        };
+        let (view, _) = settled?;
         let long = |(width, height): (u32, u32)| f64::from(width.max(height).max(1));
         let share = *self.share.get_or_insert_with(|| (long(self.allowed) / long(view)).min(1.0));
-        let Some(size) = picture_size(self.allowed, share, view, self.now) else {
-            return;
-        };
+        let size = picture_size(self.allowed, share, view, self.now)?;
         if self.restart {
-            // KWin removes the old display as our connection closes, and the
-            // app connects to the new start.
-            let view = format!("{}x{} {share}", size.0, size.1);
-            let failed = start_again(|command| _ = command.env(NEW_VIEW, view).env_remove(SECOND_TRY));
-            eprintln!("[wbeam] cannot change the size of the display: {failed}");
-            self.restart = false;
-            self.source = None;
-            return;
+            return Some(format!("{}x{} {share}", size.0, size.1));
         }
         // The new size gets the display's own refresh rate, then the higher limit.
         self.ask(size, self.fps);
         (self.lift, self.lifted) = (None, false);
         let _ = self.encoder.send(size);
         self.now = size;
+        None
     }
 }
 
