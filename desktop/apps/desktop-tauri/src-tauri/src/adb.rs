@@ -1120,6 +1120,8 @@ pub(crate) fn adb_prepare_connect(serial: &str, stream_port: u16, key: &str) -> 
         }
     }
 
+    // After `start-server`, which leaves a server that already listens alone.
+    crate::adb_server_is_ours()?;
     let launch = launch_app(serial, stream_port, Some(key), true).map_err(|e| {
         crate::connect_log(serial, stream_port, &format!("adb launch failed: {e}"));
         format!("@launch-failed|{e}")

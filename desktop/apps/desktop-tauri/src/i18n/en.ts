@@ -357,6 +357,7 @@ export const en = {
   "native.service-files": "The service settings could not be saved: {detail}",
   "native.device-not-ready": "The device is not ready. Reconnect it and tap Allow on its screen.",
   "native.usb-connect-failed": "The device did not switch over. Unplug the cable, plug it in again and connect. If that fails, switch on USB debugging instead.",
+  "native.adb-not-ours": "Another user of this computer runs adb, the program that talks to Android devices, so WayBeam sent nothing secret through it. Ask them to log out, or restart the computer, then try again.",
   "native.no-tunnel": "The connection to the device could not be set up. Reconnect it and try again.",
   "native.launch-failed": "The app on the device could not be opened. Unlock the device and try again. {detail}",
   "native.adb": "Talking to the device failed. Reconnect it and try again. ({detail})",

@@ -381,14 +381,39 @@ fn held_by_another_account(port: u16, own: &Path) -> bool {
     let Ok(user) = fs::metadata(own).map(|dir| dir.uid()) else {
         return false;
     };
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .filter_map(|table| fs::read_to_string(table).ok())
-        .any(|table| others_listen(&table, port, user))
+    listening_tables().any(|table| others_listen(&table, port, &[user], &[]))
 }
 
-/// `table` is the text of /proc/net/tcp or tcp6.
-fn others_listen(table: &str, port: u16, user: u32) -> bool {
+fn listening_tables() -> impl Iterator<Item = String> {
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|table| fs::read_to_string(table).ok())
+}
+
+/// Before a key or a pairing code goes through adb: its server, which another
+/// account can start first, gets everything that adb is given. Root's and our
+/// own are fine.
+pub(crate) fn adb_server_is_ours() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|port| port.parse().ok());
+    match fs::metadata("/proc/self") {
+        Ok(process) => adb_server_of(listening_tables(), port.unwrap_or(5037), process.uid()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn adb_server_of(
+    mut tables: impl Iterator<Item = String>, port: u16, user: u32,
+) -> Result<(), String> {
+    // adb also tries ::1 when nothing answers on 127.0.0.1.
+    const IPV6_LOOPBACK: &str = "00000000000000000000000001000000";
+    if tables.any(|table| others_listen(&table, port, &[user, 0], &[IPV6_LOOPBACK])) {
+        return Err("@adb-not-ours".to_string());
+    }
+    Ok(())
+}
+
+/// `table` is the text of /proc/net/tcp or tcp6, `also` further addresses that
+/// count besides the ones that reach 127.0.0.1.
+fn others_listen(table: &str, port: u16, trusted: &[u32], also: &[&str]) -> bool {
     // 127.0.0.1, any address, any IPv6 address and 127.0.0.1 as IPv6.
     const HERE: [&str; 4] = [
         "0100007F",
@@ -402,15 +427,15 @@ fn others_listen(table: &str, port: u16, user: u32) -> bool {
             return false;
         };
         fields.get(3) == Some(&"0A")
-            && HERE.contains(&address)
+            && (HERE.contains(&address) || also.contains(&address))
             && u16::from_str_radix(at, 16) == Ok(port)
-            && fields.get(7).and_then(|owner| owner.parse().ok()) != Some(user)
+            && !fields.get(7).and_then(|owner| owner.parse().ok()).is_some_and(|owner| trusted.contains(&owner))
     })
 }
 
 #[cfg(test)]
 mod panel_io_tests {
-    use super::{append_log_line, curl, curl_for, others_listen, prune_logs};
+    use super::{adb_server_of, append_log_line, curl, curl_for, others_listen, prune_logs};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -478,10 +503,23 @@ mod panel_io_tests {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n\
                      \x20 0: 0100007F:1389 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001\n\
                      \x20 1: 0100007F:1388 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1001\n";
-        assert!(others_listen(table, 5001, 1000));
-        assert!(!others_listen(table, 5001, 1001));
+        assert!(others_listen(table, 5001, &[1000], &[]));
+        assert!(!others_listen(table, 5001, &[1001], &[]));
         // A connection of theirs is no listener.
-        assert!(!others_listen(table, 5000, 1000));
+        assert!(!others_listen(table, 5000, &[1000], &[]));
+    }
+
+    #[test]
+    fn a_secret_never_goes_to_an_adb_server_of_another_account() {
+        let listening = |address: &str, owner: u32| {
+            let line = format!("0: {address}:13AD 00:0 0A 0:0 0:0 0 {owner} 0 1");
+            adb_server_of(std::iter::once(format!("header\n {line}\n")), 5037, 1000)
+        };
+        for address in ["0100007F", "00000000", "00000000000000000000000001000000"] {
+            assert_eq!(listening(address, 1001), Err("@adb-not-ours".to_string()), "{address}");
+            assert_eq!(listening(address, 1000), Ok(()), "our own");
+            assert_eq!(listening(address, 0), Ok(()), "root's");
+        }
     }
 
     #[test]

@@ -362,6 +362,7 @@ export const pl: Catalogue = {
   "native.service-files": "Nie udało się zapisać ustawień usługi: {detail}",
   "native.device-not-ready": "Urządzenie nie jest gotowe. Podłącz je ponownie i stuknij Zezwól na jego ekranie.",
   "native.usb-connect-failed": "Urządzenie się nie przełączyło. Odłącz kabel, podłącz go ponownie i połącz. Jeśli to nie pomoże, włącz debugowanie USB.",
+  "native.adb-not-ours": "Inny użytkownik tego komputera ma uruchomiony adb, program do łączenia z urządzeniami z Androidem, więc WayBeam nie przekazał przez niego niczego poufnego. Poproś go o wylogowanie albo uruchom komputer ponownie i spróbuj jeszcze raz.",
   "native.no-tunnel": "Nie udało się zestawić połączenia z urządzeniem. Podłącz je ponownie i spróbuj jeszcze raz.",
   "native.launch-failed": "Nie udało się otworzyć aplikacji na urządzeniu. Odblokuj je i spróbuj jeszcze raz. {detail}",
   "native.adb": "Komunikacja z urządzeniem się nie udała. Podłącz je ponownie i spróbuj jeszcze raz. ({detail})",
