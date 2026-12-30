@@ -1,5 +1,4 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import Loader2 from "lucide-solid/icons/loader-2";
 import MonitorUp from "lucide-solid/icons/monitor-up";
 import Plus from "lucide-solid/icons/plus";
@@ -267,9 +266,8 @@ export default function App() {
         const name = await api.getHostName();
         if (disposed) return;
         if (name) setHostName(name);
-        await getCurrentWindow().setTitle(`${APP_NAME} - ${name}`);
       } catch {
-        // The window title is optional.
+        // The subtitle then leaves the computer's name out.
       }
       if (disposed) return;
       await session.refreshSnapshot();

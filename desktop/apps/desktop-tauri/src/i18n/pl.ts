@@ -280,6 +280,8 @@ export const pl: Catalogue = {
   "wifi.qrButton": "Sparuj kodem QR",
   "wifi.qrHint": "Na urządzeniu otwórz Debugowanie bezprzewodowe, stuknij „Sparuj urządzenie za pomocą kodu QR” i zeskanuj ten kod.",
   "wifi.qrLabel": "Kod QR do parowania",
+  "wifi.needAddress": "Wpisz adres razem z portem, tak jak pokazuje urządzenie.",
+  "wifi.needCode": "Wpisz sześć cyfr kodu.",
   "wifi.pairTitle": "1. Sparuj, tylko za pierwszym razem",
   "wifi.pairHint": "Na urządzeniu otwórz Debugowanie bezprzewodowe i stuknij „Sparuj urządzenie za pomocą kodu parowania”.",
   "wifi.address": "Adres IP i port",

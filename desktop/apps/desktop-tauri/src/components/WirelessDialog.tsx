@@ -33,6 +33,16 @@ export function WirelessDialog(props: {
   let codeInput!: HTMLInputElement;
   const [error, setError] = createSignal<{ step: Step; text: string } | null>(null);
 
+  // Why a button is disabled, empty when it is not.
+  const pairMissing = () => {
+    if (!isWirelessAddress(pairAddress())) return t("wifi.needAddress");
+    return isPairingCode(code()) ? "" : t("wifi.needCode");
+  };
+  const connectMissing = () => isWirelessAddress(address()) ? "" : t("wifi.needAddress");
+  // What a screen reader reads with a field: the failure, or what is missing.
+  const described = (step: "pair" | "connect", missing: string) =>
+    error()?.step === step ? `${step}-error` : missing ? `${step}-missing` : undefined;
+
   const message = (err: unknown) => err instanceof Error ? err.message : String(err);
   const found = () => services().filter((service) => !isInUse(service, props.devices));
   const nameOf = (service: WirelessService) =>
@@ -222,6 +232,8 @@ export function WirelessDialog(props: {
                 <input
                   id="pair-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:37123"
                   value={pairAddress()} onInput={(e) => setPairAddress(e.currentTarget.value)}
+                  aria-describedby={described("pair", pairMissing())}
+                  aria-invalid={error()?.step === "pair" || (!!pairAddress() && !isWirelessAddress(pairAddress()))}
                 />
               </label>
               <label>
@@ -229,12 +241,15 @@ export function WirelessDialog(props: {
                 <input
                   ref={codeInput} id="pair-code" inputmode="numeric" autocomplete="off" maxlength={6} placeholder="123456"
                   value={code()} onInput={(e) => setCode(e.currentTarget.value)}
+                  aria-describedby={described("pair", pairMissing())}
+                  aria-invalid={error()?.step === "pair" || (!!code() && !isPairingCode(code()))}
                 />
               </label>
             </div>
-            <Show when={error()?.step === "pair"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
+            <Show when={error()?.step === "pair"}><p class="notice bad" id="pair-error" role="alert">{error()?.text}</p></Show>
             <Show when={paired()}><p class="notice ok" role="status">{t("wifi.paired")}</p></Show>
-            <button class="btn" type="submit" disabled={!!busy() || !isWirelessAddress(pairAddress()) || !isPairingCode(code())}>
+            <Show when={pairMissing()}><p class="hint" id="pair-missing">{pairMissing()}</p></Show>
+            <button class="btn" type="submit" disabled={!!busy() || !!pairMissing()} aria-describedby={described("pair", pairMissing())}>
               <Show when={busy() === "pair"}><Loader2 size={16} class="spinning" /></Show>
               {t("wifi.pair")}
             </button>
@@ -249,15 +264,21 @@ export function WirelessDialog(props: {
                 <input
                   ref={connectInput} id="connect-address" inputmode="url" autocomplete="off" spellcheck={false} placeholder="192.168.1.20:41234"
                   value={address()} onInput={(e) => setAddress(e.currentTarget.value)}
+                  aria-describedby={described("connect", connectMissing())}
+                  aria-invalid={error()?.step === "connect" || (!!address() && !!connectMissing())}
                 />
               </label>
             </div>
-            <Show when={error()?.step === "connect"}><p class="notice bad" role="alert">{error()?.text}</p></Show>
+            <Show when={error()?.step === "connect"}><p class="notice bad" id="connect-error" role="alert">{error()?.text}</p></Show>
+            <Show when={connectMissing()}><p class="hint" id="connect-missing">{connectMissing()}</p></Show>
           </form>
         </div>
         <div class="dialog-actions">
           <button class="btn" type="button" onClick={() => props.onClose()} disabled={!!busy()}>{t("wifi.close")}</button>
-          <button class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !isWirelessAddress(address())}>
+          <button
+            class="btn primary" type="submit" form="wireless-connect" disabled={!!busy() || !!connectMissing()}
+            aria-describedby={described("connect", connectMissing())}
+          >
             <Show when={busy() === "connect"}><Loader2 size={16} class="spinning" /></Show>
             {t("wifi.connect")}
           </button>

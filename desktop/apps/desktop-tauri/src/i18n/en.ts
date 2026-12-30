@@ -275,6 +275,8 @@ export const en = {
   "wifi.qrButton": "Pair with a QR code",
   "wifi.qrHint": "On the device open Wireless debugging, tap “Pair device with QR code” and scan this.",
   "wifi.qrLabel": "QR code for pairing",
+  "wifi.needAddress": "Type the address with its port, as the device shows it.",
+  "wifi.needCode": "Type the six digits of the code.",
   "wifi.pairTitle": "1. Pair, only the first time",
   "wifi.pairHint": "On the device, open Wireless debugging and tap “Pair device with pairing code”.",
   "wifi.address": "IP address and port",

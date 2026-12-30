@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,8 +276,32 @@ fn session_logs() -> &'static SessionLogs {
         let _ = fs::write(&counter_file, format!("{next}"));
         let run_id = format!("{:04}", next);
 
+        // This run adds two files, and each may set one aside.
+        prune_logs(&dir, 16, &counter_file);
         SessionLogs { stamp, run_id, dir }
     })
+}
+
+/// Every run starts new log files; only the newest `keep` earlier ones stay.
+/// Their names start with the time. Other files in the folder are not touched.
+fn prune_logs(dir: &Path, keep: usize, counter_file: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut logs = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
+        let ours = name.starts_with(|c: char| c.is_ascii_digit())
+            && (name.contains(".ui.") || name.contains(".connect."))
+            && (name.ends_with(".log") || name.ends_with(".log.1"));
+        if ours {
+            logs.push(path);
+        } else if name.starts_with(".run.") && name.ends_with(".counter") && path != counter_file {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    logs.sort();
+    for path in &logs[..logs.len().saturating_sub(keep)] {
+        let _ = fs::remove_file(path);
+    }
 }
 
 pub(crate) fn session_log_dir() -> PathBuf {
@@ -330,7 +355,7 @@ fn curl_for(runtime_dir: Option<&Path>) -> Command {
 
 #[cfg(test)]
 mod panel_io_tests {
-    use super::{append_log_line, curl, curl_for};
+    use super::{append_log_line, curl, curl_for, prune_logs};
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -347,6 +372,29 @@ mod panel_io_tests {
         assert!(current.len() <= 100 && before.len() <= 100, "{} {}", current.len(), before.len());
         assert!(current.ends_with("line number 29\n"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_logs_go_and_other_files_stay() {
+        let dir = std::env::temp_dir().join(format!("wbeam-prune-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 10..25 {
+            std::fs::write(dir.join(format!("203001{day}-000000.ui.0001.log")), "x").unwrap();
+            std::fs::write(dir.join(format!("203001{day}-000000.connect.0001.log")), "x").unwrap();
+        }
+        for other in ["build.log", "20300101-000000.daemon.txt", ".run.20300101.counter", ".run.20300124.counter"] {
+            std::fs::write(dir.join(other), "x").unwrap();
+        }
+        prune_logs(&dir, 16, &dir.join(".run.20300124.counter"));
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left.len(), 16 + 3, "{left:?}");
+        assert!(left.contains(&"20300124-000000.ui.0001.log".to_string()));
+        assert!(!left.contains(&"20300110-000000.ui.0001.log".to_string()));
+        assert!(!left.contains(&".run.20300101.counter".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1274,6 +1322,9 @@ fn main() {
             }
         }))
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(branding::APP_NAME);
+            }
             // The window starts invisible, so that a hidden start never flashes it.
             if !std::env::args().any(|argument| argument == background::HIDDEN) {
                 background::show(app.handle());

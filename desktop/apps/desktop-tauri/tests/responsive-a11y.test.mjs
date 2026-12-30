@@ -61,5 +61,17 @@ test("only the state title announces itself, not the figures that change every s
 test("the wireless Connect button sits outside the body and submits its form", () => {
   const wireless = read("../src/components/WirelessDialog.tsx");
   assert.match(wireless, /<form id="wireless-connect" onSubmit=\{connect\}>/);
-  assert.match(wireless, /<button class="btn primary" type="submit" form="wireless-connect"/);
+  assert.match(wireless, /<button\s+class="btn primary" type="submit" form="wireless-connect"/);
+});
+
+
+test("a failed or incomplete step of the Wi-Fi window is read with its fields", () => {
+  const wireless = read("../src/components/WirelessDialog.tsx");
+  for (const step of ["pair", "connect"]) {
+    assert.match(wireless, new RegExp(`id="${step}-error" role="alert"`));
+    assert.match(wireless, new RegExp(`id="${step}-missing"`));
+  }
+  // Both pairing fields, the address to connect to, and both buttons.
+  assert.equal(wireless.match(/aria-describedby=\{described\("pair"/g).length, 3);
+  assert.equal(wireless.match(/aria-describedby=\{described\("connect"/g).length, 2);
 });
