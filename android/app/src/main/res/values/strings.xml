@@ -3,7 +3,7 @@
     <string name="screen_looking_title">Looking for the computer</string>
     <string name="screen_looking_text">This can take a few seconds.</string>
     <string name="screen_not_found_title">Computer not found</string>
-    <string name="screen_not_found_text">Check that the %1$s service is running on the computer and that the cable or wireless debugging is connected.</string>
+    <string name="screen_not_found_text">On the computer, press Extend desktop or Mirror a screen in %1$s. This device then connects by itself. If it does not, check the cable or wireless debugging.</string>
     <string name="screen_versions_title">App and computer versions differ</string>
     <string name="screen_versions_text">Update the app from %1$s on the computer.</string>
     <string name="screen_idle_title">Connected to %2$s</string>

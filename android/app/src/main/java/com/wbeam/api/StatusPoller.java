@@ -19,7 +19,8 @@ public final class StatusPoller {
     private static final long STATUS_POLL_RECONNECT_MAX_MS = 2_000L;
     private static final long STATUS_POLL_STREAMING_MS     = 1_200L;
     private static final long STATUS_POLL_IDLE_MS          = 3_000L;
-    private static final long STATUS_POLL_OFFLINE_MS       = 5_000L;
+    /** Short, so that the app connects as soon as the computer has set up the port again. */
+    private static final long STATUS_POLL_OFFLINE_MS       = 1_000L;
     /** After a failed poll that has not taken the computer offline yet. */
     private static final long STATUS_POLL_FAILING_MS       = 1_000L;
     // /health is mostly static (service + revision), so keep it much less frequent.
@@ -55,7 +56,8 @@ public final class StatusPoller {
         @Override
         public void run() {
             pollAsync();
-            uiHandler.postDelayed(this, nextPollDelayMs());
+            uiHandler.postDelayed(this, delayMs(daemonReachable, offlineDecider.isFailing(),
+                    daemonState, countConnectingPolls()));
         }
     };
 
@@ -192,33 +194,41 @@ public final class StatusPoller {
         boolean wasReachable = daemonReachable;
         daemonReachable = false;
         daemonState     = STATE_DISCONNECTED;
-        loggedStatus    = "";
         nextHealthPollAtMs = 0L;
-        Log.w(TAG, "daemon poll failed api=" + HostApiClient.API_BASE + ": " + e);
+        // Once, not again every second while the computer stays away.
+        if (!STATE_DISCONNECTED.equals(loggedStatus)) {
+            loggedStatus = STATE_DISCONNECTED;
+            Log.w(TAG, "daemon poll failed api=" + HostApiClient.API_BASE + ": " + e);
+        }
         callbacks.onDaemonOffline(wasReachable, e);
     }
 
-    private long nextPollDelayMs() {
-        if (!daemonReachable) {
+    /** How many polls in a row have seen a session that is on its way, this one not counted. */
+    private int countConnectingPolls() {
+        int before = reconnectPollCount;
+        reconnectPollCount = isConnecting(daemonState) ? before + 1 : 0;
+        return before;
+    }
+
+    private static boolean isConnecting(String state) {
+        return STATE_CONNECTING.equals(state)
+                || STATE_STARTING.equals(state)
+                || STATE_RECONNECTING.equals(state);
+    }
+
+    static long delayMs(boolean reachable, boolean failing, String state, int connectingPolls) {
+        if (!reachable) {
             return STATUS_POLL_OFFLINE_MS;
         }
-        if (offlineDecider.isFailing()) {
+        if (failing) {
             return STATUS_POLL_FAILING_MS;
         }
-        if (STATE_CONNECTING.equals(daemonState)
-                || STATE_STARTING.equals(daemonState)
-                || STATE_RECONNECTING.equals(daemonState)) {
+        if (isConnecting(state)) {
             // Exponential backoff: 200 → 400 → 800 → 1600 → 2000 (capped)
-            long delay = Math.min(
-                    STATUS_POLL_RECONNECT_MS << Math.min(reconnectPollCount, 4),
+            return Math.min(
+                    STATUS_POLL_RECONNECT_MS << Math.min(connectingPolls, 4),
                     STATUS_POLL_RECONNECT_MAX_MS);
-            reconnectPollCount++;
-            return delay;
         }
-        reconnectPollCount = 0;
-        if (STATE_STREAMING.equals(daemonState)) {
-            return STATUS_POLL_STREAMING_MS;
-        }
-        return STATUS_POLL_IDLE_MS;
+        return STATE_STREAMING.equals(state) ? STATUS_POLL_STREAMING_MS : STATUS_POLL_IDLE_MS;
     }
 }
