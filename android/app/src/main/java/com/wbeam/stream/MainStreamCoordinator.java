@@ -5,6 +5,7 @@ import android.view.Surface;
 import android.view.SurfaceView;
 
 import com.wbeam.ClientMetricsSample;
+import com.wbeam.api.AuxSink;
 import com.wbeam.api.StatusListener;
 import com.wbeam.input.MessageSender;
 
@@ -15,7 +16,7 @@ import com.wbeam.input.MessageSender;
 public final class MainStreamCoordinator {
     private static final String TAG = "WBeamStream";
 
-    public interface Listener {
+    public interface Listener extends AuxSink {
         void onPlayerStatus(String state, String info);
 
         /** Called on the player thread. */
@@ -112,6 +113,16 @@ public final class MainStreamCoordinator {
         @Override
         public void onVideoSize(int width, int height) {
             postWhilePlaying(() -> frameFitter.onVideoSize(width, height));
+        }
+
+        @Override
+        public void onClipboard(String text) {
+            postWhilePlaying(() -> listener.onClipboard(text));
+        }
+
+        @Override
+        public void onAudio(long timeMs, byte[] opusPacket) {
+            listener.onAudio(timeMs, opusPacket);
         }
 
         @Override

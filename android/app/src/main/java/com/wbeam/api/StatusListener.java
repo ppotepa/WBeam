@@ -3,7 +3,7 @@ package com.wbeam.api;
 import com.wbeam.ClientMetricsSample;
 
 /** What the player reports, on its own threads. */
-public interface StatusListener {
+public interface StatusListener extends AuxSink {
     /** Player state or info changed. */
     void onStatus(String state, String info);
 

@@ -1,7 +1,11 @@
 package com.wbeam.stream;
 
+import com.wbeam.api.AuxSink;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.util.Arrays;
 
 /**
  * What the computer sends: one HELLO, then frames, all numbers big-endian.
@@ -10,7 +14,8 @@ import java.io.InputStream;
  * height u16, fps u16 and two spare bytes.
  *
  * <p>Frame: magic "WBTP", version u8, flags u8, seq u32, capture time u64, payload length u32,
- * then the payload.
+ * then the payload. A frame with the AUX flag is no picture: its payload is a kind u8 and data,
+ * its seq is 0 and it is not counted.
  */
 final class WbtpProtocol {
     static final int HELLO_HEADER_SIZE = 16;
@@ -20,6 +25,11 @@ final class WbtpProtocol {
     private static final int HELLO_VERSION = 3;
     private static final int FRAME_MAGIC = 0x57425450; // "WBTP"
     private static final int FRAME_FLAG_KEYFRAME = 0x02;
+    private static final int FRAME_FLAG_AUX = 0x08;
+    private static final int AUX_CLIPBOARD = 1;
+    private static final int AUX_AUDIO = 2;
+    /** Far more than a clipboard text or a sound packet; anything larger is passed over. */
+    private static final int AUX_MAX_LENGTH = 1024 * 1024;
 
     private WbtpProtocol() {
     }
@@ -61,9 +71,25 @@ final class WbtpProtocol {
             throw new IOException("WBTP: bad frame magic 0x" + Integer.toHexString(magic) + " – resync failed");
         }
         return new FrameHeader(
+                (hdrBuf[5] & FRAME_FLAG_AUX) != 0,
                 (hdrBuf[5] & FRAME_FLAG_KEYFRAME) != 0,
                 u32(hdrBuf, 6) & 0xFFFFFFFFL,
                 u32(hdrBuf, 18));
+    }
+
+    /** Reads the payload of an AUX frame and hands it on; an unknown kind is dropped. */
+    static void readAux(InputStream input, int payloadLen, AuxSink sink) throws IOException {
+        if (payloadLen > AUX_MAX_LENGTH) {
+            WbtpFrameIo.skipFully(input, new byte[4096], payloadLen);
+            return;
+        }
+        byte[] data = new byte[payloadLen];
+        WbtpFrameIo.readFully(input, data, payloadLen);
+        if (payloadLen >= 1 && data[0] == AUX_CLIPBOARD) {
+            sink.onClipboard(new String(data, 1, payloadLen - 1, Charset.forName("UTF-8")));
+        } else if (payloadLen > 5 && data[0] == AUX_AUDIO) {
+            sink.onAudio(u32(data, 1) & 0xFFFFFFFFL, Arrays.copyOfRange(data, 5, payloadLen));
+        }
     }
 
     private static int u16(byte[] data, int at) {
@@ -92,11 +118,13 @@ final class WbtpProtocol {
     }
 
     static final class FrameHeader {
+        final boolean aux;
         final boolean frameIsKey;
         final long seqU32;
         final int payloadLen;
 
-        FrameHeader(boolean frameIsKey, long seqU32, int payloadLen) {
+        FrameHeader(boolean aux, boolean frameIsKey, long seqU32, int payloadLen) {
+            this.aux = aux;
             this.frameIsKey = frameIsKey;
             this.seqU32 = seqU32;
             this.payloadLen = payloadLen;

@@ -207,6 +207,11 @@ final class FramedVideoDecodeLoop {
             long seqU32 = frameHeader.seqU32;
             int payloadLen = frameHeader.payloadLen;
             WbtpPayloadBuffer.validatePayloadLength(payloadLen, PAYLOAD_HARD_CAP);
+            if (frameHeader.aux) {
+                // No picture: it has no number and counts as nothing.
+                WbtpProtocol.readAux(input, payloadLen, statusListener);
+                continue;
+            }
             maxPayloadSeen = Math.max(maxPayloadSeen, payloadLen);
 
             if (expectedSeq < 0) {
