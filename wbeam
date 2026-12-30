@@ -7,6 +7,9 @@ ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$ROOT_DIR/host/scripts/wbeam_config.sh"
 wbeam_load_config "$ROOT_DIR"
 
+# Where rustup puts cargo: a terminal that was open during its installation does not know it yet.
+command -v cargo >/dev/null 2>&1 || PATH="$PATH:$HOME/.cargo/bin"
+
 # A package has no sources, but a finished app.
 INSTALLED_MODE=0
 if [[ -f "$ROOT_DIR/VERSION.txt" ]]; then INSTALLED_MODE=1; fi

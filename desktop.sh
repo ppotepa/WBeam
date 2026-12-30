@@ -5,6 +5,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PANEL_DIR="$ROOT_DIR/desktop/apps/desktop-tauri"
 export WBEAM_ROOT="$ROOT_DIR"
+# Where rustup puts cargo: a terminal that was open during its installation does not know it yet.
+command -v cargo >/dev/null 2>&1 || PATH="$PATH:$HOME/.cargo/bin"
 
 mode=release
 case "${1:-}" in

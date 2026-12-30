@@ -36,6 +36,18 @@ if WBEAM_TEST_CURL_FAILURE=1 "$runtime/wbeam" status 2> "$tmp/status.err"; then 
 grep -Fq 'press Turn on' "$tmp/status.err"
 rm "$runtime/VERSION.txt"
 
+# Right after rustup, its programs are not on the path of the open terminal yet.
+mkdir -p "$tmp/plain" "$tmp/rustup/.cargo/bin"
+for program in bash sh cat dirname readlink sed head tee tr git id awk; do
+  ln -s "$(command -v "$program")" "$tmp/plain/$program"
+done
+printf '#!/bin/sh\nexit 0\n' > "$tmp/plain/pkg-config"
+printf '#!/bin/sh\necho "stand-in cargo $*"\n' > "$tmp/rustup/.cargo/bin/cargo"
+chmod +x "$tmp/plain/pkg-config" "$tmp/rustup/.cargo/bin/cargo"
+HOME="$tmp/rustup" PATH="$tmp/plain" "$runtime/wbeam" host build > "$tmp/host-build.log"
+grep -Fq 'stand-in cargo build' "$tmp/host-build.log"
+rm "$runtime/.wbeam_build_version"
+
 # Uninstall takes the panel's data too; its preview takes nothing and says so.
 printf '#!/bin/sh\n' > "$tmp/bin/systemctl"
 cp "$tmp/bin/systemctl" "$tmp/bin/sudo"
