@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::sleep;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 use wbeamd_api::{
     valid_values, validate_config_with_presets, ActiveConfig, BaseResponse, ClientMetricsRequest,
     ClientMetricsResponse, ConfigPatch, EffectiveRuntimeConfig, ErrorResponse, HealthResponse,
@@ -59,7 +59,6 @@ const DEVICE_GONE_AFTER: Duration = Duration::from_secs(15);
 /// How often adb is asked about the device of a stream without a client.
 const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const EFFECTIVE_RUNTIME_PREFIX: &str = "[wbeam-effective]";
-const INSTALLED_STREAMER_BIN: &str = "/usr/local/bin/wbeamd-streamer";
 const EVDI_FEATURE_MISSING_MARKER: &str =
     "capture_backend=evdi requires wbeamd-streamer to be built with --features evdi";
 
@@ -1911,38 +1910,25 @@ impl DaemonCore {
         // owning the same port never grants permission to terminate a process.
     }
 
+    /// The streamer of an installed package is in `<root>/bin`, the one of a
+    /// source checkout in its build directory.
     fn rust_streamer_bin_path(&self) -> Result<PathBuf, CoreError> {
-        if !wbeam_setting_bool(&self.settings, "WBEAM_USE_RUST_STREAMER", true) {
-            warn!("WBEAM_USE_RUST_STREAMER=false is no longer supported; using Rust streamer");
+        let installed = self.root.join("bin/wbeamd-streamer");
+        let built = self.root.join("host/rust/target/release/wbeamd-streamer");
+        let streamer = match wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN") {
+            Some(path) => PathBuf::from(path),
+            None if installed.exists() => installed.clone(),
+            None => built.clone(),
+        };
+        if streamer.exists() {
+            return Ok(streamer);
         }
-        let default_streamer_bin = self.root.join("host/rust/target/release/wbeamd-streamer");
-        let installed_streamer_bin = PathBuf::from(INSTALLED_STREAMER_BIN);
-        let rust_streamer_bin = wbeam_setting(&self.settings, "WBEAM_RUST_STREAMER_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                if default_streamer_bin.exists() {
-                    default_streamer_bin.clone()
-                } else if installed_streamer_bin.exists() {
-                    installed_streamer_bin.clone()
-                } else {
-                    default_streamer_bin.clone()
-                }
-            });
-        if rust_streamer_bin.exists() {
-            return Ok(rust_streamer_bin);
-        }
-
-        error!(
-            requested_path = %rust_streamer_bin.display(),
-            default_path = %default_streamer_bin.display(),
-            installed_path = %installed_streamer_bin.display(),
-            "rust streamer binary not found – run `./wbeam host build` to build it"
-        );
         Err(CoreError::Spawn(format!(
-            "rust streamer binary not found: {} (checked {} and {}; run `./wbeam host build`)",
-            rust_streamer_bin.display(),
-            default_streamer_bin.display(),
-            installed_streamer_bin.display()
+            "The WayBeam streamer was not found at {} (looked in {} and {}). \
+             Install WayBeam again, or in a source checkout run `./waybeam host build`.",
+            streamer.display(),
+            installed.display(),
+            built.display()
         )))
     }
 

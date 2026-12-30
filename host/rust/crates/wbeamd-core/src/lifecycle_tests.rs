@@ -13,6 +13,17 @@ const STARTED: &str = r#"echo 'WBEAM_EVENT:{"event":"streaming_started"}'"#;
 const STREAMS: &str = "exec sleep 30";
 const CONTROL_PORT: u16 = 5901;
 
+fn gnome_wayland() -> HostFacts {
+    HostFacts {
+        os: HostOs::Linux,
+        session: SessionKind::Wayland,
+        desktop: DesktopFlavor::Gnome,
+        is_remote: false,
+        display: None,
+        wayland_display: None,
+    }
+}
+
 fn test_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -91,14 +102,6 @@ impl Session {
                  {body}"
             ),
         );
-        let facts = HostFacts {
-            os: HostOs::Linux,
-            session: SessionKind::Wayland,
-            desktop: DesktopFlavor::Gnome,
-            is_remote: false,
-            display: None,
-            wayland_display: None,
-        };
         let settings = HashMap::from([(
             "WBEAM_RUST_STREAMER_BIN".to_string(),
             dir.join("streamer").display().to_string(),
@@ -110,7 +113,7 @@ impl Session {
             Some(format!("test-{name}-{}", std::process::id())),
             serial.map(str::to_string),
             settings,
-            KnownHost::fixed(HostProbe::from_facts(&facts, &DefaultHostBackendResolver)),
+            KnownHost::fixed(HostProbe::from_facts(&gnome_wayland(), &DefaultHostBackendResolver)),
             Duration::from_millis(10),
         );
         Self { core, dir }
@@ -697,6 +700,30 @@ async fn a_mirror_start_forgets_the_chosen_screen_and_a_restart_keeps_it() {
     let file = session.core.restore_token_file(true);
     assert!(file.starts_with(test_dir().join("XDG_RUNTIME_DIR")));
     session.core.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_streamer_is_the_installed_one_or_else_the_one_just_built() {
+    let root = test_dir().join("streamer-places");
+    let installed = root.join("bin/wbeamd-streamer");
+    let built = root.join("host/rust/target/release/wbeamd-streamer");
+    for path in [&installed, &built] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let core = DaemonCore::with_environment(
+        root,
+        5920,
+        CONTROL_PORT,
+        Some("places".to_string()),
+        None,
+        HashMap::new(),
+        KnownHost::fixed(HostProbe::from_facts(&gnome_wayland(), &DefaultHostBackendResolver)),
+        Duration::from_secs(1),
+    );
+    assert_eq!(core.rust_streamer_bin_path().unwrap(), installed);
+    std::fs::remove_file(&installed).unwrap();
+    assert_eq!(core.rust_streamer_bin_path().unwrap(), built);
 }
 
 #[test]
