@@ -1,8 +1,8 @@
 import type { Catalogue } from "./index";
 
 export const pl: Catalogue = {
-  "app.subtitle": "Urządzenia z Androidem jako ekrany komputera {host}",
-  "app.subtitleUnknown": "Urządzenia z Androidem jako ekrany tego komputera",
+  "app.subtitle": "Android jako ekran komputera {host}",
+  "app.subtitleUnknown": "Android jako ekran tego komputera",
   "app.refresh": "Odśwież",
   "app.settings": "Ustawienia",
   "app.listStale": "Lista poniżej może być nieaktualna",

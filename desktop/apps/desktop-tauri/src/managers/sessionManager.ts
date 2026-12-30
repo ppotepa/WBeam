@@ -1,5 +1,5 @@
 import { createMemo, createSignal } from "solid-js";
-import { t } from "../i18n";
+import { language, t } from "../i18n";
 import { HostApiManager } from "./hostApiManager";
 import { isStreaming } from "./deviceView";
 import { createRefreshCoordinator } from "./refreshCoordinator";
@@ -269,7 +269,7 @@ export function createSessionManager(api: HostApiManager) {
       noteSlowStarts();
       await loadStreamStats();
       if (serviceChanged || probeChanged || devicesChanged) {
-        setUpdatedAt(new Date().toLocaleTimeString());
+        setUpdatedAt(new Date().toLocaleTimeString(language()));
       }
     },
     (busy, interactive) => {
@@ -350,7 +350,7 @@ export function createSessionManager(api: HostApiManager) {
       await work();
       // Until the new state is here, the card would offer the button that was just used.
       await Promise.all([loadServiceStatus(), loadHostProbe(), loadDevices(false, true)]);
-      setUpdatedAt(new Date().toLocaleTimeString());
+      setUpdatedAt(new Date().toLocaleTimeString(language()));
       return { ok: true, serial, action, state: "accepted" };
     } catch (err) {
       const message = actionErrorMessage(err);

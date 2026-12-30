@@ -442,7 +442,7 @@ export default function App() {
             await session.refreshSnapshot({ silent: true, forceDevices: false });
           }}
           streamsActive={streamsActive()}
-          driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== undefined}
+          driver={driverWanted(session.hostProbe(), session.devices().length) || evdi.install() !== null}
           onReport={writeReport}
           releases={{ on: releaseCheck(), newer: newRelease(), tell: tellReleases }}
           background={{
