@@ -88,7 +88,7 @@
         <item quantity="one">%1$d file is in the Downloads folder on the computer.</item>
         <item quantity="other">%1$d files are in the Downloads folder on the computer.</item>
     </plurals>
-    <string name="send_too_many">Send at most %1$d files at once. Nothing was sent.</string>
+    <string name="send_too_many">That is too many files: the most for one share is %1$d. Nothing was sent, so share fewer.</string>
     <string name="send_nothing">There is no file to send. Only files can be sent.</string>
     <string name="send_no_computer">Computer not found. Start the picture from %1$s on the computer, then share again.</string>
     <string name="send_no_picture">The picture is not running. Press Extend desktop or Mirror a screen in %1$s on the computer, then share again.</string>

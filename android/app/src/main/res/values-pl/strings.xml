@@ -85,7 +85,7 @@
         <item quantity="many">%1$d plików jest w folderze Pobrane na komputerze.</item>
         <item quantity="other">%1$d pliku jest w folderze Pobrane na komputerze.</item>
     </plurals>
-    <string name="send_too_many">Wyślij najwyżej %1$d plików naraz. Nic nie zostało wysłane.</string>
+    <string name="send_too_many">To za dużo plików: naraz można wysłać najwyżej %1$d. Nic nie zostało wysłane, udostępnij mniej.</string>
     <string name="send_nothing">Nie ma pliku do wysłania. Można wysyłać tylko pliki.</string>
     <string name="send_no_computer">Nie znaleziono komputera. Uruchom obraz z %1$s na komputerze i udostępnij jeszcze raz.</string>
     <string name="send_no_picture">Obraz nie jest uruchomiony. Na komputerze w %1$s naciśnij „Extend desktop” albo „Mirror a screen” i udostępnij jeszcze raz.</string>
