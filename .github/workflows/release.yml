@@ -1,11 +1,9 @@
-# A tag like v0.2.0 or v0.2.0-beta.1 makes a draft release with all packages.
-# A person tries the packages out and then publishes the draft.
+# By hand: scripts/local-ci.ps1 does the same on our own computer. Started for a tag
+# like v0.2.0 or v0.2.0-beta.1 it makes a draft release with all packages, which a
+# person tries out and then publishes. Started for a branch it only builds them.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
-  # Builds the packages without a release, to see that it works.
   workflow_dispatch:
 
 permissions:

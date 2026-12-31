@@ -1,9 +1,8 @@
+# By hand: scripts/local-ci.ps1 runs the same on our own computer before a push.
 name: Checks
 
 on:
-  push:
-    branches: [master, 'work/**']
-  pull_request:
+  workflow_dispatch:
   workflow_call:
 
 permissions:

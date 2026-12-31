@@ -47,9 +47,12 @@ The [Windows build and checks](WINDOWS.md#reproduce-the-build) use PowerShell an
 toolchain. The [integration report in Polish](WINDOWS_INTEGRATION_PL.md) records the tested scope.
 
 ```bash
-scripts/check.sh                 # everything that GitHub checks
+scripts/check.sh                 # all tests for Linux and Android
 scripts/check.sh host panel      # only these: scripts, panel, host, native, app
 ```
+
+`pwsh scripts/local-ci.ps1` runs all of this in containers on a Windows computer, builds and tries the packages, and
+does the Windows part too. [Make a release](RELEASING.md#the-pipeline-on-your-own-computer) describes it.
 
 A change of behaviour needs a test that fails without it. Tests must not need a device, a desktop or the network.
 

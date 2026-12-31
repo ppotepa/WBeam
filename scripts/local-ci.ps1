@@ -10,18 +10,23 @@ scripts/ci/local.sh with podman in a WSL distribution of its own, which the firs
 sets up below the build directory. See docs/RELEASING.md.
 
 .EXAMPLE
-pwsh scripts/local-ci.ps1 -BuildRoot F:\Build\WBeam\local-ci
+pwsh scripts/local-ci.ps1 -BuildRoot X:\Build\WBeam\local-ci
 The first run. The directory is kept in this checkout's git config for the next ones.
 
 .EXAMPLE
 pwsh scripts/local-ci.ps1 -Push
+
+.EXAMPLE
+pwsh scripts/local-ci.ps1 -Tag v0.2.0-beta.1 -Push -Draft
+Also pushes the tag and makes the draft release. Needs the key of the app, see docs/RELEASING.md.
 #>
 [CmdletBinding()]
 param(
     [string]$BuildRoot,
     [ValidatePattern('^v\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$')][string]$Tag,
     [ValidateSet('all','linux','windows')][string]$Only = 'all',
-    [switch]$Push
+    [switch]$Push,
+    [switch]$Draft
 )
 $ErrorActionPreference = 'Stop'
 $env:WSL_UTF8 = '1'
@@ -30,6 +35,10 @@ $rust = '1.99.0' # The same as in scripts/ci/local.sh.
 $repo = (Resolve-Path "$PSScriptRoot/..").Path
 $began = Get-Date
 if ($Push -and $Only -ne 'all') { throw '-Push needs the whole pipeline, without -Only' }
+if ($Draft) {
+    if (!$Tag -or !$Push) { throw '-Draft needs -Tag and -Push' }
+    if (!$env:WBEAM_ANDROID_KEYSTORE_PATH) { throw 'A release needs the key of the app: set the four WBEAM_ANDROID_... variables of docs/RELEASING.md' }
+}
 
 function Invoke-Native([string]$What, [scriptblock]$Command) {
     & $Command
@@ -227,5 +236,16 @@ Write-Output "Everything passed in $minutes min: $out"
 if ($Push) {
     if ((Invoke-Git rev-parse HEAD) -ne $commit) { throw 'There is a new commit since the start, so nothing was pushed' }
     Invoke-Native 'git push' { Invoke-Git push origin "${commit}:refs/heads/$branch" }
+}
+if ($Draft) {
+    $name = $Tag.Substring(1)
+    # A second run of a tag replaces its draft. What was published stays.
+    $isDraft = gh release view $Tag --repo ppotepa/WBeam --json isDraft --jq .isDraft 2>$null
+    if ($isDraft -eq 'false') { throw "$Tag is already published. Make a new tag." }
+    if ($isDraft -eq 'true') { Invoke-Native 'gh release delete' { gh release delete $Tag --repo ppotepa/WBeam --yes } }
+    Invoke-Native 'git push' { Invoke-Git push origin "${commit}:refs/tags/$Tag" }
+    $release = @($Tag, '--repo', 'ppotepa/WBeam', '--draft', '--verify-tag', '--title', "WayBeam $name", '--notes-file', "$out\notes.md")
+    if ($Tag.Contains('-')) { $release += '--prerelease' }
+    Invoke-Native 'gh release create' { gh release create @release (Get-ChildItem -LiteralPath "$out\dist" -File).FullName }
 }
 $lock.Dispose()

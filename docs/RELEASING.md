@@ -1,11 +1,41 @@
 # Make a release
 
-A version tag on GitHub starts the Linux and Android release workflow. It builds and signs the packages
-and creates a draft for manual testing. Publishing the draft also updates the package source for `apt` and `dnf`.
+The pipeline runs on our own computer. It tests the commit, builds and signs the packages, tries them out, pushes
+the branch and, for a version tag, creates a draft for manual testing. Publishing the draft also updates the package
+source for `apt` and `dnf`.
 
-The [Windows preview](WINDOWS.md) has a separate [manual workflow](../.github/workflows/windows-egui.yml).
-It builds x64 and x86 ZIP and MSI files for verification. A branch push publishes source code only.
-See [Windows packaging](../scripts/windows/PACKAGING.md) for the contents and signing requirements.
+The workflows on GitHub do the same, but only when they are [started by hand](#with-github-actions).
+See [Windows packaging](../scripts/windows/PACKAGING.md) for the contents and signing requirements of the
+[Windows preview](WINDOWS.md).
+
+## The pipeline on your own computer
+
+On Windows, with WSL 2, PowerShell 7, Python and the tools of the [Windows build](WINDOWS.md#reproduce-the-build):
+
+```powershell
+pwsh scripts/local-ci.ps1 -BuildRoot X:\Build\WBeam\local-ci   # the first time: names the directory for everything
+pwsh scripts/local-ci.ps1                                      # test the commit
+pwsh scripts/local-ci.ps1 -Push                                # and push the branch if all of it passed
+```
+
+The first run sets up a WSL distribution `wbeam-ci`, a Rust compiler and the Android tools below that directory,
+some 60 GB with all caches. It accepts Google's licences for the Android tools. Nothing else on the computer changes.
+
+| Part | What runs |
+| --- | --- |
+| `checks` | `scripts/check.sh`, each part in a container like GitHub's, and both ends of the cable tunnel |
+| `app`, `package` | The signed app, the DEB on Debian 12, the RPM on Fedora 43 |
+| `install`, `repository` | Installing, starting and removing on clean systems, also from a package source |
+| `trials` | The RPM on GNOME and Sway without a screen: picture, touch, sound, clipboard and the panel |
+| `windows` | Both architectures with tests, ZIP and MSI, both apps, and the packaged host with pretend devices |
+
+The packages, pictures of the panel, logs and `passed.json` are in `out` below the directory. Without the
+[key of the app](#1-the-key-of-the-app) a test key signs it, and `TEST-KEY.txt` says so: such packages are not for a
+release. The run names what it leaves out: KDE without a render device, and the pretend device on a virtual USB port.
+No pipeline replaces a real computer with a real device.
+
+On Linux, `sudo scripts/ci/local.sh` runs the same without the Windows part, or only some parts: `sudo
+scripts/ci/local.sh checks`. `wsl --unregister wbeam-ci` and deleting the directory remove everything again.
 
 ## Once: keys and settings
 
@@ -39,9 +69,20 @@ rm waybeam-packages.key
 Put `waybeam-keys.tar.gz.gpg` somewhere outside this computer, and write down the passwords apart from it.
 `gpg -d waybeam-keys.tar.gz.gpg | tar xzf -` brings the files back. Never add any of these files to the repository.
 
-### 4. Tell GitHub
+### 4. Tell the pipeline
 
-The secrets live in an environment called `release`:
+Name the key of the app in the PowerShell window that starts the pipeline:
+
+```powershell
+$env:WBEAM_ANDROID_KEYSTORE_PATH = 'X:\keys\waybeam-release.keystore'
+$env:WBEAM_ANDROID_KEY_ALIAS = 'waybeam'
+$env:WBEAM_ANDROID_STORE_PASSWORD = Read-Host 'Password' -MaskInput
+$env:WBEAM_ANDROID_KEY_PASSWORD = $env:WBEAM_ANDROID_STORE_PASSWORD
+```
+
+### 5. Tell GitHub
+
+The package source is still built there, and the workflow **Release** needs the same. The secrets live in an environment called `release`:
 
 ```bash
 repo=ppotepa/WBeam
@@ -76,35 +117,27 @@ the same way, allow both the main branch and the tags `v*`.
 
    In [`CHANGELOG.md`](../CHANGELOG.md), the heading is `## 0.2.0`. Test versions such as `0.2.0-beta.1` use the same
    notes unless they have a heading of their own.
-2. Commit, push, and wait until **Checks** is green.
-3. Tag and push. Test versions end in `-alpha.N`, `-beta.N` or `-rc.N` (N up to 29, for rc up to 38); a version
-   without such an end is final. The tag must fit the version from step 1.
+2. Commit, and run the pipeline with a tag. Test versions end in `-alpha.N`, `-beta.N` or `-rc.N` (N up to 29, for
+   rc up to 38); a version without such an end is final. The tag must fit the version from step 1.
 
-   ```bash
-   git tag v0.2.0-beta.1
-   git push origin v0.2.0-beta.1
+   ```powershell
+   pwsh scripts/local-ci.ps1 -Tag v0.2.0-beta.1 -Push -Draft
    ```
 
-4. The workflow **Release** builds the app, a DEB on Debian 12 and an RPM on Fedora 43, installs, starts and removes
-   them in clean systems, and makes a draft release with checksums.
-5. Try the draft on a real computer with a real device: install the package over the previous version, open the panel,
+3. When everything passed, it pushes the branch and the tag, and makes a draft release with checksums. A second run
+   replaces the draft. It refuses to replace a release that is already published; use the next number then.
+4. Try the draft on a real computer with a real device: install the package over the previous version, open the panel,
    press **Extend desktop**, then **Mirror a screen**, touch, unplug and connect again, stop.
-6. Publish the draft. The workflow **Package source** then offers the packages to `apt` and `dnf`: final versions as
+5. Publish the draft. The workflow **Package source** then offers the packages to `apt` and `dnf`: final versions as
    `stable`, the newest version of any kind as `beta`. Until the first final version there is only `beta`.
 
-To try the builds without a release, start the workflow **Release** by hand. It needs the secrets too.
+After a change in the files, take the tag of a draft away before the next run:
+`git push --delete origin v0.2.0-beta.1`.
 
-### When a run fails
+### With GitHub Actions
 
-For a fault of GitHub or of the network, use **Re-run failed jobs**. After a change in the files, move the tag:
-
-```bash
-git push --delete origin v0.2.0-beta.1
-git tag -f v0.2.0-beta.1
-git push origin v0.2.0-beta.1
-```
-
-The new run replaces the draft. It refuses to replace a release that is already published; use the next number then.
+The workflows **Checks**, **Release** and **Windows egui verification** wait for a start by hand, for example
+`gh workflow run release.yml --ref v0.2.0-beta.1`. **Release** needs the secrets, and makes a draft only for a tag.
 
 ## Take a release back
 
