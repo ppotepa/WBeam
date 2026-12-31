@@ -52,6 +52,10 @@ $env:GST_PLUGIN_SYSTEM_PATH_1_0 = "$GstRoot\lib\gstreamer-1.0"
 if ($LASTEXITCODE) {throw "GStreamer not found under $GstRoot"}
 
 function Invoke-WayBeamCargo {
+    # Compiling gives way to everything else: some tests, of this build and of
+    # one beside it, watch the clock. Programs that this one starts inherit it.
+    $compiles = $args[0] -eq 'build' -or $args -contains '--no-run'
+    [Diagnostics.Process]::GetCurrentProcess().PriorityClass = if ($compiles) {'BelowNormal'} else {'Normal'}
     if (Get-Command rtk -ErrorAction SilentlyContinue) { & rtk cargo @args }
     else { & cargo @args }
     if ($LASTEXITCODE) {throw "Cargo failed ($args)"}
@@ -71,10 +75,12 @@ if ($Arch -eq 'x86') {
     $override = & "$PSScriptRoot\prepare-wgpu-x86.ps1" -OutDir "$job\wgpu" -Manifest $desktop[1]
     $desktopFlags += @('--config', $override)
 }
+Invoke-WayBeamCargo test '--no-run' @desktopFlags @desktop
 Invoke-WayBeamCargo test @desktopFlags @desktop
 Invoke-WayBeamCargo build @desktopFlags @desktop
 $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath($HostTargetDir)
 Invoke-WayBeamCargo test @flags --manifest-path "$root\shared\protocol\rust\Cargo.toml" -p wbtp-core
+Invoke-WayBeamCargo test '--no-run' @flags @hostArgs
 Invoke-WayBeamCargo test @flags @hostArgs '--' '--test-threads=1'
 Invoke-WayBeamCargo build @flags @hostArgs
 $release = "$env:CARGO_TARGET_DIR\$target\release"
