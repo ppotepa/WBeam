@@ -48,12 +48,12 @@ foreach ($profile in 'standard', 'winegui') {
         LOCALAPPDATA = $user
         APPDATA = $user
     }
-    Start-Process -FilePath $tests.FullName -ArgumentList 'android_with_mock_adb', '--ignored' -Environment $panel `
-        -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$user\test.log" | ForEach-Object {
-        Get-Content -LiteralPath "$user\test.log"
-        if ($_.ExitCode -or !(Select-String -LiteralPath "$user\test.log" -Pattern '1 passed' -Quiet)) {
-            throw "The panel's ADB test failed for $profile"
-        }
+    # Without a pipe after it: that would go on before the program ends.
+    $test = Start-Process -FilePath $tests.FullName -ArgumentList 'android_with_mock_adb', '--ignored' -Environment $panel `
+        -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$user\test.log" -RedirectStandardError "$user\error.log"
+    Get-Content -LiteralPath "$user\test.log", "$user\error.log"
+    if ($test.ExitCode -or !(Select-String -LiteralPath "$user\test.log" -Pattern '1 passed' -Quiet)) {
+        throw "The panel's ADB test failed for $profile"
     }
 }
 
