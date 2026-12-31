@@ -10,7 +10,7 @@ See [Windows packaging](../scripts/windows/PACKAGING.md) for the contents and si
 
 ## The pipeline on your own computer
 
-On Windows, with WSL 2, PowerShell 7, Python and the tools of the [Windows build](WINDOWS.md#reproduce-the-build):
+On Windows, with WSL 2, Python, the Android SDK and the tools of the [Windows build](WINDOWS.md#reproduce-the-build):
 
 ```powershell
 pwsh scripts/local-ci.ps1 -BuildRoot X:\Build\WBeam\local-ci   # the first time: names the directory for everything
