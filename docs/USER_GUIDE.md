@@ -66,7 +66,9 @@ unlocked meanwhile. While nothing runs, the app says what to do next:
 | It starts | At once on GNOME, KDE and Sway. Elsewhere with the [EVDI driver](DRIVER.md) | At once on GNOME and KDE. Elsewhere your desktop asks which screen |
 
 You arrange the new display like any other, in your desktop's display settings (on Sway, in its configuration file).
-There you also set how large text and buttons are. GNOME and KDE remember the place for the next time.
+On GNOME, KDE and Sway its text starts as large as on the device itself, after Android's **Display size** setting; to
+change it, set the display's **Scale** there (on Sway, `swaymsg output <name> scale 1.5`, until the next start). GNOME
+and KDE remember the place and the scale for the next time.
 
 **KDE.** Right after you install WayBeam, log out and sign in again. Only then can KDE add the display.
 
@@ -85,7 +87,7 @@ new windows too, choose **Options > Make it the main screen** (GNOME and KDE), o
 picture returns by itself. When the device stays away for 15 seconds, WayBeam stops as if you had pressed **Stop**.
 
 <p align="center">
-  <img src="images/tablet-bar.png" alt="The bar over the picture with the frame rate and the Disconnect button" width="560">
+  <img src="images/tablet-bar.png" alt="The bar over the picture with the frame rate and the buttons Keyboard and Disconnect" width="560">
 </p>
 
 **Several devices.** Each has its own card. When two or more are ready, **Extend to … devices at once** appears above
@@ -113,7 +115,8 @@ near, the hand on the glass counts for nothing. For pressure, allow it once in *
 keyboard**; without it, the pen works as a mouse. On Sway it always works as a mouse.
 
 **Keyboard and mouse** that are connected to the device type and point on the computer. Shortcuts of Android itself,
-such as those with the Windows key, stay on the device. Without a keyboard, tap **Keyboard** in the bar at the top edge.
+such as those with the Windows key, stay on the device. Without a keyboard, tap **Keyboard** in the bar at the top edge. GNOME types only the characters
+that the computer's keyboard layout has; paste others from the clipboard.
 
 **The permission.** On GNOME 43 and newer, KDE Plasma 6 and Sway, fingers and keys need no permission. Pen pressure,
 and everything with the EVDI driver, does: every program that you run can then imitate a keyboard and a mouse, not
@@ -191,6 +194,7 @@ Press **Options** on the card. Changes apply the next time you start.
 | Touch does nothing | The hint under **Touch controls this computer** in **Options** says what is missing. |
 | "The Android tools on this computer (adb) are too old to pair over Wi-Fi" | See [below](#pairing-on-debian-12). |
 | The picture is dark | On Fedora, GNOME dims all screens behind its "Welcome to Fedora" window. Close that window. |
+| "Port 5001 belongs to another account on this computer" | Somebody else who is signed in runs WayBeam too. From a source checkout, run `./install-waybeam --control-port 5101 --stream-port 5100`. With a package, write the lines `WBEAM_CONTROL_PORT=5101` and `WBEAM_STREAM_PORT=5100` into `~/.config/wbeam/wbeam.conf`, then press **Start again** in the panel, or **Stop** and **Start** for the service in **Settings**. |
 
 **Speed.** WayBeam uses the video encoder of your graphics card if GStreamer offers it, and otherwise the processor.
 With the processor alone, scrolling a full screen of text can drop to a few pictures per second on a slow computer. A
@@ -221,5 +225,10 @@ sudo dnf remove waybeam        # Fedora
 adb uninstall com.wbeam        # the app, with the device connected; or remove it on the device
 ```
 
+Removing the package ends the service and the panel of everybody who still has them running. What `waybeam uninstall`
+would have removed stays in each home directory: `~/.config/wbeam`, `~/.local/state/wbeam`,
+`~/.local/share/com.wbeam.desktop`, `~/.cache/com.wbeam.desktop` and `~/.config/systemd/user/wbeam-daemon.service`.
+
 From a source checkout, run `./waybeam uninstall` and delete the directory. The EVDI driver stays, see
-[its page](DRIVER.md#remove).
+[its page](DRIVER.md#remove). The permissions are the whole computer's: another account that uses WayBeam from source
+gets them back with `./install-waybeam`, and for touch with `./waybeam deps touch install`.

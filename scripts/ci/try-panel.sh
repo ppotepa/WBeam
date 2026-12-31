@@ -2,15 +2,19 @@
 # Works the real panel on a real desktop without a screen or a device: a
 # stand-in plays adb and one device, another the little of systemd that the
 # panel uses, and the service and the picture are real.
-#   try-panel.sh ROOT [gnome|kde]     as root in a container with that desktop,
+#   try-panel.sh ROOT [gnome|kde|sway]  as root in a container with that desktop,
 #       pipewire, python3-gi, at-spi2-core, webkit2gtk4.1, pipewire-gstreamer
 #       (for screenshots) and glibc-langpack-pl. For the Wi-Fi search and the QR
-#       code also avahi, avahi-tools, android-tools and zbar. With podman add
+#       code also avahi, avahi-tools, android-tools and zbar; on Sway
+#       xdg-desktop-portal-wlr (for Mirror) and grim. With podman add
 #       --security-opt label=disable --security-opt unmask=/proc/* so that GTK
 #       can run its image loaders in their sandbox.
+#       KDE also needs a render device, as try-picture.sh says.
 # ROOT is like try-picture.sh takes it, with the panel as bin/wbeam-desktop-tauri
 # (build it as build_package.sh does, into WBEAM_PANEL_TARGET_DIR).
-# WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME only).
+# WBEAM_PANEL_SHOTS names a directory for screenshots (GNOME and Sway).
+# WBEAM_TEST_PORT_TAKEN=1 has another account's program on port 5001, and
+# tries what the panel says and whether its advice works.
 # WBEAM_TEST_PICTURES=DIR takes the pictures of docs/images into DIR instead of
 # the trial (GNOME only; see doc_pictures.py for what else that needs).
 set -Eeuo pipefail
@@ -36,6 +40,10 @@ if [[ "$(id -u)" == 0 ]]; then
   install -d -m 700 -o somebody -g somebody "/run/user/$uid"
   shots="${WBEAM_PANEL_SHOTS:-/tmp/panel-shots}"
   install -d -m 777 "$shots"
+  # Stands in for the service of another account that is signed in.
+  if [[ -n "${WBEAM_TEST_PORT_TAKEN:-}" ]]; then
+    python3 -m http.server 5001 --bind 127.0.0.1 > /dev/null 2>&1 &
+  fi
   exec setpriv --reuid somebody --regid somebody --init-groups env HOME=/home/somebody USER=somebody \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
     WBEAM_PANEL_SHOTS="$shots" bash "$0" "$@"
@@ -73,6 +81,23 @@ if [[ "$desktop" == gnome ]]; then
   if [[ -n "${WBEAM_TEST_PICTURES:-}" ]]; then gsettings set org.gnome.desktop.notifications show-banners false; fi
   gnome-shell --headless --wayland --no-x11 --virtual-monitor $monitor > "$log/shell.log" 2>&1 &
   until_true grep -qs "GNOME Shell started" "$log/shell.log"
+elif [[ "$desktop" == sway ]]; then
+  export XDG_CURRENT_DESKTOP=sway
+  echo 'output HEADLESS-1 mode 1280x1024' > "$log/sway.conf"
+  # A copy loses the capability that a container may not grant.
+  cp "$(command -v sway)" "$log/sway"
+  env -u WAYLAND_DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    "$log/sway" -c "$log/sway.conf" > "$log/shell.log" 2>&1 &
+  until_true eval 'compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" > /dev/null'
+  until_true eval 'compgen -G "$XDG_RUNTIME_DIR/wayland-?" > /dev/null'
+  SWAYSOCK="$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock")"
+  WAYLAND_DISPLAY="$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-?")")"
+  export SWAYSOCK WAYLAND_DISPLAY
+  # Stands in for the click that answers the portal's question of which screen.
+  mkdir -p ~/.config/xdg-desktop-portal-wlr
+  printf '[screencast]\nchooser_type=none\n' > ~/.config/xdg-desktop-portal-wlr/config
+  # As Sway's own configuration does, for what the bus starts, like the portal.
+  dbus-update-activation-environment --all
 else
   export XDG_CURRENT_DESKTOP=KDE QT_QPA_PLATFORM=wayland
   kwin_wayland --virtual --width 1280 --height 1024 --no-lockscreen > "$log/shell.log" 2>&1 &

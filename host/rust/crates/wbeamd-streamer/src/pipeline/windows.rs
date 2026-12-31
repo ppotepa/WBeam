@@ -115,7 +115,7 @@ fn try_h264_encoders<T>(
         }
     }
     if failures.is_empty() {
-        bail!("No supported Windows H.264 encoder found (nvh264enc/mfh264enc/x264enc/openh264enc)");
+        bail!("No supported H.264 encoder found. Check the GStreamer plugins in the Windows package.");
     }
     bail!("Windows H.264 pipeline failed ({})", failures.join("; "));
 }

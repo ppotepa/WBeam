@@ -6,6 +6,8 @@
 use std::env;
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,9 +76,13 @@ pub struct HostFacts {
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// The computer as the daemon knows it. The daemon can start before the
-/// desktop, so it looks again until it knows which desktop this is.
+/// desktop, so it looks again until it knows which desktop this is, and when
+/// another one takes its place.
 pub struct KnownHost {
     probe: Mutex<HostProbe>,
+    #[cfg(unix)]
+    /// The desktop's socket at the last look.
+    socket: Mutex<Option<SocketId>>,
     /// `None` when the answer is given and never changes.
     looked_at: Mutex<Option<Instant>>,
     looking: AtomicBool,
@@ -86,6 +92,8 @@ pub struct KnownHost {
 impl KnownHost {
     fn new(probe: HostProbe, looked_at: Option<Instant>) -> Self {
         Self {
+            #[cfg(unix)]
+            socket: Mutex::new(socket_id(&probe)),
             probe: Mutex::new(probe),
             looked_at: Mutex::new(looked_at),
             looking: AtomicBool::new(false),
@@ -162,20 +170,43 @@ impl KnownHost {
     }
 
     fn is_due(&self, probe: &HostProbe) -> bool {
-        let after = if probe.capture_mode == CaptureMode::Windows {
-            Duration::from_secs(30)
-        } else if probe.is_incomplete() {
-            LOOK_AGAIN_AFTER
-        } else {
+        let Some(at) = *lock(&self.looked_at) else {
             return false;
         };
-        lock(&self.looked_at).is_some_and(|at| at.elapsed() >= after)
+        if probe.capture_mode == CaptureMode::Windows {
+            return at.elapsed() >= Duration::from_secs(30);
+        }
+        if at.elapsed() < LOOK_AGAIN_AFTER {
+            return false;
+        }
+        #[cfg(unix)]
+        if socket_id(probe) != *lock(&self.socket) {
+            return true;
+        }
+        probe.is_incomplete()
     }
 
     fn update(&self, probe: HostProbe) {
+        #[cfg(unix)]
+        {
+            *lock(&self.socket) = socket_id(&probe);
+        }
         *lock(&self.probe) = probe;
         *lock(&self.looked_at) = Some(Instant::now());
     }
+}
+
+#[cfg(unix)]
+/// Each desktop makes its socket anew, also under the same name.
+type SocketId = (u64, i64, i64);
+
+#[cfg(unix)]
+fn socket_id(probe: &HostProbe) -> Option<SocketId> {
+    use std::os::unix::fs::MetadataExt;
+    // The name can also be a whole path.
+    let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default());
+    let socket = fs::metadata(dir.join(probe.wayland_display.as_ref()?)).ok()?;
+    Some((socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -423,6 +454,31 @@ mod known_host_tests {
         let host = KnownHost::fixed(probe(SessionKind::Tty, DesktopFlavor::Unknown));
         host.update(kde.clone());
         assert_eq!(host.get(), kde);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_desktop_in_the_place_of_the_first_is_noticed() {
+        let socket = env::temp_dir().join(format!("wbeam-desktop-{}", std::process::id()));
+        fs::write(&socket, "").unwrap();
+        let mut gnome = probe(SessionKind::Wayland, DesktopFlavor::Gnome);
+        gnome.gnome_display = true;
+        gnome.wayland_display = Some(socket.to_str().unwrap().to_string());
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let host = KnownHost::new(gnome.clone(), Some(long_ago));
+        assert!(!host.is_due(&gnome));
+        // Kept aside, so that the new file can't get the same number.
+        let gone = socket.with_extension("gone");
+        fs::rename(&socket, &gone).unwrap();
+        assert!(host.is_due(&gnome));
+        // The next desktop uses the same name.
+        fs::write(&socket, "").unwrap();
+        assert!(host.is_due(&gnome));
+        host.update(gnome.clone());
+        *lock(&host.looked_at) = Some(long_ago);
+        assert!(!host.is_due(&gnome));
+        fs::remove_file(&socket).unwrap();
+        fs::remove_file(&gone).unwrap();
     }
 }
 

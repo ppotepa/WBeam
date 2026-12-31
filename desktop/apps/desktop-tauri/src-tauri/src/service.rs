@@ -35,6 +35,8 @@ pub(crate) struct ServiceStatus {
     pub(crate) active: bool,
     pub(crate) enabled: bool,
     pub(crate) summary: String,
+    /// Another account listens on the service's port, so ours can't work.
+    pub(crate) port_taken: Option<u16>,
 }
 
 pub(crate) fn service_ready_for_device_actions() -> Result<(), String> {
@@ -61,6 +63,7 @@ pub(crate) async fn service_status() -> ServiceStatus {
             active: false,
             enabled: false,
             summary: format!("service status worker failed: {err}"),
+            port_taken: None,
         })
 }
 
@@ -77,6 +80,7 @@ pub(crate) fn service_status_blocking() -> ServiceStatus {
             active: false,
             enabled: false,
             summary: "systemctl not available".to_string(),
+            port_taken: None,
         },
         shown => {
             let text = shown
@@ -94,7 +98,7 @@ pub(crate) fn service_status_blocking() -> ServiceStatus {
         }
     };
     crate::ui_service_log_news("service_status", "ok", &status.summary);
-    status
+    ServiceStatus { port_taken: crate::taken_port(), ..status }
 }
 
 /// Reads what `systemctl show` says, a "Name=value" line for each property.
@@ -112,7 +116,7 @@ fn status_of(shown: &str, unit_file: bool) -> ServiceStatus {
         "installed={installed} active={active} enabled={enabled} state={active_state} sub_state={}",
         value("SubState")
     );
-    ServiceStatus { available: true, installed, active, enabled, summary }
+    ServiceStatus { available: true, installed, active, enabled, summary, port_taken: None }
 }
 
 pub(crate) fn systemctl_show_prop(prop: &str) -> Option<String> {
@@ -559,6 +563,7 @@ pub(crate) async fn service_install() -> Result<ServiceStatus, String> {
 
 fn service_install_blocking() -> Result<ServiceStatus, String> {
     ensure_systemctl()?;
+    crate::forget_config();
     let unit_path = unit_file_path();
     if let Some(parent) = unit_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("@service-files|{e}"))?;
@@ -600,6 +605,10 @@ fn service_update_blocking() -> Result<ServiceStatus, String> {
     let _ = systemctl_user(&["reset-failed", SERVICE_NAME]);
     let before = systemctl_show_prop("InvocationID");
     systemctl_user(&["restart", "--no-block", SERVICE_NAME])?;
+    // Nothing to wait for without its port, and the panel says why.
+    if crate::taken_port().is_some() {
+        return Ok(service_status_blocking());
+    }
     let deadline = Instant::now() + UPDATE_TIMEOUT;
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
@@ -664,6 +673,7 @@ fn service_start_blocking() -> Result<ServiceStatus, String> {
         crate::ui_service_log("service_start", "error", "service is not installed");
         return Err("@service-missing".to_string());
     }
+    crate::forget_config();
     let current = fs::read_to_string(&unit_path)
         .map_err(|e| format!("@service-files|{e}"))?;
     let expected = service_unit_content(&current);

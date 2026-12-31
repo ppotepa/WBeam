@@ -1216,10 +1216,12 @@ fn resolve_device_stream(
     ask: impl Fn(Option<&str>, u16) -> Option<StatusAnswer>,
 ) -> (u16, String, bool) {
     let fallback_port = default_stream_port_for_index(base_stream_port, control_port, idx);
+    // One from before the user chose other ports may be another account's now.
+    let ours = base_stream_port..base_stream_port.saturating_add(100);
     let preferred_port = port_map
         .get(serial)
         .copied()
-        .filter(|p| *p > 0)
+        .filter(|p| ours.contains(p))
         .unwrap_or(fallback_port);
     let stream_port = pick_unique_stream_port(preferred_port, control_port, used_ports);
 
@@ -1482,6 +1484,22 @@ mod tests {
     fn a_port_with_the_running_stream_of_another_device_is_not_taken() {
         assert_eq!(port_of_mine(None, &[]), (5003, "IDLE".to_string()));
         assert_eq!(port_of_mine(None, &[5003]), (5004, "IDLE".to_string()));
+    }
+
+    #[test]
+    fn after_other_ports_were_chosen_a_device_does_not_keep_its_old_one() {
+        let mut remembered = HashMap::from([("mine".to_string(), 5002)]);
+        let idle = |serial: Option<&str>, asked: u16| {
+            serial.map(|serial| StatusAnswer {
+                target_serial: serial.to_string(),
+                state: "IDLE".to_string(),
+                stream_port: Some(asked),
+            })
+        };
+        let (port, _, _) = resolve_device_stream(
+            "mine", 0, true, 5100, 5101, &mut remembered, &mut HashSet::new(), idle,
+        );
+        assert_eq!((port, remembered["mine"]), (5102, 5102));
     }
 
     #[test]

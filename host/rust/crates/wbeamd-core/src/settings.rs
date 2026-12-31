@@ -26,23 +26,6 @@ fn user_wbeam_dir() -> Option<PathBuf> {
     user_wbeam_config_path().and_then(|p| p.parent().map(PathBuf::from))
 }
 
-fn ensure_user_wbeam_config(root: &Path) -> Option<PathBuf> {
-    let user_cfg = user_wbeam_config_path()?;
-    if user_cfg.exists() {
-        return Some(user_cfg);
-    }
-    if let Some(parent) = user_cfg.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let template = root.join("config/wbeam.conf");
-    if template.exists() {
-        let _ = std::fs::copy(&template, &user_cfg);
-    } else {
-        let _ = std::fs::write(&user_cfg, "");
-    }
-    Some(user_cfg)
-}
-
 fn normalize_session_label(label: &str) -> String {
     label
         .chars()
@@ -58,12 +41,13 @@ fn normalize_session_label(label: &str) -> String {
 
 // NOSONAR S3776 - Config parsing needs explicit validation branches
 pub(crate) fn load_wbeam_config(root: &Path) -> HashMap<String, String> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    if let Some(user_cfg) = ensure_user_wbeam_config(root) {
-        files.push(user_cfg);
-    } else {
-        files.push(root.join("config/wbeam.conf"));
-    }
+    load_settings(user_wbeam_config_path(), root)
+}
+
+/// The user's file goes before the defaults. It is only read: a copy of the
+/// defaults in it would hide the newer ones of a later version.
+fn load_settings(user: Option<PathBuf>, root: &Path) -> HashMap<String, String> {
+    let files = user.into_iter().chain([root.join("config/wbeam.conf")]);
 
     let mut map = HashMap::new();
     for file in files {
@@ -206,4 +190,28 @@ pub(crate) fn default_config_from_presets(presets: &BTreeMap<String, ActiveConfi
         return cfg.clone();
     }
     ActiveConfig::balanced_default()
+}
+
+#[cfg(test)]
+mod user_settings_tests {
+    use super::load_settings;
+
+    #[test]
+    fn the_users_settings_go_before_the_defaults_and_stay_as_written() {
+        let home = std::env::temp_dir().join(format!("wbeam-settings-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        let defaults = "WBEAM_CONTROL_PORT=5001\nWBEAM_STREAM_PORT=5000\n";
+        std::fs::write(home.join("config/wbeam.conf"), defaults).unwrap();
+        let user = home.join("mine.conf");
+
+        let settings = load_settings(Some(user.clone()), &home);
+        assert_eq!(settings["WBEAM_CONTROL_PORT"], "5001");
+        assert!(!user.exists(), "nothing was asked for, so nothing is written");
+
+        std::fs::write(&user, "WBEAM_CONTROL_PORT=5101\n").unwrap();
+        let settings = load_settings(Some(user), &home);
+        assert_eq!(settings["WBEAM_CONTROL_PORT"], "5101");
+        assert_eq!(settings["WBEAM_STREAM_PORT"], "5000");
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

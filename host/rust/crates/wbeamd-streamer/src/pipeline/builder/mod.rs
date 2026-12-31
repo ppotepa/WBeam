@@ -392,7 +392,7 @@ pub fn make_pipeline(
 mod tests {
     use super::*;
     use crate::cli::StreamMode;
-    use crate::encode::{pick_encoder, Kind};
+    use crate::encode::{pick_encoder, runs_here, Kind};
     use crate::pipeline::profile::buffer_profile;
     use std::sync::Once;
 
@@ -418,10 +418,23 @@ mod tests {
         let factory = match kind {
             Kind::X264 => "x264enc",
             Kind::X265 => "x265enc",
-            Kind::OpenH264 => "openh264enc",
-            _ => "nvh264enc",
+            _ => "openh264enc",
         };
         Encoder { kind, hevc: kind == Kind::X265, factory: factory.into() }
+    }
+
+    /// The encoders of graphics cards; their tests skip themselves without one.
+    const CARDS: [(Kind, &str); 6] = [
+        (Kind::Nvenc, "nvcudah264enc"),
+        (Kind::Nvenc, "nvcudah265enc"),
+        (Kind::Nvenc, "nvh264enc"),
+        (Kind::Nvenc, "nvh265enc"),
+        (Kind::Va, "vah264enc"),
+        (Kind::Va, "vah265enc"),
+    ];
+
+    fn card(kind: Kind, factory: &str) -> Encoder {
+        Encoder { kind, hevc: factory.contains("h265"), factory: factory.into() }
     }
 
     fn test_runtime(hevc: bool, use_videorate: bool) -> PipelineRuntime {
@@ -475,6 +488,7 @@ mod tests {
             #[cfg(target_os = "linux")]
             display_id: 1,
             dpi: 96,
+            scale: None,
         }
     }
 
@@ -577,10 +591,9 @@ mod tests {
             height: 400,
             ..test_config()
         };
-        for kind in [Kind::X264, Kind::X265, Kind::OpenH264] {
-            let encoder = software(kind);
-            if gst::ElementFactory::find(&encoder.factory).is_none() {
-                eprintln!("skipped: {} is not installed", encoder.factory);
+        let software = [Kind::X264, Kind::X265, Kind::OpenH264].map(software);
+        for encoder in software.into_iter().chain(CARDS.map(|(kind, factory)| card(kind, factory))) {
+            if !runs_here(&encoder) {
                 continue;
             }
             let capture = PreparedCapture::BenchmarkGame;
@@ -717,44 +730,41 @@ mod tests {
 
     #[test]
     fn x264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request(Kind::X264, false);
+        assert_honours_every_keyframe_request(&software(Kind::X264));
     }
 
     #[test]
     fn x265_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request(Kind::X265, true);
+        assert_honours_every_keyframe_request(&software(Kind::X265));
     }
 
     #[test]
     fn openh264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request(Kind::OpenH264, false);
+        assert_honours_every_keyframe_request(&software(Kind::OpenH264));
     }
 
     #[test]
-    fn nvenc_h264_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request(Kind::Nvenc, false);
+    fn every_graphics_card_honours_every_keyframe_request() {
+        for (kind, factory) in CARDS {
+            assert_honours_every_keyframe_request(&card(kind, factory));
+        }
     }
 
-    #[test]
-    fn nvenc_h265_honours_every_keyframe_request() {
-        assert_honours_every_keyframe_request(Kind::Nvenc, true);
-    }
-
-    fn assert_honours_every_keyframe_request(kind: Kind, hevc: bool) {
+    fn assert_honours_every_keyframe_request(encoder: &Encoder) {
         // The wake probe always asks for one with the first frame.
         let requests = [0, 2, 5, 6];
-        let Some(frames) = encode(kind, hevc, 600, &requests) else {
+        let Some(frames) = encode(encoder, 600, &requests) else {
             return;
         };
         let keyframes: Vec<_> = (0..).zip(&frames).filter(|(_, (key, _))| *key).collect();
         let positions: Vec<u64> = keyframes.iter().map(|(second, _)| *second).collect();
-        assert_eq!(positions, requests);
+        assert_eq!(positions, requests, "{}", encoder.factory);
     }
 
     #[test]
     fn every_h265_keyframe_can_start_a_decoder() {
         const VPS_SPS_PPS: [u8; 3] = [32, 33, 34];
-        let Some(frames) = encode(Kind::X265, true, 3, &[]) else {
+        let Some(frames) = encode(&software(Kind::X265), 3, &[]) else {
             return;
         };
         let keyframes: Vec<_> = frames.iter().filter(|(key, _)| *key).collect();
@@ -772,25 +782,19 @@ mod tests {
     /// Encode eight frames, one per second as on a static screen, and request a
     /// keyframe before those in `requests`. None if the encoder is missing.
     fn encode(
-        kind: Kind,
-        hevc: bool,
+        choice: &Encoder,
         gop: u32,
         requests: &[u64],
     ) -> Option<Vec<(bool, Vec<u8>)>> {
         init_gst();
-        let mut choice = software(kind);
-        if kind == Kind::Nvenc && hevc {
-            choice = Encoder { kind, hevc, factory: "nvh265enc".into() };
-        }
         let factory = choice.factory.as_str();
-        let parser = if hevc { "h265parse" } else { "h264parse" };
-        if gst::ElementFactory::find(factory).is_none() {
-            eprintln!("skipped: {factory} is not installed");
+        let parser = if choice.hevc { "h265parse" } else { "h264parse" };
+        if !runs_here(choice) {
             return None;
         }
         let src = build_element("appsrc", "src").unwrap();
         let encoder = build_element(factory, "enc").unwrap();
-        configure_encoder(&encoder, &choice, 2_000, 60, "p4", false, gop);
+        configure_encoder(&encoder, choice, 2_000, 60, "p4", false, gop);
         let parse = build_element(parser, "parse").unwrap();
         configure_parse(&parse);
         let sink = build_element("appsink", "sink").unwrap();

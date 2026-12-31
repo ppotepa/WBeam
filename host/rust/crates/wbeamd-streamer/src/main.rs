@@ -62,6 +62,8 @@ use input::TouchInput;
 #[cfg(target_os = "linux")]
 use input::{PenScreen, Picture, Viewed};
 use pipeline::{make_pipeline, on_first_encoded_frame, read_service};
+#[cfg(target_os = "linux")]
+use pipeline::watch_pipewire;
 use transport::{hello_mode_bits, spawn_sender, HELLO_CODEC_HEVC};
 #[cfg(target_os = "linux")]
 use transport::{HELLO_AUDIO, HELLO_CLIPBOARD, HELLO_TOUCH};
@@ -163,7 +165,8 @@ fn follow_cast(port: u16, cfg: &ResolvedConfig, capture: &mut PreparedCapture) -
     } else {
         None
     };
-    let placement = gnome::follow(gnome::Follow { target, main_screen, memory, found });
+    let scale = cfg.scale;
+    let placement = gnome::follow(gnome::Follow { target, main_screen, memory, scale, found });
     let (remote, ended) = (cast.remote.clone(), Arc::clone(&cast.ended));
     let pen = Some(PenScreen::Gnome(shown));
     Some(Cast { remote, ended, placement, mirror, kde: false, pen })
@@ -228,6 +231,7 @@ async fn start_touch(
         target: gnome::Target::Known(monitor.clone()),
         main_screen: main_screen.then(|| forget_main_screen(address.port(), session)),
         memory: None,
+        scale: None,
         found: None,
     });
     if !touch {
@@ -423,7 +427,8 @@ async fn run() -> Result<Option<String>> {
         let shared = input::session::read(listen_address.port()).filter(|session| session.key.is_some());
         let sound = shared.as_ref().and_then(|session| {
             let name = args.device_name.as_deref();
-            sound::start(cfg.display_id, name, session.audio, control.link())
+            let key = session.key.as_deref().filter(|_| session.audio);
+            sound::start(cfg.display_id, name, key, control.link())
         });
         let sound_bit = if sound.is_some() { HELLO_AUDIO } else { 0 };
         let shares_clipboard = shared.as_ref().is_some_and(|session| session.clipboard)
@@ -553,7 +558,18 @@ async fn run() -> Result<Option<String>> {
             glib::ControlFlow::Continue
         }))
     };
+    #[cfg(target_os = "linux")]
+    let pipewire_gone =
+        matches!(capture, PreparedCapture::Wayland(_)).then(|| watch_pipewire(&main_loop));
     main_loop.run();
+    #[cfg(target_os = "linux")]
+    if pipewire_gone.is_some_and(|gone| gone.load(Ordering::Acquire)) {
+        *failure.borrow_mut() = Some(
+            "PipeWire was restarted and the picture ended with it. Start again if it does not \
+             come back by itself."
+                .into(),
+        );
+    }
     if let Some(timer) = timer {
         timer.remove();
     }

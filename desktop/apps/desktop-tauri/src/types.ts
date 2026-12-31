@@ -56,6 +56,8 @@ export type ServiceStatus = {
   active: boolean;
   enabled: boolean;
   summary: string;
+  // Another account listens on the service's port.
+  portTaken?: number | null;
 };
 
 export type HostProbeBrief = {

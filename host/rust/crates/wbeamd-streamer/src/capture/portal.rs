@@ -162,6 +162,12 @@ fn missing_source_message(source_type: SourceType) -> &'static str {
 /// The panel shows this text, so it names what happened on the desktop.
 fn readable(err: ashpd::Error) -> anyhow::Error {
     match err {
+        // Without a program that asks, Sway's portal answers "cancelled" at once.
+        ashpd::Error::Response(ResponseError::Cancelled)
+            if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|name| name.to_lowercase().contains("sway")) =>
+        {
+            anyhow!("Sway did not ask which screen to share, or the question was cancelled. Install slurp and try again.")
+        }
         ashpd::Error::Response(ResponseError::Cancelled) => {
             anyhow!("Screen sharing was cancelled in the desktop's permission window.")
         }

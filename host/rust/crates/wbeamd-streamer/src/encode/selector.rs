@@ -66,6 +66,7 @@ pub(super) fn candidates(requested: &str, installed: &[String]) -> Result<Vec<En
     let codec = if hevc { "h265" } else { "h264" };
     let va = |end: &str| Some(("varenderD", format!("{codec}{end}")));
     let mut order = vec![
+        (Kind::Nvenc, format!("nvcuda{codec}enc"), None),
         (Kind::Nvenc, format!("nv{codec}enc"), None),
         #[cfg(windows)]
         (Kind::MediaFoundation, "mfh264enc".to_string(), None),
@@ -113,7 +114,7 @@ pub(super) fn choose(
 mod tests {
     use super::*;
 
-    const ALL: [&str; 16] = [
+    const ALL: [&str; 18] = [
         "openh264enc",
         "x264enc",
         "x265enc",
@@ -127,6 +128,8 @@ mod tests {
         "vaapih264enc",
         "nvh264enc",
         "nvh265enc",
+        "nvcudah264enc",
+        "nvcudah265enc",
         "vajpegenc",
         "vp8enc",
         "vulkanh264device1enc",
@@ -152,6 +155,7 @@ mod tests {
         assert_eq!(
             names("h264", &ALL),
             [
+                "nvcudah264enc",
                 "nvh264enc",
                 "vah264enc",
                 "varenderD129h264enc",
@@ -165,7 +169,13 @@ mod tests {
         );
         assert_eq!(
             names("h265", &ALL),
-            ["nvh265enc", "vah265enc", "varenderD129h265enc", "x265enc"]
+            [
+                "nvcudah265enc",
+                "nvh265enc",
+                "vah265enc",
+                "varenderD129h265enc",
+                "x265enc"
+            ]
         );
         assert_eq!(names("h264", &["openh264enc"]), ["openh264enc"]);
         assert!(names("h265", &["x264enc", "openh264enc"]).is_empty());

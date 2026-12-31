@@ -5,9 +5,8 @@ use std::sync::{
 
 use gstreamer as gst;
 
-use super::idle_credit;
 use super::props::set;
-use super::{threads, Kind};
+use super::{hardware, idle_credit, threads, Kind};
 
 /// How much of the bitrate one sudden change may use up at once, here and in the
 /// hardware encoders. A full page of new text needs about 1.5 s worth at
@@ -35,15 +34,7 @@ pub(super) fn configure(
 ) {
     let bitrate_kbps = limit_kbps.load(Ordering::Relaxed);
     if kind == Kind::Nvenc {
-        set(enc, "bitrate", bitrate_kbps);
-        set(enc, "max-bitrate", bitrate_kbps * 3 / 2);
-        set(enc, "rc-mode", "vbr");
-        set(enc, "preset", nv_preset);
-        set(enc, "gop-size", gop);
-        set(enc, "bframes", 0u32);
-        set(enc, "zerolatency", true);
-        set(enc, "aud", true);
-        set(enc, "repeat-sequence-header", true);
+        hardware::configure_nvenc(enc, bitrate_kbps, gop, nv_preset);
         return;
     }
 

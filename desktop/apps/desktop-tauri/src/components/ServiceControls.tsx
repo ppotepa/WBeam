@@ -23,6 +23,7 @@ export function ServiceControls(props: {
   };
   const state = () => {
     if (!props.service.available) return t("service.unavailable");
+    if (props.service.portTaken) return t("service.portTaken", { port: props.service.portTaken });
     if (!props.service.installed) return t("service.missing");
     return t(props.service.active ? "service.on" : "service.off");
   };

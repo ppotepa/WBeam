@@ -75,12 +75,14 @@ struct Finger {
 
 struct Touch {
     height: f64,
+    /// Of the display: the desktop scrolls in its own units, not in pixels.
+    scale: f64,
     finger: Option<Finger>,
 }
 
 impl Touch {
-    fn new(height: u32) -> Self {
-        Self { height: f64::from(height), finger: None }
+    fn new(height: u32, scale: f64) -> Self {
+        Self { height: f64::from(height), scale, finger: None }
     }
 
     fn pointer(&mut self, call: Call) -> Vec<Pointer> {
@@ -102,7 +104,7 @@ impl Touch {
                 if !finger.slides || step.0.hypot(step.1) > height / 4.0 {
                     return Vec::new();
                 }
-                vec![Pointer::Slide(step.0, step.1)]
+                vec![Pointer::Slide(step.0 / self.scale, step.1 / self.scale)]
             }
             Call::TouchUp { slot } if self.finger.as_ref().is_some_and(|finger| finger.slot == slot) => {
                 match self.finger.take() {
@@ -240,9 +242,11 @@ struct State {
     layout: Option<String>,
 }
 
-/// Passes `calls` on to the display `output`, which is `size` large, on a
-/// thread of its own that ends with the channel.
-pub(crate) fn start(output: &str, size: (u32, u32), calls: UnboundedReceiver<Call>) -> Result<()> {
+/// Passes `calls` on to the display `output`, which is `size` pixels large and
+/// enlarges by `scale`, on a thread of its own that ends with the channel.
+pub(crate) fn start(
+    output: &str, size: (u32, u32), scale: f64, calls: UnboundedReceiver<Call>,
+) -> Result<()> {
     let connection = Connection::connect_to_env().context("cannot reach the desktop")?;
     let (globals, mut queue): (GlobalList, EventQueue<State>) = registry_queue_init(&connection)?;
     let qh = queue.handle();
@@ -289,7 +293,7 @@ pub(crate) fn start(output: &str, size: (u32, u32), calls: UnboundedReceiver<Cal
     thread::Builder::new()
         .name("wbeam-wlroots-input".into())
         .spawn(move || {
-            if let Err(err) = pass(calls, size, &pointer, keyboard, &mut queue, &mut state) {
+            if let Err(err) = pass(calls, size, scale, &pointer, keyboard, &mut queue, &mut state) {
                 eprintln!("[wbeam-input] input stopped: {err:#}");
             }
         })
@@ -298,11 +302,11 @@ pub(crate) fn start(output: &str, size: (u32, u32), calls: UnboundedReceiver<Cal
 }
 
 fn pass(
-    mut calls: UnboundedReceiver<Call>, size: (u32, u32), pointer: &ZwlrVirtualPointerV1,
+    mut calls: UnboundedReceiver<Call>, size: (u32, u32), scale: f64, pointer: &ZwlrVirtualPointerV1,
     mut keyboard: Keyboard, queue: &mut EventQueue<State>, state: &mut State,
 ) -> Result<()> {
     let began = Instant::now();
-    let mut touch = Touch::new(size.1);
+    let mut touch = Touch::new(size.1, scale);
     while let Some(call) = calls.blocking_recv() {
         let time = began.elapsed().as_millis() as u32;
         match call {
@@ -420,7 +424,7 @@ mod tests {
     use super::*;
 
     fn run(calls: &[Call]) -> Vec<Pointer> {
-        let mut touch = Touch::new(1000);
+        let mut touch = Touch::new(1000, 1.0);
         calls.iter().flat_map(|call| touch.pointer(*call)).collect()
     }
 
@@ -460,6 +464,14 @@ mod tests {
                 Pointer::SlideEnd
             ]
         );
+    }
+
+    #[test]
+    fn the_content_follows_the_finger_also_when_the_display_enlarges() {
+        let mut touch = Touch::new(1000, 2.0);
+        touch.pointer(Call::TouchDown { slot: 0, x: 300.0, y: 500.0 });
+        let moved = touch.pointer(Call::TouchMotion { slot: 0, x: 300.0, y: 450.0 });
+        assert_eq!(moved, [Pointer::Slide(0.0, 25.0)]);
     }
 
     #[test]
