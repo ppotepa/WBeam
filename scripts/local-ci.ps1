@@ -96,7 +96,7 @@ function Initialize-Distribution {
 }
 
 # Runs programs side by side, each with a log, and shows how they end.
-function Start-Job2([string]$Name, [string]$Program, [string[]]$Arguments, [switch]$Show) {
+function Start-Program([string]$Name, [string]$Program, [string[]]$Arguments, [switch]$Show) {
     $log = "$root\logs\$Name.log"
     # Start-Process joins the arguments with spaces.
     $quoted = $Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"','\"') + '"' } else { $_ } }
@@ -106,6 +106,7 @@ function Start-Job2([string]$Name, [string]$Program, [string[]]$Arguments, [swit
     [pscustomobject]@{ Name = $Name; Process = $process; Log = $log; Show = $Show; Lines = 0; Began = Get-Date }
 }
 function Wait-Jobs([object[]]$Jobs) {
+    if (!$Jobs) { return }
     $failed = @()
     $waiting = [Collections.Generic.List[object]]::new([object[]]$Jobs)
     while ($waiting.Count) {
@@ -132,7 +133,7 @@ function Wait-Jobs([object[]]$Jobs) {
     if ($failed) { throw "Failed: $($failed -join ', ')" }
 }
 function Start-Script([string]$Name, [string]$File, [string[]]$Arguments) {
-    Start-Job2 $Name 'pwsh.exe' (@('-NoProfile', '-NonInteractive', '-File', $File) + $Arguments)
+    Start-Program $Name 'pwsh.exe' (@('-NoProfile', '-NonInteractive', '-File', $File) + $Arguments)
 }
 
 # Both parts take the commit from a bundle, so that the checkout can be edited meanwhile.
@@ -140,6 +141,10 @@ $bundle = "$root\source.bundle"
 Invoke-Native 'git bundle' { Invoke-Git bundle create -q $bundle HEAD }
 $linux = $Only -ne 'windows'
 $windows = $Only -ne 'linux'
+# Tests that wait for something fail on a computer without a free moment, so a
+# few threads stay free: Linux gets half of the others, each Windows build a quarter.
+$threads = [math]::Max(4, [Environment]::ProcessorCount - 4)
+$threads -= $threads % 4
 $jobs = @()
 # A mistake on the way must not leave the others running.
 trap {
@@ -155,19 +160,20 @@ if ($linux) {
     $script = "$root\linux.sh"
     $fetch = "set -eu`nmkdir -p /root/waybeam-ci`nrm -rf /root/waybeam-ci/source`n" +
         "git clone -q '$(ConvertTo-WslPath $bundle)' $source`ngit -C $source checkout -q --detach $commit`n" +
-        "export WBEAM_CI_DIR=/root/waybeam-ci WBEAM_CI_OUT=/root/waybeam-ci/out`n" +
+        "export WBEAM_CI_DIR=/root/waybeam-ci WBEAM_CI_OUT=/root/waybeam-ci/out WBEAM_CI_THREADS=$($windows ? $threads / 2 : $threads)`n" +
         "exec bash $source/scripts/ci/local.sh $($Tag ? "--tag $Tag " : '')`"`$@`"`n"
     [IO.File]::WriteAllText($script, $fetch)
     # Passwords go through the environment and not through a command line.
     $env:WSLENV = (@($env:WSLENV) + 'WBEAM_ANDROID_KEYSTORE_PATH/p', 'WBEAM_ANDROID_STORE_PASSWORD', 'WBEAM_ANDROID_KEY_ALIAS',
         'WBEAM_ANDROID_KEY_PASSWORD' | Where-Object { $_ }) -join ':'
     $enter = @('-d', $distro, '-u', 'root', '--', 'bash', (ConvertTo-WslPath $script))
-    $jobs += Start-Job2 'linux' 'wsl.exe' ($enter + 'checks', 'app', 'package', 'install', 'repository') -Show
+    $jobs += Start-Program 'linux' 'wsl.exe' ($enter + 'checks', 'app', 'package', 'install', 'repository') -Show
 }
 if ($windows) {
     # A compiler of its own, so that neither the version nor the x86 target depends on the user's.
     $env:RUSTUP_HOME = "$root\rustup"
     $env:RUSTUP_TOOLCHAIN = $rust
+    $env:CARGO_BUILD_JOBS = "$($threads / 4)"
     Invoke-Native 'rustup' { rustup toolchain install $rust --profile minimal --target i686-pc-windows-msvc --no-self-update 2>&1 | Out-File "$root\logs\rustup.log" }
     $win = "$root\windows"
     $code = "$win\source"
@@ -202,13 +208,15 @@ foreach (`$profile in 'standard', 'winegui') {
 python -B '$code\scripts\windows\test_android_metrics.py'
 if (`$LASTEXITCODE) { throw 'The tests of the measuring tools failed' }
 "@
-    $jobs += Start-Script 'windows-android' $both
 }
 Wait-Jobs $jobs
 
-# What measures time comes after what compiles.
+# What needs the computer to answer in time comes after what compiles.
 $jobs = @()
-if ($linux) { $jobs += Start-Job2 'linux-trials' 'wsl.exe' ($enter + 'trials', 'draft') -Show }
+if ($linux) { $jobs += Start-Program 'linux-trials' 'wsl.exe' ($enter + 'trials', 'draft') -Show }
+if ($windows) { $jobs += Start-Script 'windows-android' $both }
+Wait-Jobs $jobs
+$jobs = @()
 if ($windows) {
     foreach ($arch in 'x64', 'x86') {
         $jobs += Start-Script "windows-simulated-$arch" "$code\scripts\windows\check-simulated.ps1" @('-Arch', $arch, '-OutDir', $win,

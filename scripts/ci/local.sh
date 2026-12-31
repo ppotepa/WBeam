@@ -7,6 +7,7 @@
 # It builds the commit HEAD; changes without a commit are left out.
 #   WBEAM_CI_DIR     work and caches (default ~/.cache/waybeam-ci)
 #   WBEAM_CI_OUT     where the packages and logs go (default WBEAM_CI_DIR/out)
+#   WBEAM_CI_THREADS how many threads the compilers may use together (default: all but two)
 #   WBEAM_ANDROID_KEYSTORE_PATH and the three others of docs/RELEASING.md sign the
 #   app for a release. Without them a test key does, and the packages say so.
 set -Eeuo pipefail
@@ -200,8 +201,8 @@ draft() {
 
 began_all=$SECONDS
 echo "[ci] commit $commit${tag:+, $tag}, Rust $RUST_VERSION, stages: ${wanted[*]}"
-threads="$(nproc)"
-jobs=$((threads > 4 ? threads / 3 : 1))
+threads="${WBEAM_CI_THREADS:-$(($(nproc) - 2))}"
+share() { jobs=$((threads > $1 ? threads / $1 : 1)); } # HOW MANY compile side by side
 
 needed=(checks)
 if runs package; then needed+=(deb rpm); fi
@@ -218,14 +219,15 @@ for name in cargo-ci npm-ci gradle gradle-tunnel; do cache "$name" 1000; done
 for name in cargo-package npm-package; do cache "$name"; done
 
 if runs checks; then
+  share 3
   for part in scripts panel host app; do job "check-$part" check "$part"; done
   job check-native check_native
   job check-tunnel check_tunnel
   finish
 fi
-if runs app; then job app sign_app; finish; fi
+if runs app; then share 1; job app sign_app; finish; fi
 if runs package; then
-  jobs=$((threads > 2 ? threads / 2 : 1))
+  share 2
   job package-deb build_package deb
   job package-rpm build_package rpm
   finish
