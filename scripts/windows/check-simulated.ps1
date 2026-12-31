@@ -33,9 +33,7 @@ if ($Arch -eq 'x64') {
 }
 
 $deps = if ($Arch -eq 'x64') { "$job\cargo\release\deps" } else { "$job\cargo\i686-pc-windows-msvc\release\deps" }
-$tests = Get-ChildItem -LiteralPath $deps -Filter 'wbeam_desktop_egui-*.exe' | Sort-Object LastWriteTime | Where-Object {
-    (& $_.FullName --list --ignored 2>$null) -match 'android_with_mock_adb'
-} | Select-Object -Last 1
+$tests = Get-ChildItem -LiteralPath $deps -Filter 'wbeam_desktop_egui-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1
 if (!$tests) { throw "The panel's test program is missing in $deps" }
 foreach ($profile in 'standard', 'winegui') {
     $user = "$run\user-$profile-$([Guid]::NewGuid().ToString('N').Substring(0,8))"

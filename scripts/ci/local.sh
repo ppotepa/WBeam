@@ -155,12 +155,12 @@ build_package() { # deb|rpm
   deliver "$1" "$work/out-$1"
 }
 
-# A clean system. Only the packages that it downloads are kept for the next run, not
-# the lists of them: apt and dnf compare a kept package with the sum in a new list.
+# A clean system. Only what it downloads from the distribution is kept for the next run,
+# never something of WayBeam, so that no trial can install the packages of an earlier one.
 clean_system() { # NAME [podman options...] IMAGE COMMAND...
   local name="$1"; shift
   cache "packages-$name"
-  find "${base:?}/cache/packages-$name" -depth \( -name repodata -o -name solv \) -exec rm -rf {} +
+  find "${base:?}/cache/packages-$name" -maxdepth 1 -name 'waybeam*' -exec rm -rf {} +
   contain -v "$base/cache/packages-$name:/var/cache/packages" \
     -v "$work/keep-apt.conf:/etc/apt/apt.conf.d/docker-clean:ro" -v "$work/keep-dnf.conf:/etc/dnf/libdnf5.conf.d/90-keep.conf:ro" "$@"
 }
@@ -225,7 +225,8 @@ finish
 rm -rf "${work:?}"; mkdir -p "$work"
 copy tools
 printf 'Dir::Cache::archives "/var/cache/packages";\nAPT::Keep-Downloaded-Packages "true";\n' > "$work/keep-apt.conf"
-printf '[main]\nkeepcache=1\nsystem_cachedir=/var/cache/packages\ncachedir=/var/cache/packages\n' > "$work/keep-dnf.conf"
+# Chance often names a mirror that needs ten minutes for what others send in one.
+printf '[main]\nfastestmirror=1\nminrate=300k\ntimeout=15\nkeepcache=1\nsystem_cachedir=/var/cache/packages\ncachedir=/var/cache/packages\n' > "$work/keep-dnf.conf"
 for name in cargo-ci npm-ci gradle gradle-tunnel; do cache "$name" 1000; done
 for name in cargo-package npm-package; do cache "$name"; done
 
