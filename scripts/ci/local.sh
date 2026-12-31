@@ -155,8 +155,17 @@ build_package() { # deb|rpm
   deliver "$1" "$work/out-$1"
 }
 
+# A clean system. Only the packages that it downloads are kept for the next run, not
+# the lists of them: apt and dnf compare a kept package with the sum in a new list.
+clean_system() { # NAME [podman options...] IMAGE COMMAND...
+  local name="$1"; shift
+  cache "packages-$name"
+  find "${base:?}/cache/packages-$name" -depth \( -name repodata -o -name solv \) -exec rm -rf {} +
+  contain -v "$base/cache/packages-$name:/var/cache/packages" \
+    -v "$work/keep-apt.conf:/etc/apt/apt.conf.d/docker-clean:ro" -v "$work/keep-dnf.conf:/etc/dnf/libdnf5.conf.d/90-keep.conf:ro" "$@"
+}
 try_package() { # deb|rpm IMAGE
-  contain -v "$work/tools:/src:ro" -v "$dist:/packages:ro" "$2" bash -c "bash /src/scripts/ci/try-package.sh /packages/*.$1"
+  clean_system "install-$(basename "${2/:/-}")" -v "$work/tools:/src:ro" -v "$dist:/packages:ro" "$2" bash -c "bash /src/scripts/ci/try-package.sh /packages/*.$1"
 }
 
 # The package source, signed with a key that ends with its container, and an
@@ -169,12 +178,12 @@ try_repository() {
     -e WBEAM_REPOSITORY_URL=file:///site waybeam-ci/checks bash -euo pipefail -c '
       gpg --batch --passphrase "" --quick-gen-key "WayBeam local test" rsa3072 sign never
       bash scripts/ci/build_repository.sh /site /packages /packages'
-  contain -v "$work/site:/site:ro" docker.io/library/debian:12 bash -euo pipefail -c '
+  clean_system source-deb -v "$work/site:/site:ro" docker.io/library/debian:12 bash -euo pipefail -c '
       apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates > /dev/null
       mkdir -p /etc/apt/keyrings && cp /site/waybeam.asc /etc/apt/keyrings/
       cp /site/waybeam-beta.sources /etc/apt/sources.list.d/
       apt-get update && apt-get install -y --no-install-recommends waybeam && waybeam version'
-  contain -v "$work/site:/site:ro" registry.fedoraproject.org/fedora:43 bash -euo pipefail -c '
+  clean_system source-rpm -v "$work/site:/site:ro" registry.fedoraproject.org/fedora:43 bash -euo pipefail -c '
       cp /site/waybeam-beta.repo /etc/yum.repos.d/ && dnf -y install waybeam && waybeam version'
 }
 
@@ -215,6 +224,8 @@ finish
 
 rm -rf "${work:?}"; mkdir -p "$work"
 copy tools
+printf 'Dir::Cache::archives "/var/cache/packages";\nAPT::Keep-Downloaded-Packages "true";\n' > "$work/keep-apt.conf"
+printf '[main]\nkeepcache=1\nsystem_cachedir=/var/cache/packages\ncachedir=/var/cache/packages\n' > "$work/keep-dnf.conf"
 for name in cargo-ci npm-ci gradle gradle-tunnel; do cache "$name" 1000; done
 for name in cargo-package npm-package; do cache "$name"; done
 
