@@ -1,7 +1,11 @@
 # Make a release
 
-A tag on GitHub builds, signs and tries out all packages and makes a draft release. A person tries the draft and
-publishes it. Publishing also updates the package source for `apt` and `dnf`.
+A version tag on GitHub starts the Linux and Android release workflow. It builds and signs the packages
+and creates a draft for manual testing. Publishing the draft also updates the package source for `apt` and `dnf`.
+
+The [Windows preview](WINDOWS.md) has a separate [manual workflow](../.github/workflows/windows-egui.yml).
+It builds x64 and x86 ZIP and MSI files for verification. A branch push publishes source code only.
+See [Windows packaging](../scripts/windows/PACKAGING.md) for the contents and signing requirements.
 
 ## Once: keys and settings
 

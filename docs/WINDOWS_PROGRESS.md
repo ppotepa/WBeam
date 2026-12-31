@@ -1,6 +1,6 @@
 # WayBeam for Windows
 
-> These results cover the 0.1.3 Windows preview. The [0.2.0 integration](WINDOWS.md) needs a fresh hardware run.
+> These results cover the 0.1.3 Windows preview. The [0.2.0 integration](WINDOWS_INTEGRATION_PL.md) needs a fresh hardware run.
 
 27 of 32 checks passed locally (84.375%). All five open checks require physical
 hardware or a signed driver. The scale counts checks and does not forecast

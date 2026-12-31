@@ -26,6 +26,10 @@
 - **No account, and on GNOME, KDE and Sway no driver.** What you see and type stays between your computer and your
   device.
 
+**Windows users** can try the [Windows preview](docs/WINDOWS.md) with the native egui panel.
+It uses ADB over USB or Wi-Fi. Mirror and the test pattern work without a virtual display driver.
+Extend requires a signed IddCx driver. The installation instructions below cover Linux.
+
 ## What works where
 
 | Desktop | Extend | Mirror | Touch and keys | Where it was tried |

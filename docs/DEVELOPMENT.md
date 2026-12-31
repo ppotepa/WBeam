@@ -38,6 +38,14 @@ mv /tmp/android-tools/cmdline-tools ~/Android/Sdk/cmdline-tools/latest
 
 ## Tests
 
+On Debian or Ubuntu, install `jq`, `rpm`, `cpio` and `desktop-file-utils` for the shell and
+package checks. The RPM check extracts the payload with `rpm2cpio` and `cpio`. Run the Linux
+host tests with a temporary directory on a filesystem that supports Unix permissions.
+In WSL, a Windows share without Unix metadata can report mode 0777 for a private file.
+
+The [Windows build and checks](WINDOWS.md#reproduce-the-build) use PowerShell and the MSVC
+toolchain. The [integration report in Polish](WINDOWS_INTEGRATION_PL.md) records the tested scope.
+
 ```bash
 scripts/check.sh                 # everything that GitHub checks
 scripts/check.sh host panel      # only these: scripts, panel, host, native, app
@@ -63,6 +71,9 @@ flowchart LR
 | `host/rust/crates/wbeamd-streamer` | Takes the picture, encodes and sends it; gives touch, pen, keys and mouse to the desktop |
 | `host/rust/crates/wbeamd-usb` | Devices on a cable without USB debugging: finding them, and the tunnel |
 | `shared/protocol` | The frames on the wire |
+| `desktop/apps/desktop-egui` | Native Windows panel for Standard and Preview |
+| `host/windows/display` | Windows display helper and IddCx driver sources |
+| `scripts/windows` | Windows builds, packaging, simulated ADB and video checks |
 | `desktop/apps/desktop-tauri/src` | The panel. `domain/` decides, `components/` draws |
 | `desktop/apps/desktop-tauri/src-tauri` | Its Rust side: adb, service, requests |
 | `android/app` | The app: receives, decodes, sends input |

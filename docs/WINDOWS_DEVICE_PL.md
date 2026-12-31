@@ -1,6 +1,6 @@
 # WayBeam Windows egui — wyniki odbioru z 30 grudnia 2026 r.
 
-> Archiwum testów wersji 0.1.3. [Integracja 0.2.0](WINDOWS.md) wymaga ponownego odbioru na urządzeniach.
+> Archiwum testów wersji 0.1.3. [Integracja 0.2.0](WINDOWS_INTEGRATION_PL.md) wymaga ponownego odbioru na urządzeniach.
 
 **27 z 32 pozycji, czyli 84,375%. Rekomendacja pozostaje ograniczona do testów Preview.** Potwierdzono działanie bezprzewodowego ekranu i odzyskanie strumienia na tablecie. Do pełnego wydania brakuje pięciu kryteriów sprzętowych. Każde ma tę samą wagę. Procent nie określa nakładu pracy ani terminu wydania.
 

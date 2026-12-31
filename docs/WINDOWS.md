@@ -8,7 +8,8 @@ to include the 32-bit Direct3D alignment fix.
 The standard Linux desktop and
 Tauri sources remain available. This preview targets x64 Windows and x86
 processes on x64 Windows (WOW64). Native 32-bit Windows has not been tested.
-The [acceptance checklist](WINDOWS_PROGRESS.md) records the earlier 0.1.3
+The [0.2.0 integration report in Polish](WINDOWS_INTEGRATION_PL.md) lists automated checks and
+the hardware still needed for acceptance. The [acceptance checklist](WINDOWS_PROGRESS.md) records the earlier 0.1.3
 hardware tests. Recheck those results with matching 0.2.0 builds of the panel,
 host, streamer and Android app before release.
 
@@ -18,7 +19,8 @@ Video uses WBTP with a version 3 stream handshake. The host generates a
 new key on Start, including after a host restart on the same port. The panel
 passes it through ADB standard input to the protected Android launch alias.
 Start the stream from the panel after restarting the host. A decoder reconnect
-within a live session keeps the original key.
+within a live session keeps the original key. A new connection can replace a silent
+one after authenticating. The streamer checks the touch grant again on reconnect.
 
 The panel reads the local API credential from the profile's
 `wbeam-api-header` file. The device uses a separate token derived from the
@@ -88,8 +90,8 @@ the session idle until the PC explicitly requests a stream.
 
 1. Choose one architecture. Use x64 on a 64-bit PC unless a 32-bit process is
    needed. Extract the entire ZIP into its own folder, or use the matching MSI.
-   Both are unsigned development artifacts. Installation, same-version
-   upgrade and removal passed in a Windows 10 Sandbox guest.
+   Both are unsigned development artifacts. The earlier 0.1.3 preview passed installation,
+   same-version upgrade and removal in a Windows 10 Sandbox guest. Repeat these checks for 0.2.0.
 2. Install Android SDK Platform Tools. Packages built with app-local
    Microsoft VC++ DLLs already include the required C++ runtime. For other
    builds install the matching Visual C++ v14 Redistributable. See the
@@ -118,8 +120,9 @@ the session idle until the PC explicitly requests a stream.
    ports can differ. The app expects one active transport per tablet.
 6. Install the Android app from its device card if needed. Start with
    1280×720 at 30 fps. Select **Mirror** to capture the primary screen.
-   Video uses H.264. The host tries NVIDIA, Media Foundation, x264 and
-   OpenH264 in order, waiting for the first sample on each attempt.
+   Video uses H.264. The host tries available encoders in order, starting with
+   NVIDIA CUDA and NVENC, then Media Foundation, other hardware encoders,
+   x264 and OpenH264. Each attempt waits for an encoded sample.
    A successful capability probe only checks that a pipeline can be built.
 7. For USB touch, explicitly enable touch before starting the display.
    Android 7 or newer is required. Permission applies to that session.

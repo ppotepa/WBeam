@@ -1,6 +1,6 @@
 name: Windows egui verification
 
-# Manual while runner allocation is paused, consistent with the integration workflow.
+# Run both Windows architectures explicitly from the Actions tab.
 on:
   workflow_dispatch:
 
