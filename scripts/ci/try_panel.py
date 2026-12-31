@@ -18,6 +18,7 @@ runtime = Path(os.environ["XDG_RUNTIME_DIR"])
 fake = Path(os.environ["WBEAM_FAKE_ADB"])
 shots = Path(os.environ["WBEAM_PANEL_SHOTS"])
 installed = Path("/usr/lib/waybeam")
+version = (installed / "VERSION.txt").read_text().split("=", 1)[1].strip()
 gnome, kde, sway = (sys.argv[1] == name for name in ("gnome", "kde", "sway"))
 desk = ui.Desktop()
 background = []
@@ -219,7 +220,7 @@ def failed(*error):
 
 sys.excepthook = failed
 (fake / "devices").write_text(CABLE)
-(fake / "installed").write_text("0.1.3-test\n")
+(fake / "installed").write_text(version + "\n")
 computer = Path("/proc/sys/kernel/hostname").read_text().strip()
 
 if os.environ.get("WBEAM_TEST_PORT_TAKEN"):
@@ -272,7 +273,7 @@ if kde:
     ui.until(lambda: "KDE is not ready yet" not in ui.words(), 60, "KDE to allow the streamer")
     step("ok: KDE says what is missing, and notices when it no longer is")
 ui.until(lambda: ui.find(EXTEND), 30, "the offer to extend")
-assert service("health")["build_revision"] == "0.1.3-test"
+assert service("health")["build_revision"] == version
 assert (runtime / "systemctl/enabled").exists(), "the service would not start with the session"
 step("ok: one press on the first start turns the service on")
 shot("02-service-on")
@@ -512,9 +513,9 @@ step("ok: Polish with LANG=pl_PL.UTF-8")
 quit_panel()
 start_panel()
 ui.until(lambda: ui.find(EXTEND), 30, "the panel")
-(installed / "VERSION.txt").write_text("WBEAM_VERSION=0.1.4-test\n")
-(fake / "installed").write_text("0.1.4-test\n")
-ui.until(lambda: service("health").get("build_revision") == "0.1.4-test", 60, "the service to be updated")
+(installed / "VERSION.txt").write_text("WBEAM_VERSION=99.0.0-test\n")
+(fake / "installed").write_text("99.0.0-test\n")
+ui.until(lambda: service("health").get("build_revision") == "99.0.0-test", 60, "the service to be updated")
 # The panel reads the device again a moment after the new service answers.
 ui.until(lambda: ui.find(EXTEND) and "needs an update" not in ui.words(), 40, "the offer to extend, with nothing to update")
 step("ok: an older service is updated by itself")

@@ -103,7 +103,9 @@ def main():
         command = " ".join(rest) if rest else sys.stdin.read()
         return 0 if shell(serial, command) else 1
     elif verb == "install":
-        (state / "installed").write_text("0.1.3-test\n")
+        # The app that comes with the panel has the panel's version.
+        version = Path("/usr/lib/waybeam/VERSION.txt").read_text().split("=", 1)[1]
+        (state / "installed").write_text(version)
         print("Performing Streamed Install\nSuccess")
     elif verb == "pair":
         code = rest[1] if len(rest) > 1 else sys.stdin.readline().strip()
