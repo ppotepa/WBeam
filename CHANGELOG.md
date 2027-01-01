@@ -6,13 +6,18 @@ The newest version is at the top. Each heading is the version of a release.
 
 The first version with packages, for Debian 12 and 13, Ubuntu 24.04 and Fedora 43.
 
+The test versions (beta) come first. Their packages were installed on clean systems and tried on GNOME and Sway with
+a pretend device, not with a real one yet. Trials with a real tablet, where the text below names them, were made with
+earlier builds.
+
 **Windows preview**
 
-- The [egui panel](docs/WINDOWS.md) supports x64 and x86 under WOW64. The matching Android preview
+- There are no packages for download yet, only [the source](https://github.com/ppotepa/WBeam/blob/master/docs/WINDOWS.md#reproduce-the-build).
+- The [egui panel](https://github.com/ppotepa/WBeam/blob/master/docs/WINDOWS.md) supports x64 and x86 under WOW64. The matching Android preview
   uses its own package and ADB ports, so you can keep the standard app installed.
 - Each start creates a new key. Reconnecting to a running stream requires proof of that key.
   Touch also needs the user's permission for the wired connection.
-- The [integration report](docs/WINDOWS_INTEGRATION_PL.md) lists the automated checks and the
+- The [integration report](https://github.com/ppotepa/WBeam/blob/master/docs/WINDOWS_INTEGRATION_PL.md) lists the automated checks and the
   remaining physical tests. The Linux features below have different hardware requirements.
 
 **The picture**

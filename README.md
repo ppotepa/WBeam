@@ -49,7 +49,7 @@ need Android 7 or newer.
 
 ### With a package
 
-The first packages come with version 0.2.0; until then, use [the source](#from-the-source).
+Version 0.2.0 is being tested: so far there are only test versions (beta), without packages for Windows.
 
 Download the package for your system from the [releases](https://github.com/ppotepa/WBeam/releases) and install it:
 
@@ -60,7 +60,8 @@ sudo dnf install ./waybeam-*.rpm        # Fedora
 
 Then open **WayBeam** from the app menu. On KDE, log out and sign in again once before you extend the desktop.
 
-To get new versions with your system's updates, add the package source instead of downloading the file:
+The package source, which brings new versions with your system's updates, **is not online yet**. Once it is, add it
+instead of downloading the file:
 
 ```bash
 # Debian, Ubuntu
